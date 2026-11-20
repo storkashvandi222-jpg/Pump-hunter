@@ -25,6 +25,20 @@ exchange = ccxt.myokx({
 
 
 # ==================================================
+# EXCLUDED STOCK / ETF TOKENS
+# ==================================================
+
+EXCLUDED = {
+    "SOXS", "SQQQ", "SDS", "SPXU", "SPXS",
+    "TQQQ", "UPRO", "UVXY", "VXX", "BOIL",
+    "KOLD", "UNG", "USO", "GLD", "SLV",
+    "KO", "PEP", "MCD", "NKE", "DIS",
+    "TSLA", "AAPL", "MSFT", "AMZN", "NVDA",
+    "GOOGL", "META", "NFLX", "COIN"
+}
+
+
+# ==================================================
 # TELEGRAM
 # ==================================================
 
@@ -37,6 +51,7 @@ def send_telegram(message):
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
 
     chunks = []
+
     while len(message) > 3500:
         cut = message.rfind("\n", 0, 3500)
         if cut <= 0:
@@ -59,7 +74,7 @@ def send_telegram(message):
 
 
 # ==================================================
-# TOP 200 USDT SWAPS
+# TOP 200 CRYPTO USDT SWAPS
 # ==================================================
 
 def get_top_symbols():
@@ -75,14 +90,23 @@ def get_top_symbols():
         try:
             if not market.get("active"):
                 continue
+
             if not market.get("swap"):
                 continue
+
             if market.get("quote") != "USDT":
                 continue
+
             if market.get("settle") != "USDT":
                 continue
 
+            base = str(market.get("base", "")).upper()
+
+            if base in EXCLUDED:
+                continue
+
             ticker = tickers.get(symbol)
+
             if not ticker:
                 continue
 
@@ -104,7 +128,8 @@ def get_top_symbols():
 
     selected = ranked[:SCAN_TOP]
 
-    print("Selected symbols:", len(selected))
+    print("Selected crypto candidates:", len(selected))
+
     return selected
 
 
@@ -144,7 +169,6 @@ def prepare_data(candles):
     ).mean()
 
     delta = df["close"].diff()
-
     gain = delta.clip(lower=0)
     loss = -delta.clip(upper=0)
 
@@ -316,7 +340,7 @@ def analyze_symbol(symbol, quote_volume):
 
 
 # ==================================================
-# MAIN SCANNER
+# MAIN
 # ==================================================
 
 def main():
@@ -348,9 +372,7 @@ def main():
     for index, item in enumerate(symbols, start=1):
         symbol, quote_volume = item
 
-        print(
-            f"[{index}/{total}] Scanning {symbol}"
-        )
+        print(f"[{index}/{total}] Scanning {symbol}")
 
         result = analyze_symbol(symbol, quote_volume)
 
