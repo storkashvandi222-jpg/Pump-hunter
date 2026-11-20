@@ -17,9 +17,9 @@ LIMIT = 250
 
 # ================= BINANCE =================
 
-exchange = ccxt.binanceusdm({
+exchange = ccxt.myokx({
     "enableRateLimit": True,
-    "options": {"defaultType": "future"}
+    "options": {"defaultType": "swap"}
 })
 
 # ================= INDICATORS =================
