@@ -5,7 +5,7 @@ import requests
 import ccxt
 import pandas as pd
 import numpy as np
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 
 # ================= SETTINGS =================
 
@@ -14,11 +14,13 @@ CHAT_ID = os.getenv("CHAT_ID")
 
 TIMEFRAME = "1h"
 LIMIT = 250
+SCAN_TOP = 80
 
-# ================= BINANCE =================
+# ================= OKX =================
 
 exchange = ccxt.myokx({
     "enableRateLimit": True,
+    "timeout": 30000,
     "options": {"defaultType": "swap"}
 })
 
@@ -28,43 +30,48 @@ def calc_rsi(close, period=14):
     delta = close.diff()
     gain = delta.clip(lower=0)
     loss = -delta.clip(upper=0)
-
     avg_gain = gain.ewm(alpha=1/period, adjust=False).mean()
     avg_loss = loss.ewm(alpha=1/period, adjust=False).mean()
-
     rs = avg_gain / avg_loss.replace(0, np.nan)
     return 100 - 100 / (1 + rs)
 
 
 def calc_atr(df, period=14):
     prev = df["close"].shift(1)
-
     tr = pd.concat([
         df["high"] - df["low"],
         (df["high"] - prev).abs(),
         (df["low"] - prev).abs()
     ], axis=1).max(axis=1)
-
     return tr.ewm(alpha=1/period, adjust=False).mean()
 
 
 def cooldown(signal, bars):
     result = pd.Series(False, index=signal.index)
     last = -999999
-
     for i in range(len(signal)):
         if bool(signal.iloc[i]) and i - last > bars:
             result.iloc[i] = True
             last = i
-
     return result
+
+
+def make_df(data):
+    if not data or len(data) < 2:
+        return None
+    df = pd.DataFrame(
+        data,
+        columns=["time", "open", "high", "low", "close", "volume"]
+    )
+    # حذف کندل در حال تشکیل
+    return df.iloc[:-1].copy().reset_index(drop=True)
 
 
 # ================= TELEGRAM =================
 
 def send_telegram(message):
     if not BOT_TOKEN or not CHAT_ID:
-        print("ERROR: BOT_TOKEN or CHAT_ID missing")
+        print("ERROR: Telegram secrets missing")
         return
 
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
@@ -74,46 +81,152 @@ def send_telegram(message):
             url,
             data={
                 "chat_id": CHAT_ID,
-                "text": message[start:start+3900]
+                "text": message[start:start + 3900]
             },
             timeout=30
         )
         response.raise_for_status()
 
 
+# ================= TOP 80 MARKETS =================
+
+def get_top_symbols():
+    print("Loading OKX markets...")
+
+    markets = exchange.load_markets()
+
+    symbols = [
+        symbol for symbol, market in markets.items()
+        if market.get("active")
+        and market.get("swap")
+        and market.get("linear")
+        and market.get("quote") == "USDT"
+        and market.get("settle") == "USDT"
+        and market.get("base")
+    ]
+
+    print("Eligible USDT swaps:", len(symbols))
+    print("Loading OKX tickers...")
+
+    tickers = exchange.fetch_tickers()
+
+    ranked = []
+
+    for symbol in symbols:
+        ticker = tickers.get(symbol)
+
+        if not ticker:
+            continue
+
+        last = ticker.get("last")
+        quote_volume = ticker.get("quoteVolume")
+        base_volume = ticker.get("baseVolume")
+
+        if quote_volume is not None:
+            volume = float(quote_volume or 0)
+        elif base_volume is not None and last is not None:
+            volume = float(base_volume) * float(last)
+        else:
+            volume = 0
+
+        if volume > 0:
+            ranked.append((symbol, volume))
+
+    ranked.sort(key=lambda x: x[1], reverse=True)
+
+    selected = [item[0] for item in ranked[:SCAN_TOP]]
+
+    print("Selected top markets:", len(selected))
+    return selected
+
+
 # ================= HTF TREND =================
 
 def get_htf_bull(symbol):
     try:
-        data = exchange.fetch_ohlcv(symbol, "4h", limit=230)
-        h = pd.DataFrame(
-            data,
-            columns=["time", "open", "high", "low", "close", "volume"]
-        )
+        data = exchange.fetch_ohlcv(symbol, "4h", limit=220)
+        h = make_df(data)
 
-        h = h.iloc[:-1]
-
-        if len(h) < 205:
+        if h is None or len(h) < 205:
             return False
 
         ema200 = h["close"].ewm(span=200, adjust=False).mean()
+
         return bool(h["close"].iloc[-1] > ema200.iloc[-1])
 
-    except Exception:
+    except Exception as error:
+        print("HTF error:", symbol, str(error)[:80])
         return False
 
 
-# ================= PERIOD HIGHS =================
+# ================= WEEK / MONTH LEVELS =================
 
-def previous_period_high(symbol, timeframe):
+def get_period_highs(symbol):
     try:
-        data = exchange.fetch_ohlcv(symbol, timeframe, limit=4)
-        if len(data) >= 2:
-            return float(data[-2][2])
-    except Exception:
-        pass
+        data = exchange.fetch_ohlcv(symbol, "1d", limit=40)
+        d = make_df(data)
 
-    return np.nan
+        if d is None or len(d) < 10:
+            return np.nan, np.nan
+
+        now = datetime.now(timezone.utc)
+
+        # Current UTC week starts Monday
+        week_start = datetime(
+            now.year, now.month, now.day,
+            tzinfo=timezone.utc
+        )
+        week_start -= timedelta(days=week_start.weekday())
+        prev_week_start = week_start - timedelta(days=7)
+
+        # Current UTC month starts on day 1
+        month_start = datetime(
+            now.year, now.month, 1,
+            tzinfo=timezone.utc
+        )
+
+        if month_start.month == 1:
+            prev_month_start = datetime(
+                month_start.year - 1, 12, 1,
+                tzinfo=timezone.utc
+            )
+        else:
+            prev_month_start = datetime(
+                month_start.year,
+                month_start.month - 1,
+                1,
+                tzinfo=timezone.utc
+            )
+
+        timestamps = pd.to_datetime(
+            d["time"], unit="ms", utc=True
+        )
+
+        week_mask = (
+            (timestamps >= prev_week_start) &
+            (timestamps < week_start)
+        )
+
+        month_mask = (
+            (timestamps >= prev_month_start) &
+            (timestamps < month_start)
+        )
+
+        weekly_high = (
+            float(d.loc[week_mask, "high"].max())
+            if week_mask.any() else np.nan
+        )
+
+        monthly_high = (
+            float(d.loc[month_mask, "high"].max())
+            if month_mask.any() else np.nan
+        )
+
+        return weekly_high, monthly_high
+
+    except Exception as error:
+        print("Period error:", symbol, str(error)[:80])
+        return np.nan, np.nan
 
 
 # ================= SCAN ONE SYMBOL =================
@@ -125,21 +238,9 @@ def scan_symbol(symbol):
             symbol, TIMEFRAME, limit=LIMIT
         )
 
-        if len(data) < 100:
-            return None
+        df = make_df(data)
 
-        df = pd.DataFrame(
-            data,
-            columns=[
-                "time", "open", "high",
-                "low", "close", "volume"
-            ]
-        )
-
-        # حذف کندل در حال تشکیل
-        df = df.iloc[:-1].copy().reset_index(drop=True)
-
-        if len(df) < 100:
+        if df is None or len(df) < 100:
             return None
 
         # Indicators
@@ -151,16 +252,22 @@ def scan_symbol(symbol):
         df["atr"] = calc_atr(df)
 
         df["vol_avg"] = df["volume"].rolling(20).mean()
-        df["rvol"] = df["volume"] / df["vol_avg"].replace(0, np.nan)
+        df["rvol"] = (
+            df["volume"] /
+            df["vol_avg"].replace(0, np.nan)
+        )
 
-        # Bollinger width
+        # Compression
         basis = df["close"].rolling(20).mean()
         deviation = df["close"].rolling(20).std()
 
         upper = basis + 2 * deviation
         lower = basis - 2 * deviation
 
-        df["bb_width"] = (upper - lower) / basis.replace(0, np.nan)
+        df["bb_width"] = (
+            (upper - lower) /
+            basis.replace(0, np.nan)
+        )
 
         atr_avg = df["atr"].rolling(20).mean()
         bb_avg = df["bb_width"].rolling(20).mean()
@@ -170,12 +277,15 @@ def scan_symbol(symbol):
             (df["bb_width"] < bb_avg * 0.85)
         )
 
-        candle_range = (df["high"] - df["low"]).replace(0, np.nan)
+        candle_range = (
+            df["high"] - df["low"]
+        ).replace(0, np.nan)
 
         df["bullish"] = df["close"] > df["open"]
 
         df["close_position"] = (
-            (df["close"] - df["low"]) / candle_range
+            (df["close"] - df["low"]) /
+            candle_range
         )
 
         # Pivots
@@ -192,8 +302,13 @@ def scan_symbol(symbol):
             df["high"].rolling(window).max()
         )
 
-        pivot_low_value = df["low"].shift(pivot_len).where(pivot_low)
-        pivot_high_value = df["high"].shift(pivot_len).where(pivot_high)
+        pivot_low_value = (
+            df["low"].shift(pivot_len).where(pivot_low)
+        )
+
+        pivot_high_value = (
+            df["high"].shift(pivot_len).where(pivot_high)
+        )
 
         last_low = pivot_low_value.ffill()
         last_high = pivot_high_value.ffill()
@@ -204,7 +319,9 @@ def scan_symbol(symbol):
         )
 
         # Liquidity sweep
-        previous_low = df["low"].rolling(12).min().shift(1)
+        previous_low = (
+            df["low"].rolling(12).min().shift(1)
+        )
 
         df["sweep"] = (
             (df["low"] < previous_low) &
@@ -227,7 +344,8 @@ def scan_symbol(symbol):
         )
 
         previous_mid = (
-            df["open"].shift(1) + df["close"].shift(1)
+            df["open"].shift(1) +
+            df["close"].shift(1)
         ) / 2
 
         df["ob_retest"] = (
@@ -240,8 +358,7 @@ def scan_symbol(symbol):
         # HTF
         htf_bull = get_htf_bull(symbol)
 
-        # ================= EARLY =================
-
+        # EARLY
         structure = (
             df["recent_sweep"] |
             df["higher_low"] |
@@ -269,8 +386,7 @@ def scan_symbol(symbol):
 
         df["EARLY"] = cooldown(early_raw, 8)
 
-        # ================= EARLY WARNING =================
-
+        # EARLY WARNING
         fast_raw = (
             (
                 df["recent_sweep"] |
@@ -286,8 +402,7 @@ def scan_symbol(symbol):
 
         df["EARLY ⚡"] = cooldown(fast_raw, 8)
 
-        # ================= PUMP =================
-
+        # PUMP
         pump_raw = (
             df["bos"] &
             df["rsi"].between(45, 75) &
@@ -297,8 +412,7 @@ def scan_symbol(symbol):
 
         df["PUMP"] = cooldown(pump_raw, 10)
 
-        # ================= BOS BUY =================
-
+        # BOS BUY
         bos_raw = (
             (df["recent_sweep"] | df["higher_low"]) &
             df["bos"] &
@@ -307,8 +421,7 @@ def scan_symbol(symbol):
 
         df["BOS BUY"] = cooldown(bos_raw, 10)
 
-        # ================= HUNTER =================
-
+        # HUNTER
         squeeze_recent = (
             df["compression"].shift(1)
             .rolling(10).max().fillna(0) > 0
@@ -324,13 +437,15 @@ def scan_symbol(symbol):
         near_support = distance <= 5
 
         strong_body = (
-            (df["close"] - df["open"]) >= df["atr"] * 1.5
+            (df["close"] - df["open"]) >=
+            df["atr"] * 1.5
         )
 
         strong_close = df["close_position"] >= 0.70
 
         range_break = (
-            df["close"] > df["high"].rolling(10).max().shift(1)
+            df["close"] >
+            df["high"].rolling(10).max().shift(1)
         )
 
         low24 = df["low"].rolling(24).min().shift(1)
@@ -352,10 +467,8 @@ def scan_symbol(symbol):
 
         df["HUNTER 🏹"] = cooldown(hunter_raw, 12)
 
-        # ================= BREAKOUT =================
-
-        weekly_high = previous_period_high(symbol, "1w")
-        monthly_high = previous_period_high(symbol, "1M")
+        # BREAKOUT
+        weekly_high, monthly_high = get_period_highs(symbol)
 
         prev_close = df["close"].shift(1)
 
@@ -412,82 +525,80 @@ def scan_symbol(symbol):
         return None
 
 
-# ================= MAIN SCAN =================
+# ================= MAIN =================
 
-print("PUMP HUNTER STARTED")
-print("Time:", datetime.now(timezone.utc))
+def main():
 
-markets = exchange.load_markets()
+    print("PUMP HUNTER OKX STARTED")
+    print("UTC:", datetime.now(timezone.utc))
 
-symbols = [
-    symbol for symbol, market in markets.items()
-    if market.get("active")
-    and market.get("swap")
-    and market.get("linear")
-    and market.get("quote") == "USDT"
-    and market.get("settle") == "USDT"
-]
+    symbols = get_top_symbols()
 
-results = []
+    results = []
 
-for number, symbol in enumerate(symbols, 1):
+    total = len(symbols)
 
-    result = scan_symbol(symbol)
+    for number, symbol in enumerate(symbols, 1):
 
-    if result:
-        results.append(result)
+        result = scan_symbol(symbol)
 
-    if number % 25 == 0:
-        print(
-            "Scanned:", number,
-            "/", len(symbols),
-            "| Signals:", len(results)
-        )
+        if result:
+            results.append(result)
 
-    time.sleep(0.05)
+        if number % 10 == 0:
+            print(
+                "Scanned:", number, "/", total,
+                "| Signals:", len(results)
+            )
 
-# Sort by relative volume
-results.sort(
-    key=lambda item: item["rvol"],
-    reverse=True
-)
-
-# Save CSV
-output = pd.DataFrame(results)
-output.to_csv(
-    "PUMP_HUNTER_RESULTS.csv",
-    index=False,
-    encoding="utf-8-sig"
-)
-
-# Telegram report
-if results:
-
-    message = (
-        "🔍 PUMP HUNTER BINANCE\n"
-        "⏱ TIMEFRAME: 1H\n"
-        "🟢 LONG ONLY\n"
-        "━━━━━━━━━━━━━━\n"
+    results.sort(
+        key=lambda item: item["rvol"],
+        reverse=True
     )
 
-    for item in results:
-        message += (
-            f"\n🪙 {item['symbol']}\n"
-            f"💰 Price: {item['price']:.8g}\n"
-            f"📊 RSI: {item['rsi']:.2f}\n"
-            f"🔥 RVOL: {item['rvol']:.2f}x\n"
-            f"🎯 {', '.join(item['signals'])}\n"
+    # CSV
+    output = pd.DataFrame(results)
+    output.to_csv(
+        "PUMP_HUNTER_RESULTS.csv",
+        index=False,
+        encoding="utf-8-sig"
+    )
+
+    # Telegram
+    if results:
+
+        message = (
+            "🔍 PUMP HUNTER OKX\n"
+            "⏱ TIMEFRAME: 1H\n"
+            "🟢 LONG ONLY\n"
+            "📊 TOP 80 USDT SWAPS\n"
             "━━━━━━━━━━━━━━\n"
         )
 
-else:
-    message = (
-        "🔍 PUMP HUNTER BINANCE\n"
-        "⏱ 1H | LONG ONLY\n\n"
-        "امروز ارزی با شرایط سیگنال پیدا نشد."
-    )
+        for item in results:
+            message += (
+                f"\n🪙 {item['symbol']}\n"
+                f"💰 Price: {item['price']:.8g}\n"
+                f"📊 RSI: {item['rsi']:.2f}\n"
+                f"🔥 RVOL: {item['rvol']:.2f}x\n"
+                f"🎯 {', '.join(item['signals'])}\n"
+                "━━━━━━━━━━━━━━\n"
+            )
 
-send_telegram(message)
+    else:
+        message = (
+            "🔍 PUMP HUNTER OKX\n"
+            "⏱ 1H | LONG ONLY\n"
+            "📊 TOP 80 USDT SWAPS\n\n"
+            "در این اسکن سیگنالی پیدا نشد."
+        )
 
-print("SCAN FINISHED")
-print("Found:", len(results))
+    send_telegram(message)
+
+    print("SCAN FINISHED")
+    print("Markets scanned:", total)
+    print("Signals found:", len(results))
+
+
+if __name__ == "__main__":
+    main()
