@@ -1,3 +1,4 @@
+
 import os
 import time
 import requests
@@ -9,7 +10,7 @@ import numpy as np
 # SETTINGS
 # ==================================================
 
-SCAN_TOP = 500
+SCAN_TOP = 200
 TIMEFRAME = "1h"
 MIN_RVOL = 1.0
 MAX_RESULTS = 60
@@ -76,6 +77,7 @@ def send_telegram(message):
 def get_top_symbols():
     print("Loading OKX markets...")
     markets = exchange.load_markets()
+
     print("Loading tickers...")
     tickers = exchange.fetch_tickers()
 
@@ -83,24 +85,40 @@ def get_top_symbols():
 
     for symbol, market in markets.items():
         try:
-            if not market.get("active"): continue
-            if not market.get("swap"): continue
-            if market.get("quote") != "USDT": continue
-            if market.get("settle") != "USDT": continue
+            if not market.get("active"):
+                continue
+            if not market.get("swap"):
+                continue
+            if market.get("quote") != "USDT":
+                continue
+            if market.get("settle") != "USDT":
+                continue
+
             base = str(market.get("base", "")).upper()
-            if base in EXCLUDED: continue
+            if base in EXCLUDED:
+                continue
+
             ticker = tickers.get(symbol)
-            if not ticker: continue
+            if not ticker:
+                continue
+
             volume = ticker.get("quoteVolume")
+
             if not volume:
-                volume = ((ticker.get("baseVolume") or 0) * (ticker.get("last") or 0))
+                volume = (
+                    (ticker.get("baseVolume") or 0)
+                    * (ticker.get("last") or 0)
+                )
+
             if volume and float(volume) > 0:
                 ranked.append((symbol, float(volume)))
+
         except Exception:
             continue
 
     ranked.sort(key=lambda x: x[1], reverse=True)
     selected = ranked[:SCAN_TOP]
+
     print("Selected crypto candidates:", len(selected))
     return selected
 
@@ -121,62 +139,123 @@ def prepare_data(candles):
         df[col] = pd.to_numeric(df[col], errors="coerce")
 
     df.dropna(inplace=True)
-    df = df.iloc[:-1].copy() # Remove unfinished candle
+    df = df.iloc[:-1].copy()
 
     if len(df) < 50:
         return None
 
     # EMAs
-    df["ema20"] = df["close"].ewm(span=20, adjust=False).mean()
-    df["ema50"] = df["close"].ewm(span=50, adjust=False).mean()
+    df["ema20"] = df["close"].ewm(
+        span=20, adjust=False
+    ).mean()
+
+    df["ema50"] = df["close"].ewm(
+        span=50, adjust=False
+    ).mean()
 
     # RSI
     delta = df["close"].diff()
     gain = delta.clip(lower=0)
     loss = -delta.clip(upper=0)
-    avg_gain = gain.ewm(alpha=1/14, adjust=False).mean()
-    avg_loss = loss.ewm(alpha=1/14, adjust=False).mean()
+
+    avg_gain = gain.ewm(
+        alpha=1/14, adjust=False
+    ).mean()
+
+    avg_loss = loss.ewm(
+        alpha=1/14, adjust=False
+    ).mean()
+
     rs = avg_gain / avg_loss.replace(0, float("nan"))
+
     df["rsi"] = 100 - (100 / (1 + rs))
     df.loc[avg_loss == 0, "rsi"] = 100
 
     # MACD
-    ema12 = df["close"].ewm(span=12, adjust=False).mean()
-    ema26 = df["close"].ewm(span=26, adjust=False).mean()
+    ema12 = df["close"].ewm(
+        span=12, adjust=False
+    ).mean()
+
+    ema26 = df["close"].ewm(
+        span=26, adjust=False
+    ).mean()
+
     df["macd"] = ema12 - ema26
-    df["macd_signal"] = df["macd"].ewm(span=9, adjust=False).mean()
+
+    df["macd_signal"] = df["macd"].ewm(
+        span=9, adjust=False
+    ).mean()
 
     # Volume
     df["vol_avg"] = df["volume"].rolling(20).mean()
-    df["rvol"] = df["volume"] / df["vol_avg"].replace(0, float("nan"))
+
+    df["rvol"] = (
+        df["volume"] /
+        df["vol_avg"].replace(0, float("nan"))
+    )
 
     # Highs and Lows
     df["high10"] = df["high"].rolling(10).max().shift(1)
     df["high20"] = df["high"].rolling(20).max().shift(1)
     df["low30"] = df["low"].rolling(30).min()
 
-    # ATR (for Hunter and Body Size)
+    # ATR
     high_low = df["high"] - df["low"]
     high_close = np.abs(df["high"] - df["close"].shift())
     low_close = np.abs(df["low"] - df["close"].shift())
-    ranges = pd.concat([high_low, high_close, low_close], axis=1)
+
+    ranges = pd.concat(
+        [high_low, high_close, low_close],
+        axis=1
+    )
+
     true_range = np.max(ranges, axis=1)
+
     df["atr"] = true_range.rolling(14).mean()
 
     # ADX
     up = df["high"] - df["high"].shift(1)
     down = df["low"].shift(1) - df["low"]
-    plus_dm = np.where((up > down) & (up > 0), up, 0.0)
-    minus_dm = np.where((down > up) & (down > 0), down, 0.0)
-    tr_smooth = true_range.ewm(alpha=1/14, adjust=False).mean()
-    plus_di = 100 * (pd.Series(plus_dm).ewm(alpha=1/14, adjust=False).mean() / tr_smooth)
-    minus_di = 100 * (pd.Series(minus_dm).ewm(alpha=1/14, adjust=False).mean() / tr_smooth)
-    dx = 100 * np.abs(plus_di - minus_di) / (plus_di + minus_di)
-    df["adx"] = pd.Series(dx).ewm(alpha=1/14, adjust=False).mean()
-    
-    # Compression (Squeeze)
+
+    plus_dm = np.where(
+        (up > down) & (up > 0), up, 0.0
+    )
+
+    minus_dm = np.where(
+        (down > up) & (down > 0), down, 0.0
+    )
+
+    tr_smooth = true_range.ewm(
+        alpha=1/14, adjust=False
+    ).mean()
+
+    plus_di = 100 * (
+        pd.Series(plus_dm, index=df.index).ewm(
+            alpha=1/14, adjust=False
+        ).mean() / tr_smooth
+    )
+
+    minus_di = 100 * (
+        pd.Series(minus_dm, index=df.index).ewm(
+            alpha=1/14, adjust=False
+        ).mean() / tr_smooth
+    )
+
+    dx = (
+        100 * np.abs(plus_di - minus_di)
+        / (plus_di + minus_di)
+    )
+
+    df["adx"] = dx.ewm(
+        alpha=1/14, adjust=False
+    ).mean()
+
+    # Compression
     df["atr_avg"] = df["atr"].rolling(20).mean()
-    df["squeeze"] = df["atr"] < (df["atr_avg"] * 0.95)
+
+    df["squeeze"] = (
+        df["atr"] < (df["atr_avg"] * 0.95)
+    )
 
     return df
 
@@ -186,22 +265,46 @@ def prepare_data(candles):
 
 def check_higher_tf(symbol):
     try:
-        tf_4h = exchange.fetch_ohlcv(symbol, timeframe="4h", limit=30)
-        tf_1d = exchange.fetch_ohlcv(symbol, timeframe="1d", limit=30)
-        tf_1w = exchange.fetch_ohlcv(symbol, timeframe="1w", limit=30)
+        tf_4h = exchange.fetch_ohlcv(
+            symbol, timeframe="4h", limit=30
+        )
+
+        tf_1d = exchange.fetch_ohlcv(
+            symbol, timeframe="1d", limit=30
+        )
+
+        tf_1w = exchange.fetch_ohlcv(
+            symbol, timeframe="1w", limit=30
+        )
 
         def is_bull(candles):
-            if not candles or len(candles) < 10: return False
-            df = pd.DataFrame(candles, columns=["t", "o", "h", "l", "c", "v"])
-            ema50 = df["c"].ewm(span=10, adjust=False).mean().iloc[-1]
+            if not candles or len(candles) < 10:
+                return False
+
+            df = pd.DataFrame(
+                candles,
+                columns=["t", "o", "h", "l", "c", "v"]
+            )
+
+            ema50 = df["c"].ewm(
+                span=10, adjust=False
+            ).mean().iloc[-1]
+
             return df["c"].iloc[-1] > ema50
 
         count = 0
-        if is_bull(tf_4h): count += 1
-        if is_bull(tf_1d): count += 1
-        if is_bull(tf_1w): count += 1
-        
+
+        if is_bull(tf_4h):
+            count += 1
+
+        if is_bull(tf_1d):
+            count += 1
+
+        if is_bull(tf_1w):
+            count += 1
+
         return count
+
     except Exception:
         return 0
 
@@ -211,15 +314,22 @@ def check_higher_tf(symbol):
 
 def analyze_symbol(symbol, quote_volume):
     try:
-        # 1. Check higher timeframes first
+        # Higher timeframe filter
         htf_bull_count = check_higher_tf(symbol)
-        if htf_bull_count < 2: # Need at least 2 of 3 higher TFs to be bullish
+
+        if htf_bull_count < 2:
             return None
 
-        candles = exchange.fetch_ohlcv(symbol, timeframe=TIMEFRAME, limit=100)
+        candles = exchange.fetch_ohlcv(
+            symbol,
+            timeframe=TIMEFRAME,
+            limit=100
+        )
+
         df = prepare_data(candles)
 
-        if df is None: return None
+        if df is None:
+            return None
 
         last = df.iloc[-1]
         prev = df.iloc[-2]
@@ -228,56 +338,114 @@ def analyze_symbol(symbol, quote_volume):
         open_price = float(last["open"])
         high = float(last["high"])
         low = float(last["low"])
+
         rsi = float(last["rsi"])
         rvol = float(last["rvol"])
         adx = float(last["adx"])
         atr = float(last["atr"])
+
         body = abs(close - open_price)
+
         candle_range = max(high - low, 1e-10)
+
         close_pos = (close - low) / candle_range
 
-        if pd.isna(rsi) or pd.isna(rvol) or pd.isna(adx): return None
-        if rvol < MIN_RVOL: return None
-        if adx < 25: return None # Rule: ADX must be > 25
-        if not (45 <= rsi <= 78): return None
+        if pd.isna(rsi) or pd.isna(rvol) or pd.isna(adx):
+            return None
+
+        if rvol < MIN_RVOL:
+            return None
+
+        if adx < 25:
+            return None
+
+        if not (45 <= rsi <= 78):
+            return None
 
         bullish_candle = close > open_price
+
         above_ema = close > last["ema20"]
+
         trend = last["ema20"] > last["ema50"]
+
         macd_bull = last["macd"] > last["macd_signal"]
 
         signals = []
 
         # EARLY
-        if (bullish_candle and above_ema and rsi >= 48 and macd_bull):
+        if (
+            bullish_candle
+            and above_ema
+            and rsi >= 48
+            and macd_bull
+        ):
             signals.append("EARLY")
 
         # BOS BUY
-        if (close > last["high10"] and prev["close"] <= prev["high10"] and bullish_candle and rvol >= 1.2):
+        if (
+            close > last["high10"]
+            and prev["close"] <= prev["high10"]
+            and bullish_candle
+            and rvol >= 1.2
+        ):
             signals.append("BOS BUY")
 
         # PUMP
-        if (bullish_candle and body / candle_range >= 0.60 and rvol >= 1.5 and close > last["high20"]):
+        if (
+            bullish_candle
+            and body / candle_range >= 0.60
+            and rvol >= 1.5
+            and close > last["high20"]
+        ):
             signals.append("PUMP")
 
         # EARLY LIGHTNING
-        if (bullish_candle and above_ema and macd_bull and rvol >= 1.8 and 50 <= rsi <= 72):
+        if (
+            bullish_candle
+            and above_ema
+            and macd_bull
+            and rvol >= 1.8
+            and 50 <= rsi <= 72
+        ):
             signals.append("EARLY ⚡")
 
-        # HUNTER (Strict Logic)
-        near_support = (close > last["low30"] and (close - last["low30"]) / close <= 0.025)
-        squeeze_recent = last["squeeze"] or prev["squeeze"]
-        explosive_candle = body >= (atr * 1.5) and close_pos >= 0.70
-        
-        if (near_support and squeeze_recent and explosive_candle and bullish_candle and rvol >= 2.5 and rsi >= 45):
+        # HUNTER
+        near_support = (
+            close > last["low30"]
+            and (close - last["low30"]) / close <= 0.025
+        )
+
+        squeeze_recent = (
+            last["squeeze"] or prev["squeeze"]
+        )
+
+        explosive_candle = (
+            body >= (atr * 1.5)
+            and close_pos >= 0.70
+        )
+
+        if (
+            near_support
+            and squeeze_recent
+            and explosive_candle
+            and bullish_candle
+            and rvol >= 2.5
+            and rsi >= 45
+        ):
             signals.append("HUNTER 🏹")
 
         # BO
-        if (close > last["high20"] and prev["close"] <= prev["high20"] and rvol >= 1.3 and bullish_candle):
+        if (
+            close > last["high20"]
+            and prev["close"] <= prev["high20"]
+            and rvol >= 1.3
+            and bullish_candle
+        ):
             signals.append("BO")
 
-        # NEW RULE: Only send if at least 2 signals are present
-        if len(signals) < 2:
+        # MODIFIED:
+        # Only ONE signal is enough.
+        if len(signals) == 0:
             return None
 
         return {
@@ -302,6 +470,7 @@ def analyze_symbol(symbol, quote_volume):
 
 def main():
     started = time.time()
+
     print("================================")
     print("PUMP HUNTER OKX (PRO VERSION)")
     print("TIMEFRAME:", TIMEFRAME)
@@ -310,8 +479,14 @@ def main():
 
     try:
         symbols = get_top_symbols()
+
     except Exception as e:
-        error_message = "❌ PUMP HUNTER OKX\nMarket loading failed:\n" + str(e)[:1000]
+        error_message = (
+            "❌ PUMP HUNTER OKX\n"
+            "Market loading failed:\n"
+            + str(e)[:1000]
+        )
+
         print(error_message)
         send_telegram(error_message)
         raise
@@ -321,15 +496,24 @@ def main():
 
     for index, item in enumerate(symbols, start=1):
         symbol, quote_volume = item
+
         print(f"[{index}/{total}] Scanning {symbol}")
+
         result = analyze_symbol(symbol, quote_volume)
+
         if result:
             results.append(result)
             print("SIGNAL:", result["signals"])
+
         time.sleep(0.05)
 
-    results.sort(key=lambda x: x["rvol"], reverse=True)
+    results.sort(
+        key=lambda x: x["rvol"],
+        reverse=True
+    )
+
     results = results[:MAX_RESULTS]
+
     elapsed = round(time.time() - started, 1)
 
     header = (
@@ -343,9 +527,14 @@ def main():
     )
 
     if not results:
-        message = header + "\n⚪ NO STRONG LONG SIGNAL FOUND\n"
+        message = (
+            header
+            + "\n⚪ NO STRONG LONG SIGNAL FOUND\n"
+        )
+
     else:
         message = header
+
         for item in results:
             message += (
                 f"\n🪙 {item['symbol']}\n"
@@ -360,7 +549,9 @@ def main():
             )
 
     print(message)
+
     send_telegram(message)
+
     print("Scan completed in", elapsed, "seconds.")
 
 if __name__ == "__main__":
