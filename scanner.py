@@ -9,7 +9,7 @@ import pandas as pd
 import numpy as np
 
 # =========================================================
-# PUMP HUNTER OKX PRO V2
+# PUMP HUNTER OKX PRO V2.1
 # 1H | LONG ONLY | TOP 200 USDT SWAPS
 # 8 SIGNAL ENGINES | TELEGRAM | GITHUB STATE
 # =========================================================
@@ -450,7 +450,6 @@ def prepare_data(ohlcv):
 
     # Squeeze
     bb_mid = df["close"].rolling(20).mean()
-
     bb_std = df["close"].rolling(20).std()
 
     bb_upper = bb_mid + 2 * bb_std
@@ -522,7 +521,6 @@ def check_higher_tf(symbol):
             )
 
             if len(candles) < 12:
-
                 results[tf] = False
                 continue
 
@@ -542,7 +540,6 @@ def check_higher_tf(symbol):
             htf = htf.iloc[:-1].copy()
 
             if len(htf) < 11:
-
                 results[tf] = False
                 continue
 
@@ -623,17 +620,13 @@ def analyze_symbol(symbol):
             close - open_price
         )
 
-        body_ratio = (
-            body / candle_range
-        )
+        body_ratio = body / candle_range
 
         close_pos = (
             (close - low) / candle_range
         )
 
-        bullish = (
-            close > open_price
-        )
+        bullish = close > open_price
 
         rsi = float(last["rsi"])
         adx = float(last["adx"])
@@ -649,21 +642,14 @@ def analyze_symbol(symbol):
 
         signals = []
 
-        # =================================================
-        # ORIGINAL GLOBAL FILTER
-        # Applies to original six signals only
-        # =================================================
-
+        # Original global filter
         original_filter = (
             rvol >= MIN_RVOL
             and adx >= 25
             and 45 <= rsi <= 78
         )
 
-        # =================================================
         # 1. EARLY
-        # =================================================
-
         if original_filter:
 
             if (
@@ -675,10 +661,7 @@ def analyze_symbol(symbol):
 
                 signals.append("🟢 EARLY")
 
-        # =================================================
         # 2. BOS BUY
-        # =================================================
-
         if original_filter:
 
             bos_buy = (
@@ -689,13 +672,9 @@ def analyze_symbol(symbol):
             )
 
             if bos_buy:
-
                 signals.append("🚀 BOS BUY")
 
-        # =================================================
         # 3. PUMP
-        # =================================================
-
         if original_filter:
 
             pump = (
@@ -706,13 +685,9 @@ def analyze_symbol(symbol):
             )
 
             if pump:
-
                 signals.append("🔥 PUMP")
 
-        # =================================================
         # 4. EARLY FAST
-        # =================================================
-
         if original_filter:
 
             early_fast = (
@@ -724,14 +699,9 @@ def analyze_symbol(symbol):
             )
 
             if early_fast:
-
                 signals.append("⚡ EARLY")
 
-        # =================================================
         # 5. HUNTER
-        # Preserve original low30 behavior
-        # =================================================
-
         if original_filter:
 
             support_distance_for_hunter = (
@@ -753,13 +723,9 @@ def analyze_symbol(symbol):
             )
 
             if hunter:
-
                 signals.append("🏹 HUNTER")
 
-        # =================================================
         # 6. BO
-        # =================================================
-
         if original_filter:
 
             breakout = (
@@ -770,14 +736,9 @@ def analyze_symbol(symbol):
             )
 
             if breakout:
-
                 signals.append("💥 BO")
 
-        # =================================================
-        # NEW SIGNAL ENGINE
-        # Independent from original global filter
-        # =================================================
-
+        # New signal engine
         sweep_age = get_sweep_age(df)
 
         support = float(
@@ -794,17 +755,9 @@ def analyze_symbol(symbol):
             if close > 0 else 999
         )
 
-        # =================================================
         # 7. EARLY HUNTER
-        # =================================================
-
-        recent_sweep = (
-            sweep_age <= 12
-        )
-
-        near_support = (
-            support_distance <= 3.0
-        )
+        recent_sweep = sweep_age <= 12
+        near_support = support_distance <= 3.0
 
         bullish_structure = (
             close > prev["high"]
@@ -824,13 +777,9 @@ def analyze_symbol(symbol):
         )
 
         if early_hunter:
-
             signals.append("🎯 EARLY HUNTER")
 
-        # =================================================
         # 8. MOMENTUM PUMP
-        # =================================================
-
         momentum_breakout = (
             close > last["high10"]
             and prev["close"] <= prev["high10"]
@@ -849,28 +798,16 @@ def analyze_symbol(symbol):
         )
 
         if momentum_pump:
-
             signals.append("🚀 MOMENTUM PUMP")
-
-        # =================================================
-        # NO SIGNAL
-        # =================================================
 
         if not signals:
             return None
 
-        # =================================================
-        # HIGHER TIMEFRAME CONFIRMATION
-        # =================================================
-
+        # Higher timeframe confirmation
         htf_ok, htf_details = check_higher_tf(symbol)
 
         if not htf_ok:
             return None
-
-        # =================================================
-        # RESULT
-        # =================================================
 
         timestamp = int(
             last["timestamp"]
@@ -900,23 +837,27 @@ def analyze_symbol(symbol):
 
 
 # =========================================================
-# TOP 200 USDT SWAPS
+# TOP 200 USDT SWAPS - FIXED SELECTION
 # =========================================================
 
 def get_top_symbols():
 
-    markets = exchange.load_markets()
+    print("Loading OKX markets...")
 
+    markets = exchange.load_markets()
     tickers = exchange.fetch_tickers()
 
     candidates = []
+
+    total_markets = 0
+    swap_markets = 0
+    volume_markets = 0
 
     for symbol, market in markets.items():
 
         try:
 
-            if not market.get("active"):
-                continue
+            total_markets += 1
 
             if not market.get("swap"):
                 continue
@@ -924,14 +865,42 @@ def get_top_symbols():
             if market.get("quote") != "USDT":
                 continue
 
+            if market.get("settle") != "USDT":
+                continue
+
+            if market.get("active") is False:
+                continue
+
+            swap_markets += 1
+
             ticker = tickers.get(symbol)
 
             if not ticker:
                 continue
 
+            last_price = ticker.get("last") or 0
             quote_volume = ticker.get("quoteVolume")
 
-            if quote_volume is None:
+            info = ticker.get("info") or {}
+
+            # Fallback 1
+            if not quote_volume:
+                quote_volume = info.get("volCcyQuote24h")
+
+            # Fallback 2
+            if not quote_volume:
+
+                base_volume = (
+                    ticker.get("baseVolume") or 0
+                )
+
+                if last_price:
+                    quote_volume = (
+                        float(base_volume) *
+                        float(last_price)
+                    )
+
+            if not quote_volume:
                 continue
 
             quote_volume = float(
@@ -941,11 +910,17 @@ def get_top_symbols():
             if quote_volume <= 0:
                 continue
 
+            volume_markets += 1
+
             candidates.append(
                 (symbol, quote_volume)
             )
 
-        except Exception:
+        except Exception as error:
+
+            print(
+                f"Symbol error {symbol}: {error}"
+            )
 
             continue
 
@@ -954,10 +929,20 @@ def get_top_symbols():
         reverse=True
     )
 
-    return [
+    selected = [
         symbol
         for symbol, volume in candidates[:SCAN_TOP]
     ]
+
+    print(f"TOTAL MARKETS: {total_markets}")
+    print(f"USDT SWAP MARKETS: {swap_markets}")
+    print(f"MARKETS WITH VOLUME: {volume_markets}")
+    print(f"SELECTED SYMBOLS: {len(selected)}")
+
+    if selected:
+        print("TOP 10:", selected[:10])
+
+    return selected
 
 
 # =========================================================
@@ -967,7 +952,7 @@ def get_top_symbols():
 def build_message(results):
 
     lines = [
-        "🔍 PUMP HUNTER OKX PRO V2",
+        "🔍 PUMP HUNTER OKX PRO V2.1",
         "⏱ TIMEFRAME: 1H",
         "🟢 LONG ONLY",
         f"📊 TOP {SCAN_TOP} USDT SWAPS",
@@ -1016,10 +1001,7 @@ def build_message(results):
         ])
 
         for signal in item["signals"]:
-
-            lines.append(
-                f"  {signal}"
-            )
+            lines.append(f"  {signal}")
 
         lines.append(
             "━━━━━━━━━━━━━━━━━━"
@@ -1041,7 +1023,7 @@ def main():
     start_time = time.time()
 
     print("=" * 55)
-    print("PUMP HUNTER OKX PRO V2")
+    print("PUMP HUNTER OKX PRO V2.1")
     print("TIMEFRAME: 1H | LONG ONLY")
     print(f"TOP {SCAN_TOP} USDT SWAPS")
     print("=" * 55)
@@ -1063,6 +1045,12 @@ def main():
     print(
         f"Symbols selected: {len(symbols)}"
     )
+
+    if not symbols:
+
+        print("ERROR: ZERO SYMBOLS SELECTED.")
+        print("Check OKX market filters and ticker data.")
+        return
 
     scanned = 0
     found = []
@@ -1109,7 +1097,6 @@ def main():
     print(f"SIGNALS FOUND: {len(found)}")
     print(f"NEW SIGNALS: {len(new_results)}")
 
-    # No new signal = no Telegram message
     if not new_results:
 
         print("⚪ NO NEW LONG SIGNAL FOUND")
@@ -1126,12 +1113,10 @@ def main():
 
     print(message)
 
-    # Send Telegram
     sent = send_telegram(
         message
     )
 
-    # Update state only after successful Telegram delivery
     if sent:
 
         for result in new_results:
