@@ -9,7 +9,7 @@ import numpy as np
 # SETTINGS
 # ==================================================
 
-SCAN_TOP = 200
+SCAN_TOP = 500
 TIMEFRAME = "1h"
 MIN_RVOL = 1.0
 MAX_RESULTS = 60
