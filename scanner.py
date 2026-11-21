@@ -1,94 +1,86 @@
 
 import os
 import time
+import json
 import base64
 import requests
 import ccxt
 import pandas as pd
 import numpy as np
 
-# ==================================================
-# SETTINGS
-# ==================================================
+# =========================================================
+# PUMP HUNTER OKX PRO V2
+# 1H | LONG ONLY | TOP 200 USDT SWAPS
+# 8 SIGNAL ENGINES | TELEGRAM | GITHUB STATE
+# =========================================================
 
 SCAN_TOP = 200
 TIMEFRAME = "1h"
+OHLCV_LIMIT = 260
 MIN_RVOL = 1.0
 MAX_RESULTS = 60
 
-BOT_TOKEN = os.getenv("BOT_TOKEN") or os.getenv("TELEGRAM_BOT_TOKEN")
-CHAT_ID = os.getenv("CHAT_ID") or os.getenv("TELEGRAM_CHAT_ID")
-
-# GitHub persistent state
+BOT_TOKEN = os.getenv("BOT_TOKEN")
+CHAT_ID = os.getenv("CHAT_ID")
 GITHUB_TOKEN = os.getenv("GITHUB_TOKEN")
 GITHUB_REPOSITORY = os.getenv("GITHUB_REPOSITORY")
 GITHUB_REF_NAME = os.getenv("GITHUB_REF_NAME", "main")
+
 STATE_FILE = "signal_state.json"
 
-exchange = ccxt.myokx({
+# =========================================================
+# OKX CONNECTION
+# =========================================================
+
+exchange = ccxt.okx({
     "enableRateLimit": True,
     "timeout": 30000,
-    "options": {"defaultType": "swap"}
+    "options": {
+        "defaultType": "swap"
+    }
 })
 
-# ==================================================
-# EXCLUDED TOKENS
-# ==================================================
 
-EXCLUDED = {
-    "SOXS", "SQQQ", "SDS", "SPXU", "SPXS",
-    "TQQQ", "UPRO", "UVXY", "VXX", "BOIL",
-    "KOLD", "UNG", "USO", "GLD", "SLV",
-    "KO", "PEP", "MCD", "NKE", "DIS",
-    "TSLA", "AAPL", "MSFT", "AMZN", "NVDA",
-    "GOOGL", "META", "NFLX", "COIN"
-}
-
-# ==================================================
+# =========================================================
 # TELEGRAM
-# ==================================================
+# =========================================================
 
 def send_telegram(message):
 
     if not BOT_TOKEN or not CHAT_ID:
-        print("Telegram secrets are missing.")
-        print(message)
-        return
+        print("ERROR: BOT_TOKEN or CHAT_ID is missing.")
+        return False
 
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
 
-    chunks = []
+    try:
+        response = requests.post(
+            url,
+            data={
+                "chat_id": CHAT_ID,
+                "text": message,
+                "disable_web_page_preview": True
+            },
+            timeout=20
+        )
 
-    while len(message) > 3500:
-        cut = message.rfind("\n", 0, 3500)
-        if cut <= 0:
-            cut = 3500
+        result = response.json()
 
-        chunks.append(message[:cut])
-        message = message[cut:]
+        if response.status_code == 200 and result.get("ok") is True:
+            print("Telegram message sent successfully.")
+            return True
 
-    chunks.append(message)
+        print("Telegram error:", result)
+        return False
 
-    for chunk in chunks:
-        try:
-            response = requests.post(
-                url,
-                data={"chat_id": CHAT_ID, "text": chunk},
-                timeout=20
-            )
-
-            print("Telegram status:", response.status_code)
-
-            if response.status_code != 200:
-                print("Telegram error:", response.text[:300])
-
-        except Exception as e:
-            print("Telegram error:", e)
+    except Exception as error:
+        print("Telegram connection error:", error)
+        return False
 
 
-# ==================================================
-# GITHUB STATE STORAGE
-# ==================================================
+# =========================================================
+# GITHUB HEADERS
+# =========================================================
 
 def github_headers():
 
@@ -99,18 +91,30 @@ def github_headers():
     }
 
 
-def load_signal_state():
+# =========================================================
+# LOAD SIGNAL STATE
+# =========================================================
+
+def load_state():
 
     if not GITHUB_TOKEN or not GITHUB_REPOSITORY:
-        print("GitHub state storage unavailable.")
-        return {}
+
+        print("GitHub state unavailable; using local state.")
+
+        try:
+            with open(STATE_FILE, "r", encoding="utf-8") as file:
+                return json.load(file), None
+
+        except Exception:
+            return {}, None
 
     url = (
-        f"https://api.github.com/repos/"
-        f"{GITHUB_REPOSITORY}/contents/{STATE_FILE}"
+        f"https://api.github.com/repos/{GITHUB_REPOSITORY}"
+        f"/contents/{STATE_FILE}"
     )
 
     try:
+
         response = requests.get(
             url,
             headers=github_headers(),
@@ -119,110 +123,793 @@ def load_signal_state():
         )
 
         if response.status_code == 404:
-            print("No previous signal state found.")
-            return {}
+            print("State file not found. Creating new state.")
+            return {}, None
 
         response.raise_for_status()
 
-        content = response.json().get("content", "")
-        decoded = base64.b64decode(content).decode("utf-8")
+        data = response.json()
 
-        import json
-        state = json.loads(decoded)
-
-        if isinstance(state, dict):
-            print("Previous signal state loaded:", len(state))
-            return state
-
-        return {}
-
-    except Exception as e:
-        print("State loading error:", str(e)[:200])
-        return {}
-
-
-def save_signal_state(state):
-
-    if not GITHUB_TOKEN or not GITHUB_REPOSITORY:
-        print("WARNING: Signal state was not saved.")
-        return False
-
-    import json
-
-    url = (
-        f"https://api.github.com/repos/"
-        f"{GITHUB_REPOSITORY}/contents/{STATE_FILE}"
-    )
-
-    headers = github_headers()
-
-    try:
-        # Get current file SHA if it exists
-        response = requests.get(
-            url,
-            headers=headers,
-            params={"ref": GITHUB_REF_NAME},
-            timeout=20
-        )
-
-        sha = None
-
-        if response.status_code == 200:
-            sha = response.json().get("sha")
-        elif response.status_code != 404:
-            response.raise_for_status()
-
-        content = json.dumps(
-            state,
-            ensure_ascii=False,
-            indent=2
-        )
-
-        encoded = base64.b64encode(
-            content.encode("utf-8")
+        content = base64.b64decode(
+            data["content"].replace("\n", "")
         ).decode("utf-8")
 
-        payload = {
-            "message": "Update Pump Hunter signal state",
-            "content": encoded,
-            "branch": GITHUB_REF_NAME
-        }
+        return json.loads(content), data.get("sha")
 
-        if sha:
-            payload["sha"] = sha
+    except Exception as error:
 
-        result = requests.put(
+        print("Could not load GitHub state:", error)
+        return {}, None
+
+
+# =========================================================
+# SAVE SIGNAL STATE
+# =========================================================
+
+def save_state(state, sha=None):
+
+    try:
+
+        with open(STATE_FILE, "w", encoding="utf-8") as file:
+            json.dump(
+                state,
+                file,
+                ensure_ascii=False,
+                indent=2
+            )
+
+    except Exception as error:
+
+        print("Local state save error:", error)
+
+    if not GITHUB_TOKEN or not GITHUB_REPOSITORY:
+
+        print("GitHub credentials missing.")
+        return False
+
+    url = (
+        f"https://api.github.com/repos/{GITHUB_REPOSITORY}"
+        f"/contents/{STATE_FILE}"
+    )
+
+    content = json.dumps(
+        state,
+        ensure_ascii=False,
+        indent=2
+    )
+
+    encoded_content = base64.b64encode(
+        content.encode("utf-8")
+    ).decode("utf-8")
+
+    payload = {
+        "message": "Update pump hunter signal state",
+        "content": encoded_content,
+        "branch": GITHUB_REF_NAME
+    }
+
+    if sha:
+        payload["sha"] = sha
+
+    try:
+
+        response = requests.put(
             url,
-            headers=headers,
+            headers=github_headers(),
             json=payload,
             timeout=30
         )
 
-        result.raise_for_status()
+        if response.status_code in (200, 201):
 
-        print("Signal state saved to GitHub.")
-        return True
+            print("GitHub signal state updated.")
+            return True
 
-    except Exception as e:
-        print("State saving error:", str(e)[:300])
+        print("GitHub state save error:", response.text)
+        return False
+
+    except Exception as error:
+
+        print("GitHub state connection error:", error)
         return False
 
 
-# ==================================================
+# =========================================================
+# RSI
+# =========================================================
+
+def calculate_rsi(series, period=14):
+
+    delta = series.diff()
+
+    gain = delta.clip(lower=0)
+    loss = -delta.clip(upper=0)
+
+    avg_gain = gain.ewm(
+        alpha=1 / period,
+        min_periods=period,
+        adjust=False
+    ).mean()
+
+    avg_loss = loss.ewm(
+        alpha=1 / period,
+        min_periods=period,
+        adjust=False
+    ).mean()
+
+    rs = avg_gain / avg_loss.replace(0, np.nan)
+
+    rsi = 100 - (100 / (1 + rs))
+
+    rsi = rsi.mask(
+        (avg_loss == 0) & (avg_gain > 0),
+        100
+    )
+
+    rsi = rsi.mask(
+        (avg_loss == 0) & (avg_gain == 0),
+        50
+    )
+
+    return rsi.fillna(50)
+
+
+# =========================================================
+# ADX
+# =========================================================
+
+def calculate_adx(df, period=14):
+
+    high = df["high"]
+    low = df["low"]
+    close = df["close"]
+
+    plus_dm = high.diff()
+    minus_dm = -low.diff()
+
+    plus_dm = plus_dm.where(
+        (plus_dm > minus_dm) & (plus_dm > 0),
+        0
+    )
+
+    minus_dm = minus_dm.where(
+        (minus_dm > plus_dm) & (minus_dm > 0),
+        0
+    )
+
+    tr1 = high - low
+    tr2 = (high - close.shift()).abs()
+    tr3 = (low - close.shift()).abs()
+
+    tr = pd.concat(
+        [tr1, tr2, tr3],
+        axis=1
+    ).max(axis=1)
+
+    atr = tr.ewm(
+        alpha=1 / period,
+        adjust=False
+    ).mean()
+
+    plus_di = 100 * (
+        plus_dm.ewm(alpha=1 / period, adjust=False).mean()
+        / atr.replace(0, np.nan)
+    )
+
+    minus_di = 100 * (
+        minus_dm.ewm(alpha=1 / period, adjust=False).mean()
+        / atr.replace(0, np.nan)
+    )
+
+    dx = (
+        (plus_di - minus_di).abs()
+        / (plus_di + minus_di).replace(0, np.nan)
+    ) * 100
+
+    adx = dx.ewm(
+        alpha=1 / period,
+        adjust=False
+    ).mean()
+
+    return adx.fillna(0)
+
+
+# =========================================================
+# PREPARE DATA
+# =========================================================
+
+def prepare_data(ohlcv):
+
+    df = pd.DataFrame(
+        ohlcv,
+        columns=[
+            "timestamp",
+            "open",
+            "high",
+            "low",
+            "close",
+            "volume"
+        ]
+    )
+
+    if len(df) < 220:
+        return None
+
+    # Remove unfinished 1H candle
+    df = df.iloc[:-1].copy()
+
+    if len(df) < 210:
+        return None
+
+    # EMA
+    df["ema20"] = df["close"].ewm(
+        span=20,
+        adjust=False
+    ).mean()
+
+    df["ema50"] = df["close"].ewm(
+        span=50,
+        adjust=False
+    ).mean()
+
+    df["ema200"] = df["close"].ewm(
+        span=200,
+        adjust=False
+    ).mean()
+
+    # RSI
+    df["rsi"] = calculate_rsi(df["close"], 14)
+
+    # MACD
+    ema12 = df["close"].ewm(
+        span=12,
+        adjust=False
+    ).mean()
+
+    ema26 = df["close"].ewm(
+        span=26,
+        adjust=False
+    ).mean()
+
+    df["macd"] = ema12 - ema26
+
+    df["macd_signal"] = df["macd"].ewm(
+        span=9,
+        adjust=False
+    ).mean()
+
+    df["macd_hist"] = (
+        df["macd"] - df["macd_signal"]
+    )
+
+    # ATR
+    tr1 = df["high"] - df["low"]
+
+    tr2 = (
+        df["high"] - df["close"].shift()
+    ).abs()
+
+    tr3 = (
+        df["low"] - df["close"].shift()
+    ).abs()
+
+    df["tr"] = pd.concat(
+        [tr1, tr2, tr3],
+        axis=1
+    ).max(axis=1)
+
+    df["atr"] = df["tr"].ewm(
+        alpha=1 / 14,
+        adjust=False
+    ).mean()
+
+    # ADX
+    df["adx"] = calculate_adx(df, 14)
+
+    # Relative volume
+    df["vol_avg"] = (
+        df["volume"].rolling(20).mean().shift(1)
+    )
+
+    df["rvol"] = (
+        df["volume"] /
+        df["vol_avg"].replace(0, np.nan)
+    )
+
+    df["rvol"] = (
+        df["rvol"]
+        .replace([np.inf, -np.inf], np.nan)
+        .fillna(0)
+    )
+
+    # Previous resistance
+    df["high10"] = (
+        df["high"].rolling(10).max().shift(1)
+    )
+
+    df["high20"] = (
+        df["high"].rolling(20).max().shift(1)
+    )
+
+    # Support
+    df["low20"] = (
+        df["low"].rolling(20).min()
+    )
+
+    df["low20_prev"] = (
+        df["low"].rolling(20).min().shift(1)
+    )
+
+    df["low30_prev"] = (
+        df["low"].rolling(30).min().shift(1)
+    )
+
+    df["low30"] = (
+        df["low"].rolling(30).min()
+    )
+
+    # Squeeze
+    bb_mid = df["close"].rolling(20).mean()
+
+    bb_std = df["close"].rolling(20).std()
+
+    bb_upper = bb_mid + 2 * bb_std
+    bb_lower = bb_mid - 2 * bb_std
+
+    kc_mid = df["close"].ewm(
+        span=20,
+        adjust=False
+    ).mean()
+
+    kc_upper = kc_mid + 1.5 * df["atr"]
+    kc_lower = kc_mid - 1.5 * df["atr"]
+
+    df["squeeze"] = (
+        (bb_upper < kc_upper) &
+        (bb_lower > kc_lower)
+    )
+
+    # Liquidity sweep
+    df["sweep"] = (
+        (df["low"] < df["low20_prev"]) &
+        (df["close"] > df["low20_prev"])
+    )
+
+    required_columns = [
+        "ema20",
+        "ema50",
+        "ema200",
+        "rsi",
+        "macd",
+        "macd_signal",
+        "atr",
+        "adx",
+        "high10",
+        "high20",
+        "low20",
+        "low20_prev",
+        "low30",
+        "low30_prev",
+        "rvol"
+    ]
+
+    df = df.dropna(
+        subset=required_columns
+    )
+
+    if len(df) < 2:
+        return None
+
+    return df
+
+
+# =========================================================
+# HIGHER TIMEFRAME CONFIRMATION
+# =========================================================
+
+def check_higher_tf(symbol):
+
+    results = {}
+
+    for tf in ["4h", "1d", "1w"]:
+
+        try:
+
+            candles = exchange.fetch_ohlcv(
+                symbol,
+                timeframe=tf,
+                limit=30
+            )
+
+            if len(candles) < 12:
+
+                results[tf] = False
+                continue
+
+            htf = pd.DataFrame(
+                candles,
+                columns=[
+                    "timestamp",
+                    "open",
+                    "high",
+                    "low",
+                    "close",
+                    "volume"
+                ]
+            )
+
+            # Remove unfinished HTF candle
+            htf = htf.iloc[:-1].copy()
+
+            if len(htf) < 11:
+
+                results[tf] = False
+                continue
+
+            ema10 = htf["close"].ewm(
+                span=10,
+                adjust=False
+            ).mean()
+
+            results[tf] = bool(
+                htf["close"].iloc[-1] > ema10.iloc[-1]
+            )
+
+        except Exception as error:
+
+            print(
+                f"HTF error {symbol} {tf}: {error}"
+            )
+
+            results[tf] = False
+
+    bullish_count = sum(results.values())
+
+    return bullish_count >= 2, results
+
+
+# =========================================================
+# SWEEP AGE
+# =========================================================
+
+def get_sweep_age(df):
+
+    sweep_positions = np.flatnonzero(
+        df["sweep"].fillna(False).to_numpy()
+    )
+
+    if len(sweep_positions) == 0:
+        return 999
+
+    return (
+        len(df) - 1 -
+        int(sweep_positions[-1])
+    )
+
+
+# =========================================================
+# ANALYZE SYMBOL
+# =========================================================
+
+def analyze_symbol(symbol):
+
+    try:
+
+        ohlcv = exchange.fetch_ohlcv(
+            symbol,
+            timeframe=TIMEFRAME,
+            limit=OHLCV_LIMIT
+        )
+
+        df = prepare_data(ohlcv)
+
+        if df is None or len(df) < 2:
+            return None
+
+        last = df.iloc[-1]
+        prev = df.iloc[-2]
+
+        close = float(last["close"])
+        open_price = float(last["open"])
+        high = float(last["high"])
+        low = float(last["low"])
+
+        candle_range = max(
+            high - low,
+            1e-12
+        )
+
+        body = abs(
+            close - open_price
+        )
+
+        body_ratio = (
+            body / candle_range
+        )
+
+        close_pos = (
+            (close - low) / candle_range
+        )
+
+        bullish = (
+            close > open_price
+        )
+
+        rsi = float(last["rsi"])
+        adx = float(last["adx"])
+        rvol = float(last["rvol"])
+
+        macd_bullish = (
+            last["macd"] > last["macd_signal"]
+        )
+
+        above_ema20 = (
+            close > last["ema20"]
+        )
+
+        signals = []
+
+        # =================================================
+        # ORIGINAL GLOBAL FILTER
+        # Applies to original six signals only
+        # =================================================
+
+        original_filter = (
+            rvol >= MIN_RVOL
+            and adx >= 25
+            and 45 <= rsi <= 78
+        )
+
+        # =================================================
+        # 1. EARLY
+        # =================================================
+
+        if original_filter:
+
+            if (
+                bullish
+                and above_ema20
+                and rsi >= 48
+                and macd_bullish
+            ):
+
+                signals.append("🟢 EARLY")
+
+        # =================================================
+        # 2. BOS BUY
+        # =================================================
+
+        if original_filter:
+
+            bos_buy = (
+                close > last["high10"]
+                and prev["close"] <= prev["high10"]
+                and bullish
+                and rvol >= 1.2
+            )
+
+            if bos_buy:
+
+                signals.append("🚀 BOS BUY")
+
+        # =================================================
+        # 3. PUMP
+        # =================================================
+
+        if original_filter:
+
+            pump = (
+                bullish
+                and body_ratio >= 0.60
+                and rvol >= 1.5
+                and close > last["high20"]
+            )
+
+            if pump:
+
+                signals.append("🔥 PUMP")
+
+        # =================================================
+        # 4. EARLY FAST
+        # =================================================
+
+        if original_filter:
+
+            early_fast = (
+                bullish
+                and above_ema20
+                and macd_bullish
+                and rvol >= 1.8
+                and 50 <= rsi <= 72
+            )
+
+            if early_fast:
+
+                signals.append("⚡ EARLY")
+
+        # =================================================
+        # 5. HUNTER
+        # Preserve original low30 behavior
+        # =================================================
+
+        if original_filter:
+
+            support_distance_for_hunter = (
+                (close - last["low30"]) / close
+                if close > 0 else 999
+            )
+
+            hunter = (
+                support_distance_for_hunter <= 0.025
+                and (
+                    bool(last["squeeze"])
+                    or bool(prev["squeeze"])
+                )
+                and body >= 1.5 * last["atr"]
+                and close_pos >= 0.70
+                and bullish
+                and rvol >= 2.5
+                and rsi >= 45
+            )
+
+            if hunter:
+
+                signals.append("🏹 HUNTER")
+
+        # =================================================
+        # 6. BO
+        # =================================================
+
+        if original_filter:
+
+            breakout = (
+                close > last["high20"]
+                and prev["close"] <= prev["high20"]
+                and rvol >= 1.3
+                and bullish
+            )
+
+            if breakout:
+
+                signals.append("💥 BO")
+
+        # =================================================
+        # NEW SIGNAL ENGINE
+        # Independent from original global filter
+        # =================================================
+
+        sweep_age = get_sweep_age(df)
+
+        support = float(
+            last["low30_prev"]
+        )
+
+        support_distance = (
+            ((close - support) / close) * 100
+            if close > 0 else 999
+        )
+
+        ema200_distance = (
+            ((close - last["ema200"]) / close) * 100
+            if close > 0 else 999
+        )
+
+        # =================================================
+        # 7. EARLY HUNTER
+        # =================================================
+
+        recent_sweep = (
+            sweep_age <= 12
+        )
+
+        near_support = (
+            support_distance <= 3.0
+        )
+
+        bullish_structure = (
+            close > prev["high"]
+            or (
+                close > prev["close"]
+                and close > last["ema20"]
+            )
+        )
+
+        early_hunter = (
+            bullish
+            and (recent_sweep or near_support)
+            and bullish_structure
+            and macd_bullish
+            and rvol >= 1.0
+            and 45 <= rsi <= 80
+        )
+
+        if early_hunter:
+
+            signals.append("🎯 EARLY HUNTER")
+
+        # =================================================
+        # 8. MOMENTUM PUMP
+        # =================================================
+
+        momentum_breakout = (
+            close > last["high10"]
+            and prev["close"] <= prev["high10"]
+        )
+
+        momentum_pump = (
+            bullish
+            and body_ratio >= 0.50
+            and close_pos >= 0.70
+            and above_ema20
+            and macd_bullish
+            and rvol >= 1.5
+            and adx >= 20
+            and 50 <= rsi <= 85
+            and momentum_breakout
+        )
+
+        if momentum_pump:
+
+            signals.append("🚀 MOMENTUM PUMP")
+
+        # =================================================
+        # NO SIGNAL
+        # =================================================
+
+        if not signals:
+            return None
+
+        # =================================================
+        # HIGHER TIMEFRAME CONFIRMATION
+        # =================================================
+
+        htf_ok, htf_details = check_higher_tf(symbol)
+
+        if not htf_ok:
+            return None
+
+        # =================================================
+        # RESULT
+        # =================================================
+
+        timestamp = int(
+            last["timestamp"]
+        )
+
+        return {
+            "symbol": symbol,
+            "price": close,
+            "rsi": rsi,
+            "adx": adx,
+            "rvol": rvol,
+            "ema200_distance": ema200_distance,
+            "support_distance": support_distance,
+            "sweep_age": sweep_age,
+            "signals": signals,
+            "timestamp": timestamp,
+            "htf": htf_details
+        }
+
+    except Exception as error:
+
+        print(
+            f"Analyze error {symbol}: {error}"
+        )
+
+        return None
+
+
+# =========================================================
 # TOP 200 USDT SWAPS
-# ==================================================
+# =========================================================
 
 def get_top_symbols():
 
-    print("Loading OKX markets...")
-
     markets = exchange.load_markets()
-
-    print("Loading OKX tickers...")
 
     tickers = exchange.fetch_tickers()
 
-    ranked = []
+    candidates = []
 
     for symbol, market in markets.items():
 
@@ -237,627 +924,243 @@ def get_top_symbols():
             if market.get("quote") != "USDT":
                 continue
 
-            if market.get("settle") != "USDT":
-                continue
-
-            base = str(
-                market.get("base", "")
-            ).upper()
-
-            if base in EXCLUDED:
-                continue
-
             ticker = tickers.get(symbol)
 
             if not ticker:
                 continue
 
-            volume = ticker.get("quoteVolume")
+            quote_volume = ticker.get("quoteVolume")
 
-            if not volume:
-                volume = (
-                    (ticker.get("baseVolume") or 0)
-                    * (ticker.get("last") or 0)
-                )
+            if quote_volume is None:
+                continue
 
-            if volume and float(volume) > 0:
-                ranked.append((symbol, float(volume)))
+            quote_volume = float(
+                quote_volume
+            )
+
+            if quote_volume <= 0:
+                continue
+
+            candidates.append(
+                (symbol, quote_volume)
+            )
 
         except Exception:
+
             continue
 
-    ranked.sort(
-        key=lambda x: x[1],
+    candidates.sort(
+        key=lambda item: item[1],
         reverse=True
     )
 
-    selected = ranked[:SCAN_TOP]
+    return [
+        symbol
+        for symbol, volume in candidates[:SCAN_TOP]
+    ]
 
-    print("Selected candidates:", len(selected))
 
-    return selected
+# =========================================================
+# BUILD TELEGRAM MESSAGE
+# =========================================================
 
+def build_message(results):
 
-# ==================================================
-# DATA AND INDICATORS
-# ==================================================
+    lines = [
+        "🔍 PUMP HUNTER OKX PRO V2",
+        "⏱ TIMEFRAME: 1H",
+        "🟢 LONG ONLY",
+        f"📊 TOP {SCAN_TOP} USDT SWAPS",
+        f"🎯 NEW SIGNALS: {len(results)}",
+        "━━━━━━━━━━━━━━━━━━"
+    ]
 
-def prepare_data(candles):
+    for item in results[:MAX_RESULTS]:
 
-    if not candles or len(candles) < 55:
-        return None
-
-    df = pd.DataFrame(
-        candles,
-        columns=[
-            "timestamp", "open", "high",
-            "low", "close", "volume"
-        ]
-    )
-
-    for col in [
-        "open", "high", "low", "close", "volume"
-    ]:
-        df[col] = pd.to_numeric(
-            df[col],
-            errors="coerce"
+        symbol = item["symbol"].replace(
+            ":USDT",
+            ""
         )
 
-    df.dropna(inplace=True)
+        htf = item["htf"]
 
-    # Remove unfinished 1H candle
-    df = df.iloc[:-1].copy()
-
-    if len(df) < 50:
-        return None
-
-    # EMA
-    df["ema20"] = df["close"].ewm(
-        span=20, adjust=False
-    ).mean()
-
-    df["ema50"] = df["close"].ewm(
-        span=50, adjust=False
-    ).mean()
-
-    # RSI
-    delta = df["close"].diff()
-
-    gain = delta.clip(lower=0)
-    loss = -delta.clip(upper=0)
-
-    avg_gain = gain.ewm(
-        alpha=1/14, adjust=False
-    ).mean()
-
-    avg_loss = loss.ewm(
-        alpha=1/14, adjust=False
-    ).mean()
-
-    rs = (
-        avg_gain /
-        avg_loss.replace(0, float("nan"))
-    )
-
-    df["rsi"] = 100 - (100 / (1 + rs))
-
-    df.loc[avg_loss == 0, "rsi"] = 100
-
-    # MACD
-    ema12 = df["close"].ewm(
-        span=12, adjust=False
-    ).mean()
-
-    ema26 = df["close"].ewm(
-        span=26, adjust=False
-    ).mean()
-
-    df["macd"] = ema12 - ema26
-
-    df["macd_signal"] = df["macd"].ewm(
-        span=9, adjust=False
-    ).mean()
-
-    # RVOL against previous 20 candles
-    df["vol_avg"] = (
-        df["volume"]
-        .rolling(20)
-        .mean()
-        .shift(1)
-    )
-
-    df["rvol"] = (
-        df["volume"] /
-        df["vol_avg"].replace(0, float("nan"))
-    )
-
-    # Highs and lows
-    df["high10"] = (
-        df["high"].rolling(10).max().shift(1)
-    )
-
-    df["high20"] = (
-        df["high"].rolling(20).max().shift(1)
-    )
-
-    df["low30"] = (
-        df["low"].rolling(30).min()
-    )
-
-    # ATR
-    high_low = df["high"] - df["low"]
-
-    high_close = np.abs(
-        df["high"] - df["close"].shift()
-    )
-
-    low_close = np.abs(
-        df["low"] - df["close"].shift()
-    )
-
-    ranges = pd.concat(
-        [high_low, high_close, low_close],
-        axis=1
-    )
-
-    true_range = ranges.max(axis=1)
-
-    df["atr"] = true_range.rolling(14).mean()
-
-    # ADX
-    up = df["high"] - df["high"].shift(1)
-
-    down = (
-        df["low"].shift(1) - df["low"]
-    )
-
-    plus_dm = np.where(
-        (up > down) & (up > 0),
-        up,
-        0.0
-    )
-
-    minus_dm = np.where(
-        (down > up) & (down > 0),
-        down,
-        0.0
-    )
-
-    tr_smooth = true_range.ewm(
-        alpha=1/14, adjust=False
-    ).mean()
-
-    plus_di = 100 * (
-        pd.Series(
-            plus_dm, index=df.index
-        ).ewm(
-            alpha=1/14, adjust=False
-        ).mean() /
-        tr_smooth.replace(0, float("nan"))
-    )
-
-    minus_di = 100 * (
-        pd.Series(
-            minus_dm, index=df.index
-        ).ewm(
-            alpha=1/14, adjust=False
-        ).mean() /
-        tr_smooth.replace(0, float("nan"))
-    )
-
-    di_sum = (
-        plus_di + minus_di
-    ).replace(0, float("nan"))
-
-    dx = (
-        100 * np.abs(plus_di - minus_di)
-        / di_sum
-    )
-
-    df["adx"] = dx.ewm(
-        alpha=1/14, adjust=False
-    ).mean()
-
-    # Compression
-    df["atr_avg"] = df["atr"].rolling(20).mean()
-
-    df["squeeze"] = (
-        df["atr"] < (df["atr_avg"] * 0.95)
-    )
-
-    return df
-
-
-# ==================================================
-# HIGHER TIMEFRAME CHECK
-# ==================================================
-
-def check_higher_tf(symbol):
-
-    try:
-
-        tf_4h = exchange.fetch_ohlcv(
-            symbol, timeframe="4h", limit=30
+        htf_text = (
+            f"4H {'🟢' if htf.get('4h') else '🔴'} | "
+            f"1D {'🟢' if htf.get('1d') else '🔴'} | "
+            f"1W {'🟢' if htf.get('1w') else '🔴'}"
         )
 
-        tf_1d = exchange.fetch_ohlcv(
-            symbol, timeframe="1d", limit=30
-        )
+        lines.extend([
+            "",
+            f"🪙 {symbol}",
+            f"💰 Price: {item['price']:.8g}",
+            (
+                f"📊 RSI: {item['rsi']:.1f} | "
+                f"ADX: {item['adx']:.1f}"
+            ),
+            f"🔥 RVOL: {item['rvol']:.2f}x",
+            (
+                f"📍 Support Distance: "
+                f"{item['support_distance']:.2f}%"
+            ),
+            (
+                f"📈 EMA200 Distance: "
+                f"{item['ema200_distance']:.2f}%"
+            ),
+            (
+                f"🧹 Sweep Age: "
+                f"{item['sweep_age']} bars"
+            ),
+            f"🌐 HTF: {htf_text}",
+            "🎯 SIGNALS:"
+        ])
 
-        tf_1w = exchange.fetch_ohlcv(
-            symbol, timeframe="1w", limit=30
-        )
+        for signal in item["signals"]:
 
-        def is_bull(candles):
-
-            if not candles or len(candles) < 11:
-                return False
-
-            # Remove unfinished higher timeframe candle
-            df = pd.DataFrame(
-                candles,
-                columns=["t", "o", "h", "l", "c", "v"]
+            lines.append(
+                f"  {signal}"
             )
 
-            df = df.iloc[:-1].copy()
-
-            df["c"] = pd.to_numeric(
-                df["c"],
-                errors="coerce"
-            )
-
-            df.dropna(subset=["c"], inplace=True)
-
-            if len(df) < 10:
-                return False
-
-            ema10 = df["c"].ewm(
-                span=10, adjust=False
-            ).mean().iloc[-1]
-
-            return df["c"].iloc[-1] > ema10
-
-        count = 0
-
-        if is_bull(tf_4h):
-            count += 1
-
-        if is_bull(tf_1d):
-            count += 1
-
-        if is_bull(tf_1w):
-            count += 1
-
-        return count
-
-    except Exception as e:
-
-        print(
-            "HTF error:",
-            symbol,
-            str(e)[:100]
+        lines.append(
+            "━━━━━━━━━━━━━━━━━━"
         )
 
-        return 0
+    lines.append(
+        "\n⚠️ Technical screening alerts, not guaranteed entries."
+    )
+
+    return "\n".join(lines)
 
 
-# ==================================================
-# SIGNAL ANALYSIS
-# ==================================================
-
-def analyze_symbol(symbol, quote_volume):
-
-    try:
-
-        # Fetch 1H first to reduce unnecessary HTF requests
-        candles = exchange.fetch_ohlcv(
-            symbol,
-            timeframe=TIMEFRAME,
-            limit=100
-        )
-
-        df = prepare_data(candles)
-
-        if df is None:
-            return None
-
-        last = df.iloc[-1]
-        prev = df.iloc[-2]
-
-        close = float(last["close"])
-        open_price = float(last["open"])
-        high = float(last["high"])
-        low = float(last["low"])
-
-        rsi = float(last["rsi"])
-        rvol = float(last["rvol"])
-        adx = float(last["adx"])
-        atr = float(last["atr"])
-
-        body = abs(close - open_price)
-
-        candle_range = max(
-            high - low,
-            1e-10
-        )
-
-        close_pos = (
-            close - low
-        ) / candle_range
-
-        if (
-            pd.isna(rsi)
-            or pd.isna(rvol)
-            or pd.isna(adx)
-            or pd.isna(atr)
-        ):
-            return None
-
-        # Original global filters
-        if rvol < MIN_RVOL:
-            return None
-
-        if adx < 25:
-            return None
-
-        if not (45 <= rsi <= 78):
-            return None
-
-        bullish_candle = close > open_price
-        above_ema = close > last["ema20"]
-        trend = last["ema20"] > last["ema50"]
-
-        macd_bull = (
-            last["macd"] > last["macd_signal"]
-        )
-
-        signals = []
-
-        # EARLY
-        if (
-            bullish_candle
-            and above_ema
-            and rsi >= 48
-            and macd_bull
-        ):
-            signals.append("EARLY")
-
-        # BOS BUY
-        if (
-            close > last["high10"]
-            and prev["close"] <= prev["high10"]
-            and bullish_candle
-            and rvol >= 1.2
-        ):
-            signals.append("BOS BUY")
-
-        # PUMP
-        if (
-            bullish_candle
-            and body / candle_range >= 0.60
-            and rvol >= 1.5
-            and close > last["high20"]
-        ):
-            signals.append("PUMP")
-
-        # EARLY LIGHTNING
-        if (
-            bullish_candle
-            and above_ema
-            and macd_bull
-            and rvol >= 1.8
-            and 50 <= rsi <= 72
-        ):
-            signals.append("EARLY ⚡")
-
-        # HUNTER
-        near_support = (
-            close > last["low30"]
-            and (close - last["low30"]) / close <= 0.025
-        )
-
-        squeeze_recent = (
-            last["squeeze"] or prev["squeeze"]
-        )
-
-        explosive_candle = (
-            body >= (atr * 1.5)
-            and close_pos >= 0.70
-        )
-
-        if (
-            near_support
-            and squeeze_recent
-            and explosive_candle
-            and bullish_candle
-            and rvol >= 2.5
-            and rsi >= 45
-        ):
-            signals.append("HUNTER 🏹")
-
-        # BO
-        if (
-            close > last["high20"]
-            and prev["close"] <= prev["high20"]
-            and rvol >= 1.3
-            and bullish_candle
-        ):
-            signals.append("BO")
-
-        # One signal is enough
-        if not signals:
-            return None
-
-        # HTF check only for 1H candidates
-        htf_bull_count = check_higher_tf(symbol)
-
-        if htf_bull_count < 2:
-            return None
-
-        return {
-            "symbol": symbol,
-            "price": close,
-            "rsi": rsi,
-            "rvol": rvol,
-            "adx": adx,
-            "volume": quote_volume,
-            "signals": signals,
-            "trend": "BULLISH" if trend else "WEAK",
-            "htf": htf_bull_count,
-            "candle_time": int(last["timestamp"])
-        }
-
-    except Exception as e:
-
-        print(
-            "Symbol error:",
-            symbol,
-            str(e)[:120]
-        )
-
-        return None
-
-
-# ==================================================
+# =========================================================
 # MAIN
-# ==================================================
+# =========================================================
 
 def main():
 
-    started = time.time()
+    start_time = time.time()
 
-    print("================================")
-    print("PUMP HUNTER OKX PRO UPGRADED")
-    print("TIMEFRAME:", TIMEFRAME)
-    print("TOP SYMBOLS:", SCAN_TOP)
-    print("LONG ONLY")
-    print("================================")
+    print("=" * 55)
+    print("PUMP HUNTER OKX PRO V2")
+    print("TIMEFRAME: 1H | LONG ONLY")
+    print(f"TOP {SCAN_TOP} USDT SWAPS")
+    print("=" * 55)
 
-    # Load duplicate-alert memory
-    state = load_signal_state()
+    state, state_sha = load_state()
+
+    if not isinstance(state, dict):
+        state = {}
 
     try:
+
         symbols = get_top_symbols()
 
-    except Exception as e:
+    except Exception as error:
 
-        error_message = (
-            "❌ PUMP HUNTER OKX\n"
-            "Market loading failed:\n"
-            + str(e)[:1000]
-        )
+        print("Could not fetch symbols:", error)
+        return
 
-        print(error_message)
-        send_telegram(error_message)
-        raise
-
-    results = []
-    total = len(symbols)
-
-    for index, item in enumerate(symbols, start=1):
-
-        symbol, quote_volume = item
-
-        print(
-            f"[{index}/{total}] Scanning {symbol}"
-        )
-
-        result = analyze_symbol(
-            symbol,
-            quote_volume
-        )
-
-        if result:
-
-            results.append(result)
-
-            print(
-                "SIGNAL:",
-                result["signals"]
-            )
-
-        time.sleep(0.05)
-
-    results.sort(
-        key=lambda x: x["rvol"],
-        reverse=True
+    print(
+        f"Symbols selected: {len(symbols)}"
     )
 
-    results = results[:MAX_RESULTS]
-
-    # Remove signals already sent for the same 1H candle
+    scanned = 0
+    found = []
     new_results = []
 
-    for item in results:
+    for index, symbol in enumerate(
+        symbols,
+        start=1
+    ):
 
-        symbol = item["symbol"]
-        candle_time = str(item["candle_time"])
+        scanned += 1
 
-        if state.get(symbol) == candle_time:
-            print("Duplicate skipped:", symbol)
+        print(
+            f"[{index}/{len(symbols)}] Scanning {symbol}"
+        )
+
+        result = analyze_symbol(symbol)
+
+        if result is None:
             continue
 
-        new_results.append(item)
+        found.append(result)
 
-    elapsed = round(
-        time.time() - started,
-        1
-    )
+        candle_key = str(
+            result["timestamp"]
+        )
 
-    header = (
-        "🔍 PUMP HUNTER OKX PRO UPGRADED\n"
-        "⏱ TIMEFRAME: 1H\n"
-        "🟢 LONG ONLY\n"
-        f"📊 TOP {SCAN_TOP} USDT SWAPS\n"
-        f"🔎 SCANNED: {total}\n"
-        f"⏳ TIME: {elapsed} seconds\n"
-        "━━━━━━━━━━━━━━━━━━\n"
-    )
+        previous_candle = state.get(
+            result["symbol"]
+        )
 
+        if previous_candle == candle_key:
+
+            print(
+                f"Duplicate signal skipped: {result['symbol']}"
+            )
+
+            continue
+
+        new_results.append(result)
+
+    print("-" * 55)
+    print(f"SCANNED: {scanned}")
+    print(f"SIGNALS FOUND: {len(found)}")
+    print(f"NEW SIGNALS: {len(new_results)}")
+
+    # No new signal = no Telegram message
     if not new_results:
 
-        message = (
-            header
-            + "\n⚪ NO NEW LONG SIGNAL FOUND\n"
+        print("⚪ NO NEW LONG SIGNAL FOUND")
+
+        print(
+            f"TIME: {time.time() - start_time:.1f} seconds"
+        )
+
+        return
+
+    message = build_message(
+        new_results
+    )
+
+    print(message)
+
+    # Send Telegram
+    sent = send_telegram(
+        message
+    )
+
+    # Update state only after successful Telegram delivery
+    if sent:
+
+        for result in new_results:
+
+            state[result["symbol"]] = str(
+                result["timestamp"]
+            )
+
+        save_state(
+            state,
+            state_sha
         )
 
     else:
 
-        message = header
+        print(
+            "Telegram delivery failed. "
+            "Signal state was NOT updated."
+        )
 
-        for item in new_results:
+    print(
+        f"TOTAL TIME: {time.time() - start_time:.1f} seconds"
+    )
 
-            message += (
-                f"\n🪙 {item['symbol']}\n"
-                f"💰 Price: {item['price']:.8g}\n"
-                f"📊 RSI: {item['rsi']:.2f} | ADX: {item['adx']:.2f}\n"
-                f"🔥 RVOL: {item['rvol']:.2f}x\n"
-                f"📈 1H Trend: {item['trend']}\n"
-                f"🌐 HTF Align: {item['htf']}/3 🟢\n"
-                f"🎯 SIGNAL: {' + '.join(item['signals'])}\n"
-                f"💵 24H Volume: {item['volume']:,.0f} USDT\n"
-                "━━━━━━━━━━━━━━━━━━\n"
-            )
 
-        send_telegram(message)
-
-        # Save only signals actually sent
-        for item in new_results:
-            state[item["symbol"]] = str(
-                item["candle_time"]
-            )
-
-        # Keep state file small
-        if len(state) > 500:
-            state = dict(
-                list(state.items())[-500:]
-            )
-
-        save_signal_state(state)
-
-    print(message)
-    print("Scan completed in", elapsed, "seconds.")
-
+# =========================================================
+# RUN
+# =========================================================
 
 if __name__ == "__main__":
+
     main()
