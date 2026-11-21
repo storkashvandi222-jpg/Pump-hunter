@@ -1,4 +1,8 @@
+
 name: PUMP HUNTER AUTO SCAN
+
+permissions:
+  contents: write
 
 on:
   workflow_dispatch:
@@ -26,4 +30,5 @@ jobs:
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           CHAT_ID: ${{ secrets.CHAT_ID }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python scanner.py
