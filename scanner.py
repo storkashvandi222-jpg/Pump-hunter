@@ -8,24 +8,33 @@ import pandas as pd
 import numpy as np
 
 # =========================================================
-# PUMP HUNTER OKX PRO V2
+# PUMP HUNTER OKX PRO V3
 # LONG ONLY | 1H | CLOSED CANDLES
 # =========================================================
 
 TIMEFRAME = "1h"
+
 SCAN_TOP = 200
 OHLC_LIMIT = 600
+DAILY_LIMIT = 800
+HTF_LIMIT = 260
+
 MIN_CANDLES = 260
 MAX_ALERTS = 60
+
 STATE_FILE = "signal_state.json"
 
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 CHAT_ID = os.getenv("CHAT_ID")
 
-# PINE INPUTS - PRESERVED
+# =========================================================
+# SIGNAL SETTINGS
+# =========================================================
+
 SUPPORT_LENGTH = 30
 PIVOT_LEN = 5
 SWEEP_BARS = 10
+
 VOL_EARLY = 1.2
 
 EARLY_COOLDOWN = 8
@@ -48,15 +57,21 @@ RSI_LEN = 14
 ADX_LEN = 14
 VOL_LOOKBACK = 20
 
+# =========================================================
+# EXCHANGE
+# =========================================================
+
 exchange = ccxt.okx({
     "enableRateLimit": True,
     "timeout": 30000,
-    "options": {"defaultType": "swap"}
+    "options": {
+        "defaultType": "swap"
+    }
 })
 
 
 # =========================================================
-# GENERAL
+# GENERAL FUNCTIONS
 # =========================================================
 
 def safe_float(value, default=np.nan):
@@ -68,15 +83,19 @@ def safe_float(value, default=np.nan):
 
 
 def load_state():
+
     try:
         with open(STATE_FILE, "r", encoding="utf-8") as f:
             data = json.load(f)
+
         return data if isinstance(data, dict) else {}
+
     except (OSError, ValueError):
         return {}
 
 
 def save_state(state):
+
     if len(state) > 5000:
         state = dict(list(state.items())[-3000:])
 
@@ -89,13 +108,15 @@ def save_state(state):
 
 
 def send_telegram(message):
+
     if not BOT_TOKEN or not CHAT_ID:
-        print("Telegram credentials missing.")
+        print("ERROR: Telegram credentials missing.")
         return False
 
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
 
     try:
+
         response = requests.post(
             url,
             data={
@@ -124,16 +145,19 @@ def send_telegram(message):
 # =========================================================
 
 def pine_rma(series, length):
+
     values = pd.Series(series, dtype="float64")
     result = pd.Series(np.nan, index=values.index)
 
     arr = values.to_numpy()
+
     valid = np.flatnonzero(np.isfinite(arr))
 
     if len(valid) < length:
         return result
 
     seed_pos = valid[length - 1]
+
     previous = np.mean(arr[valid[:length]])
 
     result.iloc[seed_pos] = previous
@@ -141,6 +165,7 @@ def pine_rma(series, length):
     alpha = 1.0 / length
 
     for i in range(seed_pos + 1, len(arr)):
+
         if np.isfinite(arr[i]):
             previous += alpha * (arr[i] - previous)
 
@@ -150,6 +175,7 @@ def pine_rma(series, length):
 
 
 def pine_ema(series, length):
+
     return pd.Series(series, dtype="float64").ewm(
         span=length,
         adjust=False,
@@ -158,6 +184,7 @@ def pine_ema(series, length):
 
 
 def sma(series, length):
+
     return pd.Series(series).rolling(
         length,
         min_periods=length
@@ -165,18 +192,37 @@ def sma(series, length):
 
 
 def calculate_rsi(close, length=14):
+
     change = close.diff()
 
-    gain = pine_rma(change.clip(lower=0), length)
-    loss = pine_rma(-change.clip(upper=0), length)
+    gain = pine_rma(
+        change.clip(lower=0),
+        length
+    )
+
+    loss = pine_rma(
+        -change.clip(upper=0),
+        length
+    )
 
     rs = gain / loss.replace(0, np.nan)
 
     rsi = 100 - 100 / (1 + rs)
 
-    rsi = rsi.mask((loss == 0) & (gain > 0), 100)
-    rsi = rsi.mask((gain == 0) & (loss > 0), 0)
-    rsi = rsi.mask((gain == 0) & (loss == 0), 50)
+    rsi = rsi.mask(
+        (loss == 0) & (gain > 0),
+        100
+    )
+
+    rsi = rsi.mask(
+        (gain == 0) & (loss > 0),
+        0
+    )
+
+    rsi = rsi.mask(
+        (gain == 0) & (loss == 0),
+        50
+    )
 
     return rsi
 
@@ -187,22 +233,33 @@ def calculate_dmi(high, low, close, length=14):
     down = -low.diff()
 
     plus_dm = pd.Series(
-        np.where((up > down) & (up > 0), up, 0.0),
+        np.where(
+            (up > down) & (up > 0),
+            up,
+            0.0
+        ),
         index=high.index
     )
 
     minus_dm = pd.Series(
-        np.where((down > up) & (down > 0), down, 0.0),
+        np.where(
+            (down > up) & (down > 0),
+            down,
+            0.0
+        ),
         index=high.index
     )
 
     previous_close = close.shift(1)
 
-    tr = pd.concat([
-        high - low,
-        (high - previous_close).abs(),
-        (low - previous_close).abs()
-    ], axis=1).max(axis=1)
+    tr = pd.concat(
+        [
+            high - low,
+            (high - previous_close).abs(),
+            (low - previous_close).abs()
+        ],
+        axis=1
+    ).max(axis=1)
 
     atr = pine_rma(tr, length)
 
@@ -231,16 +288,25 @@ def add_indicators(df):
     df = df.copy()
 
     for col in ["open", "high", "low", "close", "volume"]:
-        df[col] = pd.to_numeric(df[col], errors="coerce")
+        df[col] = pd.to_numeric(
+            df[col],
+            errors="coerce"
+        )
 
     df["ema20"] = pine_ema(df.close, 20)
     df["ema50"] = pine_ema(df.close, 50)
     df["ema200"] = pine_ema(df.close, 200)
 
-    df["rsi"] = calculate_rsi(df.close, RSI_LEN)
+    df["rsi"] = calculate_rsi(
+        df.close,
+        RSI_LEN
+    )
 
     atr, pdi, mdi, adx = calculate_dmi(
-        df.high, df.low, df.close, ADX_LEN
+        df.high,
+        df.low,
+        df.close,
+        ADX_LEN
     )
 
     df["atr"] = atr
@@ -248,7 +314,10 @@ def add_indicators(df):
     df["minus_di"] = mdi
     df["adx"] = adx
 
-    df["vol_ma"] = sma(df.volume, VOL_LOOKBACK)
+    df["vol_ma"] = sma(
+        df.volume,
+        VOL_LOOKBACK
+    )
 
     df["vol_ratio"] = (
         df.volume /
@@ -270,12 +339,15 @@ def add_indicators(df):
         df.ema200.replace(0, np.nan)
     ) * 100
 
-    candle_range = (df.high - df.low).replace(0, np.nan)
+    candle_range = (
+        df.high - df.low
+    ).replace(0, np.nan)
 
     df["bull"] = df.close > df.open
 
     df["close_pos"] = (
-        (df.close - df.low) / candle_range
+        (df.close - df.low) /
+        candle_range
     )
 
     atr_average = sma(df.atr, 20)
@@ -287,7 +359,10 @@ def add_indicators(df):
     bb_basis = sma(df.close, 20)
 
     bb_dev = (
-        df.close.rolling(20, min_periods=20).std(ddof=0) * 2
+        df.close.rolling(
+            20,
+            min_periods=20
+        ).std(ddof=0) * 2
     )
 
     bb_width = (
@@ -310,49 +385,83 @@ def add_indicators(df):
 
 
 # =========================================================
-# HISTORICAL MARKET DATA
+# OHLCV PAGINATION
 # =========================================================
 
 def fetch_ohlcv_paginated(symbol, timeframe, wanted):
 
-    duration = exchange.parse_timeframe(timeframe) * 1000
+    duration = (
+        exchange.parse_timeframe(timeframe) * 1000
+    )
 
     now = exchange.milliseconds()
 
-    # Start slightly before the requested history.
-    since = max(0, now - (wanted + 10) * duration)
+    since = max(
+        0,
+        now - (wanted + 10) * duration
+    )
 
     rows = []
     limit = 300
 
-    for _ in range(10):
+    for _ in range(12):
 
-        batch = exchange.fetch_ohlcv(
-            symbol,
-            timeframe=timeframe,
-            since=since,
-            limit=limit
-        )
+        try:
+
+            batch = exchange.fetch_ohlcv(
+                symbol,
+                timeframe=timeframe,
+                since=since,
+                limit=limit
+            )
+
+        except Exception as e:
+
+            print(
+                f"Pagination error {symbol} {timeframe}: {e}"
+            )
+
+            break
+
+        if not batch:
+            break
+
+        # Ignore malformed rows.
+        batch = [
+            row for row in batch
+            if row and len(row) >= 6
+        ]
 
         if not batch:
             break
 
         rows.extend(batch)
 
-        newest = max(int(x[0]) for x in batch)
+        newest = max(
+            int(row[0])
+            for row in batch
+        )
 
         next_since = newest + duration
 
         if next_since <= since:
             break
 
+        if next_since >= now:
+            break
+
         since = next_since
 
-        if len(rows) >= wanted + 10:
+        if len({
+            int(row[0]) for row in rows
+        }) >= wanted:
             break
 
-        if newest + duration >= now:
-            break
+        if len(batch) < limit:
+            # Continue once more if the requested history
+            # has not been collected yet.
+            if len(rows) >= wanted:
+                break
 
     if not rows:
         return None
@@ -367,7 +476,16 @@ def fetch_ohlcv_paginated(symbol, timeframe, wanted):
         for k in sorted(unique)
     ]
 
+    # Remove candles that have not started.
+    rows = [
+        row for row in rows
+        if int(row[0]) < now
+    ]
+
     rows = rows[-wanted:]
+
+    if not rows:
+        return None
 
     df = pd.DataFrame(
         rows,
@@ -387,7 +505,12 @@ def fetch_ohlcv_paginated(symbol, timeframe, wanted):
         utc=True
     )
 
-    df.set_index("timestamp", inplace=True)
+    df.set_index(
+        "timestamp",
+        inplace=True
+    )
+
+    df = df[~df.index.duplicated(keep="last")]
 
     return df.sort_index()
 
@@ -397,18 +520,28 @@ def remove_open_candle(df, timeframe):
     if df is None or df.empty:
         return df
 
-    duration = exchange.parse_timeframe(timeframe) * 1000
+    duration = (
+        exchange.parse_timeframe(timeframe) * 1000
+    )
 
-    last_open = int(df.index[-1].timestamp() * 1000)
+    now = exchange.milliseconds()
 
-    if last_open + duration > exchange.milliseconds():
+    last_open = int(
+        df.index[-1].timestamp() * 1000
+    )
+
+    if last_open + duration > now:
         return df.iloc[:-1].copy()
 
     return df
 
 
-def fetch_frame(symbol, timeframe="1h", wanted=600,
-                remove_incomplete=True):
+def fetch_frame(
+    symbol,
+    timeframe="1h",
+    wanted=600,
+    remove_incomplete=True
+):
 
     try:
 
@@ -418,11 +551,14 @@ def fetch_frame(symbol, timeframe="1h", wanted=600,
             wanted
         )
 
-        if df is None:
+        if df is None or df.empty:
             return None
 
         if remove_incomplete:
-            df = remove_open_candle(df, timeframe)
+            df = remove_open_candle(
+                df,
+                timeframe
+            )
 
         if df.empty:
             return None
@@ -430,71 +566,198 @@ def fetch_frame(symbol, timeframe="1h", wanted=600,
         return df
 
     except Exception as e:
-        print(f"OHLCV error {symbol} {timeframe}: {e}")
+
+        print(
+            f"OHLCV error {symbol} {timeframe}: {e}"
+        )
+
         return None
 
 
 # =========================================================
-# DAILY / WEEKLY / MONTHLY / YEARLY LEVELS
+# RESISTANCE LEVEL VALIDATION
 # =========================================================
+
+def period_is_complete(group, period, kind):
+
+    if group.empty:
+        return False
+
+    first = group.index.min()
+    last = group.index.max()
+
+    if kind == "W":
+
+        expected_start = period.start_time.date()
+        expected_end = period.end_time.date()
+
+        return (
+            first.date() <= expected_start and
+            last.date() >= expected_end and
+            len(group) >= 7
+        )
+
+    if kind == "M":
+
+        expected_start = period.start_time.date()
+        expected_end = period.end_time.date()
+
+        return (
+            first.date() <= expected_start and
+            last.date() >= expected_end and
+            len(group) >= period.days_in_month - 2
+        )
+
+    if kind == "Y":
+
+        expected_start = period.start_time.date()
+        expected_end = period.end_time.date()
+
+        expected_days = (
+            366 if period.is_leap_year else 365
+        )
+
+        return (
+            first.date() <= expected_start and
+            last.date() >= expected_end and
+            len(group) >= expected_days - 5
+        )
+
+    return True
+
 
 def add_resistances(hourly, daily):
 
     result = hourly.copy()
 
+    for key in ["day", "week", "month", "year"]:
+        result["prev_" + key] = np.nan
+
     if daily is None or daily.empty:
-        for key in ["day", "week", "month", "year"]:
-            result["prev_" + key] = np.nan
         return result
 
     d = daily.copy().sort_index()
 
-    # Previous completed daily high.
-    levels = pd.DataFrame(index=d.index)
-    levels["day"] = d.high.shift(1)
+    d = d[~d.index.duplicated(keep="last")]
 
-    # Previous completed calendar week.
-    week_id = d.index.to_period("W-SUN")
-    week_high = d.high.groupby(week_id).max()
-    previous_week = week_high.shift(1)
+    d["high"] = pd.to_numeric(
+        d.high,
+        errors="coerce"
+    )
 
-    levels["week"] = [
-        previous_week.get(period, np.nan)
-        for period in week_id
-    ]
+    d = d.dropna(subset=["high"])
 
-    # Previous completed calendar month.
-    month_id = d.index.to_period("M")
-    month_high = d.high.groupby(month_id).max()
-    previous_month = month_high.shift(1)
+    if d.empty:
+        return result
 
-    levels["month"] = [
-        previous_month.get(period, np.nan)
-        for period in month_id
-    ]
+    # Previous daily high.
+    daily_levels = d.high.shift(1)
 
-    # Previous completed calendar year.
-    year_id = d.index.to_period("Y")
-    year_high = d.high.groupby(year_id).max()
-    previous_year = year_high.shift(1)
-
-    levels["year"] = [
-        previous_year.get(period, np.nan)
-        for period in year_id
-    ]
-
-    # Map daily levels onto the hourly index.
-    for key in ["day", "week", "month", "year"]:
-        result["prev_" + key] = (
-            levels[key]
-            .reindex(result.index, method="ffill")
+    result["prev_day"] = (
+        daily_levels.reindex(
+            result.index,
+            method="ffill"
         )
+    )
+
+    # Previous complete week.
+    week_id = d.index.to_period("W-SUN")
+
+    week_groups = {
+        period: group
+        for period, group in d.groupby(week_id)
+    }
+
+    week_high = {
+        period: group.high.max()
+        for period, group in week_groups.items()
+    }
+
+    for timestamp in result.index:
+
+        current_period = timestamp.to_period("W-SUN")
+        previous_period = current_period - 1
+
+        group = week_groups.get(previous_period)
+
+        if group is not None and period_is_complete(
+            group,
+            previous_period,
+            "W"
+        ):
+
+            result.at[
+                timestamp,
+                "prev_week"
+            ] = week_high[previous_period]
+
+    # Previous complete month.
+    month_id = d.index.to_period("M")
+
+    month_groups = {
+        period: group
+        for period, group in d.groupby(month_id)
+    }
+
+    month_high = {
+        period: group.high.max()
+        for period, group in month_groups.items()
+    }
+
+    for timestamp in result.index:
+
+        current_period = timestamp.to_period("M")
+        previous_period = current_period - 1
+
+        group = month_groups.get(previous_period)
+
+        if group is not None and period_is_complete(
+            group,
+            previous_period,
+            "M"
+        ):
+
+            result.at[
+                timestamp,
+                "prev_month"
+            ] = month_high[previous_period]
+
+    # Previous complete calendar year.
+    year_id = d.index.to_period("Y")
+
+    year_groups = {
+        period: group
+        for period, group in d.groupby(year_id)
+    }
+
+    year_high = {
+        period: group.high.max()
+        for period, group in year_groups.items()
+    }
+
+    for timestamp in result.index:
+
+        current_period = timestamp.to_period("Y")
+        previous_period = current_period - 1
+
+        group = year_groups.get(previous_period)
+
+        if group is not None and period_is_complete(
+            group,
+            previous_period,
+            "Y"
+        ):
+
+            result.at[
+                timestamp,
+                "prev_year"
+            ] = year_high[previous_period]
 
     return result
 
 
 # =========================================================
-# HTF 4H - DIRECT EXCHANGE DATA
+# HTF 4H
 # =========================================================
 
 def get_htf_status(symbol):
@@ -504,7 +767,7 @@ def get_htf_status(symbol):
         htf = fetch_frame(
             symbol,
             timeframe="4h",
-            wanted=260,
+            wanted=HTF_LIMIT,
             remove_incomplete=True
         )
 
@@ -518,20 +781,26 @@ def get_htf_status(symbol):
 
         close = htf.close.iloc[-1]
 
-        if close > ema200:
-            return "BULLISH"
+        if not np.isfinite(ema200):
+            return "N/A"
 
-        return "BEARISH"
+        return (
+            "BULLISH"
+            if close > ema200
+            else "BEARISH"
+        )
 
     except Exception as e:
 
-        print("HTF error:", symbol, e)
+        print(
+            f"HTF error {symbol}: {e}"
+        )
 
         return "N/A"
 
 
 # =========================================================
-# TOP FUTURES SYMBOLS
+# TOP USDT PERPETUAL SYMBOLS
 # =========================================================
 
 def get_top_symbols():
@@ -567,6 +836,7 @@ def get_top_symbols():
         )
 
         if quote_volume <= 0:
+
             info = ticker.get("info") or {}
 
             quote_volume = safe_float(
@@ -575,7 +845,9 @@ def get_top_symbols():
             )
 
         if quote_volume > 0:
-            candidates.append((symbol, quote_volume))
+            candidates.append(
+                (symbol, quote_volume)
+            )
 
     candidates.sort(
         key=lambda x: x[1],
@@ -589,14 +861,17 @@ def get_top_symbols():
 
 
 # =========================================================
-# SIGNAL ENGINE - ORIGINAL LOGIC PRESERVED
+# SIGNAL ENGINE
 # =========================================================
 
 def calculate_signals(raw, daily):
 
     df = add_indicators(raw)
 
-    df = add_resistances(df, daily)
+    df = add_resistances(
+        df,
+        daily
+    )
 
     if len(df) < MIN_CANDLES:
         return []
@@ -654,17 +929,28 @@ def calculate_signals(raw, daily):
         dist = a["dist_support"][i]
         blue = a["blue_line"][i]
 
-        bull = bool(a["bull"][i]) if pd.notna(a["bull"][i]) else False
-        compression = bool(a["compression"][i])
+        bull = (
+            bool(a["bull"][i])
+            if pd.notna(a["bull"][i])
+            else False
+        )
+
+        compression = bool(
+            a["compression"][i]
+        )
 
         previous_last_low = last_low
 
         previous_close = (
             a["close"][i - 1]
-            if i > 0 else np.nan
+            if i > 0
+            else np.nan
         )
 
+        # -------------------------------------------------
         # PIVOTS
+        # -------------------------------------------------
+
         pivot_index = i - PIVOT_LEN
 
         if pivot_index >= PIVOT_LEN:
@@ -675,13 +961,25 @@ def calculate_signals(raw, daily):
             ph = a["high"][pivot_index]
             pl = a["low"][pivot_index]
 
-            if ph >= np.nanmax(a["high"][start:end]):
+            pivot_highs = a["high"][start:end]
+            pivot_lows = a["low"][start:end]
+
+            if (
+                np.isfinite(ph) and
+                ph >= np.nanmax(pivot_highs)
+            ):
                 last_high = ph
 
-            if pl <= np.nanmin(a["low"][start:end]):
+            if (
+                np.isfinite(pl) and
+                pl <= np.nanmin(pivot_lows)
+            ):
                 last_low = pl
 
+        # -------------------------------------------------
         # BOS
+        # -------------------------------------------------
+
         bos = (
             np.isfinite(last_high) and
             np.isfinite(previous_close) and
@@ -689,10 +987,14 @@ def calculate_signals(raw, daily):
             previous_close <= last_high
         )
 
-        # SWEEP
+        # -------------------------------------------------
+        # LIQUIDITY SWEEP
+        # -------------------------------------------------
+
         prev_swing_low = (
             np.nanmin(a["low"][i-20:i])
-            if i >= 20 else np.nan
+            if i >= 20
+            else np.nan
         )
 
         sweep = (
@@ -710,14 +1012,20 @@ def calculate_signals(raw, daily):
             i - last_sweep_bar <= SWEEP_BARS
         )
 
+        # -------------------------------------------------
         # HIGHER LOW
+        # -------------------------------------------------
+
         higher_low = (
             np.isfinite(last_low) and
             np.isfinite(previous_last_low) and
             last_low > previous_last_low
         )
 
+        # -------------------------------------------------
         # ORDER BLOCK
+        # -------------------------------------------------
+
         vol_ma = a["vol_ma"][i]
 
         ob_created = (
@@ -732,12 +1040,17 @@ def calculate_signals(raw, daily):
 
         if ob_created:
 
-            for j in range(i-1, max(-1, i-11), -1):
+            for j in range(
+                i-1,
+                max(-1, i-11),
+                -1
+            ):
 
                 if a["close"][j] < a["open"][j]:
 
                     last_ob_top = a["open"][j]
                     last_ob_bottom = a["low"][j]
+
                     break
 
         ob_touch = (
@@ -747,7 +1060,10 @@ def calculate_signals(raw, daily):
             c >= last_ob_bottom
         )
 
+        # -------------------------------------------------
         # RESISTANCE
+        # -------------------------------------------------
+
         levels = {
             "D": a["prev_day"][i],
             "W": a["prev_week"][i],
@@ -757,6 +1073,7 @@ def calculate_signals(raw, daily):
 
         resistance = ""
 
+        # Priority: D < W < M < Y
         for name in ["D", "W", "M", "Y"]:
 
             level = levels[name]
@@ -768,7 +1085,10 @@ def calculate_signals(raw, daily):
             ):
                 resistance = name
 
+        # -------------------------------------------------
         # BREAKOUT
+        # -------------------------------------------------
+
         bo_type = ""
 
         if (
@@ -776,6 +1096,7 @@ def calculate_signals(raw, daily):
             c > levels["W"] and
             previous_close <= levels["W"]
         ):
+
             bo_type = "W"
 
         elif (
@@ -783,6 +1104,7 @@ def calculate_signals(raw, daily):
             c > levels["M"] and
             previous_close <= levels["M"]
         ):
+
             bo_type = "M"
 
         bo_signal = (
@@ -793,7 +1115,10 @@ def calculate_signals(raw, daily):
             bool(bo_type)
         )
 
+        # -------------------------------------------------
         # BOS BUY
+        # -------------------------------------------------
+
         bos_buy = (
             (recent_sweep or higher_low) and
             bos and
@@ -801,9 +1126,14 @@ def calculate_signals(raw, daily):
             i-last_bos_bar > BOS_COOLDOWN
         )
 
+        # -------------------------------------------------
         # EARLY E
+        # -------------------------------------------------
+
         structure_score = int(
-            recent_sweep or higher_low or bos
+            recent_sweep or
+            higher_low or
+            bos
         )
 
         volume_score = int(
@@ -831,7 +1161,10 @@ def calculate_signals(raw, daily):
             i-last_early_bar >= EARLY_COOLDOWN
         )
 
+        # -------------------------------------------------
         # PUMP
+        # -------------------------------------------------
+
         pump = (
             bos and
             np.isfinite(rsi) and
@@ -843,9 +1176,16 @@ def calculate_signals(raw, daily):
             i-last_pump_bar >= PUMP_COOLDOWN
         )
 
+        # -------------------------------------------------
         # EARLY WARNING
+        # -------------------------------------------------
+
         warning = (
-            (recent_sweep or higher_low or ob_touch) and
+            (
+                recent_sweep or
+                higher_low or
+                ob_touch
+            ) and
             np.isfinite(rsi) and
             45 <= rsi <= 75 and
             np.isfinite(vr) and
@@ -858,10 +1198,14 @@ def calculate_signals(raw, daily):
             i-last_warning_bar >= EARLY_WARNING_COOLDOWN
         )
 
+        # -------------------------------------------------
         # HUNTER
+        # -------------------------------------------------
+
         squeeze_age = (
             i-(last_compression_bar+1)
-            if last_compression_bar is not None else None
+            if last_compression_bar is not None
+            else None
         )
 
         squeeze_recent = (
@@ -876,7 +1220,8 @@ def calculate_signals(raw, daily):
 
         atr_previous = (
             a["atr"][i-1]
-            if i > 0 else atr
+            if i > 0
+            else atr
         )
 
         explosive = (
@@ -898,22 +1243,31 @@ def calculate_signals(raw, daily):
             )
         )
 
-        struct_break = bos or range_break
+        struct_break = (
+            bos or range_break
+        )
 
         low_ref = (
             np.nanmin(a["low"][i-24:i])
-            if i >= 24 else np.nan
+            if i >= 24
+            else np.nan
         )
 
         rise_before = (
             (previous_close-low_ref)/low_ref*100
-            if np.isfinite(low_ref) and low_ref > 0
+            if (
+                np.isfinite(low_ref) and
+                low_ref > 0
+            )
             else 0.0
         )
 
         trend_ok = (
             not HUNTER_NEED_TREND or
-            (np.isfinite(ema200) and c > ema200)
+            (
+                np.isfinite(ema200) and
+                c > ema200
+            )
         )
 
         hunter = (
@@ -927,7 +1281,10 @@ def calculate_signals(raw, daily):
             i-last_hunter_bar >= HUNTER_COOLDOWN
         )
 
-        # EMIT ONLY AFTER WARMUP
+        # -------------------------------------------------
+        # SIGNAL COLLECTION
+        # -------------------------------------------------
+
         if i >= 220:
 
             current = []
@@ -971,20 +1328,27 @@ def calculate_signals(raw, daily):
                     last_hunter_bar = i
 
                 signals.append({
+
                     "time": df.index[i],
+
                     "signals": current,
+
                     "price": c,
                     "rsi": rsi,
                     "rvol": vr,
                     "adx": adx,
+
                     "dist_support": dist,
                     "dist_ema200": a["dist_ema200"][i],
+
                     "resistance": resistance,
                     "bo_type": bo_type,
+
                     "blue_line": blue,
                     "ema200": ema200,
                     "close_pos": cp,
                     "atr": atr,
+
                     "hunter_squeeze": squeeze_recent,
                     "hunter_near_support": near_support,
                     "hunter_explosive": explosive,
@@ -1010,37 +1374,64 @@ def build_message(symbol, item, htf_status):
     )
 
     lines = [
-        "🎯 PUMP HUNTER OKX PRO V2",
+
+        "🎯 PUMP HUNTER OKX PRO V3",
+
         "━━━━━━━━━━━━━━━━━━",
+
         f"🪙 {symbol}",
+
         "⏱ TIMEFRAME: 1H",
+
         "🟢 LONG ONLY",
+
         f"💰 Price: {item['price']:.8g}",
+
         "━━━━━━━━━━━━━━━━━━",
+
         f"🔥 SIGNALS: {len(item['signals'])}",
+
         *item["signals"],
+
         "━━━━━━━━━━━━━━━━━━",
+
         f"📊 RSI: {item['rsi']:.2f}",
+
         f"📈 RVOL: {item['rvol']:.2f}x",
+
         f"ADX: {item['adx']:.2f}",
+
         f"📍 Resistance: {item['resistance'] or 'NONE'}",
+
         f"🔵 Support Distance: {item['dist_support']:.2f}%",
+
         f"📏 EMA200 Distance: {item['dist_ema200']:.2f}%",
+
         f"🌐 HTF 4H: {htf_status}",
+
         "━━━━━━━━━━━━━━━━━━",
+
         f"🕯 Candle: {candle_time}"
     ]
 
     if "🏹 HUNTER" in item["signals"]:
 
         lines += [
+
             "━━━━━━━━━━━━━━━━━━",
+
             "🏹 HUNTER CHECK",
+
             f"Squeeze: {'YES' if item['hunter_squeeze'] else 'NO'}",
+
             f"Near Support: {'YES' if item['hunter_near_support'] else 'NO'}",
+
             f"Explosive Candle: {'YES' if item['hunter_explosive'] else 'NO'}",
+
             f"Volume Spike: {'YES' if item['hunter_volume'] else 'NO'}",
+
             f"Structure Break: {'YES' if item['hunter_structure'] else 'NO'}",
+
             f"Rise Before: {item['hunter_rise']:.2f}%"
         ]
 
@@ -1048,7 +1439,7 @@ def build_message(symbol, item, htf_status):
 
 
 # =========================================================
-# MAIN SCANNER
+# MAIN
 # =========================================================
 
 def main():
@@ -1056,10 +1447,9 @@ def main():
     started = time.time()
 
     print("======================================")
-    print(" PUMP HUNTER OKX PRO V2")
+    print(" PUMP HUNTER OKX PRO V3")
     print(" LONG ONLY | 1H")
     print(" BOS / EARLY / PUMP / WARNING / HUNTER / BO")
-    print(" ICHIMOKU: DISABLED")
     print("======================================")
 
     state = load_state()
@@ -1067,11 +1457,16 @@ def main():
     symbols = get_top_symbols()
 
     if not symbols:
+
         print("No symbols found.")
+
         save_state(state)
+
         return
 
-    print(f"Symbols selected: {len(symbols)}")
+    print(
+        f"Symbols selected: {len(symbols)}"
+    )
 
     candidates = []
 
@@ -1087,7 +1482,7 @@ def main():
                 f"[{number}/{len(symbols)}] Scanning {symbol}"
             )
 
-            # 1H: 600 requested candles
+            # 1H DATA
             hourly = fetch_frame(
                 symbol,
                 timeframe="1h",
@@ -1095,7 +1490,10 @@ def main():
                 remove_incomplete=True
             )
 
-            if hourly is None or len(hourly) < MIN_CANDLES:
+            if (
+                hourly is None or
+                len(hourly) < MIN_CANDLES
+            ):
 
                 insufficient += 1
 
@@ -1105,30 +1503,28 @@ def main():
 
                 continue
 
-            # Daily history: keep the current unfinished daily row.
-            # Its current high is NOT used as a previous-period level;
-            # levels are shifted by completed period.
+            # DAILY DATA
             daily = fetch_frame(
                 symbol,
                 timeframe="1d",
-                wanted=420,
+                wanted=DAILY_LIMIT,
                 remove_incomplete=False
             )
 
             if daily is None or len(daily) < 30:
 
                 print(
-                    f"Daily history unavailable: {symbol}"
+                    f"Daily data unavailable: {symbol}"
                 )
 
-                # Scan remains possible, but period levels are N/A.
                 daily = None
 
             elif len(daily) < 370:
 
                 print(
-                    f"WARNING {symbol}: only {len(daily)} daily candles; "
-                    "previous-year level may be unavailable."
+                    f"WARNING {symbol}: "
+                    f"Only {len(daily)} daily candles. "
+                    "Yearly resistance may be unavailable."
                 )
 
             scanned += 1
@@ -1141,11 +1537,12 @@ def main():
             if not signals:
                 continue
 
-            # Latest fully closed 1H candle only.
+            # Latest fully closed 1H candle.
             latest_time = hourly.index[-1]
 
             latest_signals = [
-                item for item in signals
+                item
+                for item in signals
                 if item["time"] == latest_time
             ]
 
@@ -1162,8 +1559,11 @@ def main():
                 continue
 
             candidates.append({
+
                 "symbol": symbol,
+
                 "item": item,
+
                 "state_key": state_key
             })
 
@@ -1175,21 +1575,33 @@ def main():
                 f"Scan error {symbol}: {e}"
             )
 
-    # Strongest signal groups first.
+    # -----------------------------------------------------
+    # SORT SIGNALS
+    # -----------------------------------------------------
+
     candidates.sort(
         key=lambda x: (
             len(x["item"]["signals"]),
-            safe_float(x["item"]["rvol"], 0)
+            safe_float(
+                x["item"]["rvol"],
+                0
+            )
         ),
         reverse=True
     )
 
     sent = 0
 
+    # -----------------------------------------------------
+    # TELEGRAM
+    # -----------------------------------------------------
+
     for candidate in candidates[:MAX_ALERTS]:
 
         symbol = candidate["symbol"]
+
         item = candidate["item"]
+
         state_key = candidate["state_key"]
 
         try:
@@ -1202,14 +1614,18 @@ def main():
                 htf_status
             )
 
-            print("\n" + message + "\n")
+            print(
+                "\n" + message + "\n"
+            )
 
             success = send_telegram(message)
 
             if success:
 
                 state[state_key] = {
+
                     "time": item["time"].isoformat(),
+
                     "signals": item["signals"]
                 }
 
@@ -1225,20 +1641,41 @@ def main():
                 f"Alert error {symbol}: {e}"
             )
 
-    # Save state even if there were no alerts.
     save_state(state)
 
     elapsed = time.time() - started
 
     print("\n======================================")
     print("SCAN COMPLETE")
-    print(f"Symbols selected: {len(symbols)}")
-    print(f"Scanned: {scanned}")
-    print(f"Insufficient data: {insufficient}")
-    print(f"Errors: {errors}")
-    print(f"Signals found: {len(candidates)}")
-    print(f"Telegram sent: {sent}")
-    print(f"Elapsed: {elapsed:.1f} seconds")
+
+    print(
+        f"Symbols selected: {len(symbols)}"
+    )
+
+    print(
+        f"Scanned: {scanned}"
+    )
+
+    print(
+        f"Insufficient data: {insufficient}"
+    )
+
+    print(
+        f"Errors: {errors}"
+    )
+
+    print(
+        f"Signals found: {len(candidates)}"
+    )
+
+    print(
+        f"Telegram sent: {sent}"
+    )
+
+    print(
+        f"Elapsed: {elapsed:.1f} seconds"
+    )
+
     print("======================================")
 
 
