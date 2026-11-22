@@ -707,32 +707,6 @@ def calculate_signals(raw):
             last_compression_bar = i
 
         # ------------------------------
-        # ICHIMOKU LIGHTWEIGHT
-        # ------------------------------
-        tenkan_now = (
-            df.close.iloc[i - 8:i + 1].mean()
-        )
-
-        kijun_now = (
-            df.close.iloc[i - 25:i + 1].mean()
-        )
-
-        tenkan_prev = (
-            df.close.iloc[i - 9:i].mean()
-        )
-
-        kijun_prev = (
-            df.close.iloc[i - 26:i].mean()
-        )
-
-        if (
-            tenkan_now > kijun_now and
-            tenkan_prev <= kijun_prev
-        ):
-
-            signals.append("☁️ ICHI BULL")
-
-        # ------------------------------
         # SAVE SIGNALS
         # ------------------------------
         if signals:
