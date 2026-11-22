@@ -9,5 +9,17 @@
   "MSFT/USDT:USDT": "1795341600000",
   "ZAMA/USDT:USDT": "1795341600000",
   "UP/USDT:USDT": "1795359600000",
-  "PARTI/USDT:USDT": "1795359600000"
+  "PARTI/USDT:USDT": "1795359600000",
+  "RLS/USDT:USDT|2026-11-22T21:00:00+00:00": {
+    "time": "2026-11-22T21:00:00+00:00",
+    "signals": [
+      "🔥 BOS BUY"
+    ]
+  },
+  "GPS/USDT:USDT|2026-11-22T21:00:00+00:00": {
+    "time": "2026-11-22T21:00:00+00:00",
+    "signals": [
+      "🟡 EARLY E"
+    ]
+  }
 }
