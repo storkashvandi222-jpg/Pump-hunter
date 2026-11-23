@@ -10,33 +10,69 @@ import pandas as pd
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 # =========================================================
-# PUMP HUNTER OKX PRO V12
+# PUMP HUNTER OKX PRO V13
+# PINE: 1+2+BP+H
 # LBANK + OKX COMMON USDT PERPETUAL ONLY
-# LONG ONLY | CLOSED 1H + 4H
+# LONG ONLY | CLOSED 1H + 4H + 1D
 # DATA SOURCE: OKX ONLY
 # =========================================================
 
-VERSION = "PUMP HUNTER OKX PRO V12"
+VERSION = "PUMP HUNTER OKX PRO V13"
 
 OKX_BASE = "https://www.okx.com"
 LBANK_BASE = "https://lbkperp.lbank.com"
 
 TIMEFRAME_1H = "1H"
 TIMEFRAME_4H = "4H"
+TIMEFRAME_1D = "1D"
 
 SCAN_TOP = 200
 OHLC_LIMIT = 300
+DAILY_LIMIT = 100
 
 MIN_CANDLES_1H = 220
 MIN_CANDLES_4H = 220
+MIN_CANDLES_1D = 60
 
 MAX_WORKERS = 4
 
-RSI_MIN = 40
-RSI_MAX = 75
-
 PRICE_GAP_LIMIT = 0.035
+
 STATE_FILE = "signal_state.json"
+
+# Pine inputs
+SUPPORT_LENGTH = 30
+PIVOT_LENGTH = 5
+SWEEP_BARS = 10
+
+VOL_EARLY = 1.2
+EARLY_COOLDOWN = 8
+EARLY_SCORE_MIN = 2
+
+HUNTER_VOL_MULT = 2.5
+HUNTER_BODY_ATR = 1.5
+HUNTER_MAX_DIST = 5.0
+HUNTER_SQUEEZE_BARS = 10
+HUNTER_RANGE_LEN = 10
+HUNTER_MAX_RISE = 10.0
+HUNTER_CLOSE_POS = 0.70
+HUNTER_COOLDOWN = 12
+
+BREAKOUT_COOLDOWN = 10
+BOS_BUY_COOLDOWN = 11
+PUMP_COOLDOWN = 10
+EARLY_WARNING_COOLDOWN = 8
+
+# Cooldowns are measured in closed 1H bars.
+COOLDOWNS = {
+    "EARLY E": EARLY_COOLDOWN,
+    "EARLY⚡": EARLY_WARNING_COOLDOWN,
+    "BOS BUY": BOS_BUY_COOLDOWN,
+    "PUMP": PUMP_COOLDOWN,
+    "HUNTER": HUNTER_COOLDOWN,
+    "BO": BREAKOUT_COOLDOWN,
+    "ICHI BULL": 1,
+}
 
 # =========================================================
 # LOGGING
@@ -50,7 +86,7 @@ logging.basicConfig(
 log = logging.getLogger(VERSION)
 
 # =========================================================
-# TELEGRAM CONFIGURATION
+# TELEGRAM
 # =========================================================
 
 TELEGRAM_TOKEN = os.getenv(
@@ -68,26 +104,13 @@ log.info(
 )
 
 # =========================================================
-# COOLDOWNS
-# =========================================================
-
-COOLDOWNS = {
-    "EARLY E": 8,
-    "EARLY WARNING": 8,
-    "BOS BUY": 10,
-    "PUMP": 10,
-    "HUNTER": 12,
-    "BREAKOUT": 10,
-}
-
-# =========================================================
 # HTTP SESSION
 # =========================================================
 
 SESSION = requests.Session()
 
 SESSION.headers.update({
-    "User-Agent": "Mozilla/5.0 PUMP-HUNTER/12.0",
+    "User-Agent": "Mozilla/5.0 PUMP-HUNTER/13.0",
     "Accept": "application/json",
 })
 
@@ -221,6 +244,11 @@ def safe_float(value, default=0.0):
     return default
 
 
+def safe_bool(value):
+
+    return bool(value) if value is not None else False
+
+
 # =========================================================
 # SYMBOL NORMALIZATION
 # =========================================================
@@ -335,6 +363,7 @@ def get_lbank_usdt_contracts():
         symbols.add(base)
 
     if not symbols:
+
         raise RuntimeError(
             "LBank returned zero valid USDT futures contracts"
         )
@@ -393,6 +422,7 @@ def get_okx_usdt_swaps():
             symbols[base] = inst_id
 
     if not symbols:
+
         raise RuntimeError(
             "OKX returned zero active USDT perpetual contracts"
         )
@@ -430,6 +460,7 @@ def get_common_symbols():
     )
 
     if not common:
+
         raise RuntimeError(
             "No common LBank + OKX USDT contracts found"
         )
@@ -534,6 +565,7 @@ def fetch_okx_candles(inst_id, timeframe, limit=300):
     rows = rows_from_response(data)
 
     if not rows:
+
         raise RuntimeError(
             f"OKX returned no candles: {inst_id} {timeframe}"
         )
@@ -542,7 +574,8 @@ def fetch_okx_candles(inst_id, timeframe, limit=300):
 
     duration_ms = {
         "1H": 60 * 60 * 1000,
-        "4H": 4 * 60 * 60 * 1000
+        "4H": 4 * 60 * 60 * 1000,
+        "1D": 24 * 60 * 60 * 1000
     }[timeframe]
 
     candles = []
@@ -569,16 +602,8 @@ def fetch_okx_candles(inst_id, timeframe, limit=300):
         low = safe_float(row[3])
         close = safe_float(row[4])
 
-        volume = 0.0
-
-        if len(row) > 7:
-            volume = safe_float(row[7])
-
-        if volume <= 0 and len(row) > 6:
-            volume = safe_float(row[6])
-
-        if volume <= 0 and len(row) > 5:
-            volume = safe_float(row[5])
+        # OKX candle volume: contracts.
+        volume = safe_float(row[5])
 
         if min(open_price, high, low, close) <= 0:
             continue
@@ -601,6 +626,7 @@ def fetch_okx_candles(inst_id, timeframe, limit=300):
     df = pd.DataFrame(candles)
 
     if df.empty:
+
         raise RuntimeError(
             f"No valid closed candles: {inst_id} {timeframe}"
         )
@@ -613,13 +639,14 @@ def fetch_okx_candles(inst_id, timeframe, limit=300):
         "timestamp"
     ).reset_index(drop=True)
 
-    minimum = (
-        MIN_CANDLES_1H
-        if timeframe == "1H"
-        else MIN_CANDLES_4H
-    )
+    minimum = {
+        "1H": MIN_CANDLES_1H,
+        "4H": MIN_CANDLES_4H,
+        "1D": MIN_CANDLES_1D
+    }[timeframe]
 
     if len(df) < minimum:
+
         raise RuntimeError(
             f"Insufficient {timeframe} candles: "
             f"{len(df)} / {minimum}"
@@ -759,7 +786,10 @@ def add_indicators(df):
         df["vol_ma"].replace(0, np.nan)
     )
 
-    df["support"] = df["low"].rolling(30).min()
+    # Pine: ta.lowest(low, 30)
+    df["support"] = df["low"].rolling(
+        SUPPORT_LENGTH
+    ).min()
 
     atr_average = df["atr"].rolling(20).mean()
 
@@ -784,7 +814,7 @@ def add_indicators(df):
 
     df["compression"] = (
         atr_compression | bb_compression
-    )
+    ).fillna(False)
 
     candle_range = (
         df["high"] - df["low"]
@@ -797,6 +827,21 @@ def add_indicators(df):
 
     df["bullish"] = df["close"] > df["open"]
 
+    # Pine Ichimoku section uses SMA, not midpoint.
+    df["tenkan"] = df["close"].rolling(9).mean()
+
+    df["kijun"] = df["close"].rolling(26).mean()
+
+    df["ichi_bull"] = (
+        (df["tenkan"] > df["kijun"])
+        & (df["tenkan"].shift(1) <= df["kijun"].shift(1))
+    )
+
+    df["ichi_bear"] = (
+        (df["tenkan"] < df["kijun"])
+        & (df["tenkan"].shift(1) >= df["kijun"].shift(1))
+    )
+
     return df
 
 
@@ -804,7 +849,7 @@ def add_indicators(df):
 # MARKET STRUCTURE
 # =========================================================
 
-def add_structure(df, pivot_length=5):
+def add_structure(df, pivot_length=PIVOT_LENGTH):
 
     df = df.copy()
 
@@ -872,7 +917,9 @@ def add_structure(df, pivot_length=5):
 
         if i >= 20:
 
-            prior_low = df["low"].iloc[i - 20:i].min()
+            prior_low = (
+                df["low"].iloc[i - 20:i].min()
+            )
 
             swing_reference = last_low
 
@@ -896,7 +943,7 @@ def add_structure(df, pivot_length=5):
 
     df["recent_sweep"] = (
         pd.Series(sweep, index=df.index)
-        .rolling(10, min_periods=1)
+        .rolling(SWEEP_BARS, min_periods=1)
         .max()
         .fillna(0)
         .astype(bool)
@@ -906,7 +953,7 @@ def add_structure(df, pivot_length=5):
 
 
 # =========================================================
-# ORDER BLOCK
+# BULLISH ORDER BLOCK
 # =========================================================
 
 def add_order_block(df):
@@ -938,7 +985,7 @@ def add_order_block(df):
                 df["open"].iloc[i]
             )
 
-            atr = df["atr"].iloc[i]
+            atr_value = df["atr"].iloc[i]
 
             vol_ma = df["vol_ma"].iloc[i]
 
@@ -947,8 +994,8 @@ def add_order_block(df):
             valid_ob = (
                 valid_bos
                 and bullish
-                and np.isfinite(atr)
-                and body >= 0.5 * atr
+                and np.isfinite(atr_value)
+                and body >= 0.5 * atr_value
                 and np.isfinite(vol_ma)
                 and volume >= 1.2 * vol_ma
             )
@@ -996,7 +1043,7 @@ def add_order_block(df):
 
 
 # =========================================================
-# WEEKLY / MONTHLY BREAKOUT LEVELS
+# PREVIOUS WEEK / MONTH HIGH
 # =========================================================
 
 def previous_period_high(df, period):
@@ -1014,42 +1061,44 @@ def previous_period_high(df, period):
 
     temp.index = dates
 
-    last_date = dates.iloc[-1]
+    current_date = dates.iloc[-1]
 
     if period == "W":
 
-        grouped = (
-            temp["high"]
-            .resample("W-SUN")
-            .max()
-        )
+        period_keys = dates.to_period("W-SUN")
 
     elif period == "M":
 
-        grouped = (
-            temp["high"]
-            .resample("ME")
-            .max()
-        )
+        period_keys = dates.to_period("M")
 
     else:
+
         return np.nan
 
-    completed = grouped[
-        grouped.index < last_date.normalize()
+    temp["_period"] = period_keys
+
+    current_period = period_keys[-1]
+
+    completed = temp[
+        temp["_period"] < current_period
     ]
 
     if completed.empty:
         return np.nan
 
-    return float(completed.iloc[-1])
+    grouped = completed.groupby("_period")["high"].max()
+
+    if grouped.empty:
+        return np.nan
+
+    return float(grouped.iloc[-1])
 
 
 # =========================================================
 # SIGNAL ANALYSIS
 # =========================================================
 
-def analyze_signal(df_1h, df_4h):
+def analyze_signal(df_1h, df_4h, df_1d):
 
     df = add_indicators(df_1h)
 
@@ -1057,15 +1106,23 @@ def analyze_signal(df_1h, df_4h):
 
     df = add_order_block(df)
 
+    if len(df) < 2:
+
+        raise RuntimeError(
+            "Not enough prepared 1H candles"
+        )
+
     row = df.iloc[-1]
 
     previous = df.iloc[-2]
 
-    close = float(row["close"])
+    close = safe_float(row["close"])
 
-    open_price = float(row["open"])
+    open_price = safe_float(row["open"])
 
-    low = float(row["low"])
+    low = safe_float(row["low"])
+
+    high = safe_float(row["high"])
 
     rsi = safe_float(row["rsi"])
 
@@ -1073,100 +1130,136 @@ def analyze_signal(df_1h, df_4h):
 
     rvol = safe_float(row["rvol"])
 
+    atr = safe_float(row["atr"])
+
     support = safe_float(row["support"])
 
-    close_position = safe_float(row["close_position"])
+    close_position = safe_float(
+        row["close_position"]
+    )
 
     bullish = close > open_price
 
-    bos = bool(row["bos"])
+    bos = safe_bool(row["bos"])
 
-    recent_sweep = bool(row["recent_sweep"])
+    recent_sweep = safe_bool(row["recent_sweep"])
 
-    higher_low = bool(row["higher_low"])
+    higher_low = safe_bool(row["higher_low"])
 
-    ob_retest = bool(row["ob_retest"])
+    ob_retest = safe_bool(row["ob_retest"])
 
-    compression = bool(row["compression"])
+    compression = safe_bool(row["compression"])
 
-    above_ema50 = close > safe_float(row["ema50"])
+    above_ema50 = (
+        close > safe_float(row["ema50"])
+    )
 
-    above_ema200 = close > safe_float(row["ema200"])
+    above_ema200 = (
+        close > safe_float(row["ema200"])
+    )
+
+    # Pine htf_bull = close > EMA200 on current chart.
+    pine_htf_bull = above_ema200
 
     signals = []
 
+    # -----------------------------------------------------
     # EARLY E
+    # -----------------------------------------------------
 
     structure_score = int(
         recent_sweep or higher_low or bos
     )
 
-    volume_score = int(
-        rvol >= 1.2
+    volume_ok = (
+        rvol >= VOL_EARLY
         and bullish
         and close_position >= 0.60
     )
 
+    volume_score = int(volume_ok)
+
     compression_score = int(compression)
 
     early_score = (
-        structure_score +
-        volume_score +
-        compression_score
+        structure_score
+        + volume_score
+        + compression_score
     )
 
     early_valid = (
         rvol >= 0.80
         and adx >= 18
-        and 40 <= rsi <= 75
+        and 40 <= rsi <= 78
+        and pine_htf_bull
         and above_ema50
-        and above_ema200
         and bullish
-        and early_score >= 2
+        and early_score >= EARLY_SCORE_MIN
     )
 
     if early_valid:
         signals.append("EARLY E")
 
+    # -----------------------------------------------------
     # BOS BUY
+    # -----------------------------------------------------
 
-    if (
+    bos_buy_valid = (
         (recent_sweep or higher_low)
         and bos
         and bullish
-    ):
+    )
+
+    if bos_buy_valid:
         signals.append("BOS BUY")
 
+    # -----------------------------------------------------
     # PUMP
+    # -----------------------------------------------------
 
-    if (
+    pump_valid = (
         bos
         and 45 <= rsi <= 75
         and rvol >= 1.3
-        and above_ema200
-    ):
+        and pine_htf_bull
+    )
+
+    if pump_valid:
         signals.append("PUMP")
 
-    # EARLY WARNING
+    # -----------------------------------------------------
+    # EARLY WARNING / ⚡
+    # -----------------------------------------------------
 
-    if (
-        (recent_sweep or higher_low or ob_retest)
+    early_warning_valid = (
+        (
+            recent_sweep
+            or higher_low
+            or ob_retest
+        )
         and 45 <= rsi <= 75
         and rvol >= 1.0
         and bullish
         and close_position >= 0.60
-        and above_ema200
-    ):
-        signals.append("EARLY WARNING")
+        and pine_htf_bull
+    )
 
+    if early_warning_valid:
+        signals.append("EARLY⚡")
+
+    # -----------------------------------------------------
     # HUNTER
+    # -----------------------------------------------------
 
-    previous_atr = safe_float(previous["atr"])
+    previous_atr = safe_float(
+        previous["atr"]
+    )
 
     body = close - open_price
 
+    # Pine support distance is signed, not absolute.
     support_distance = (
-        abs(close - support) / support * 100
+        (close - support) / support * 100
         if support > 0
         else 999
     )
@@ -1189,42 +1282,66 @@ def analyze_signal(df_1h, df_4h):
         else np.nan
     )
 
-    rise_24 = (
-        (close / prior_24_low - 1) * 100
-        if prior_24_low > 0
-        else 999
+    previous_close = safe_float(
+        previous["close"]
     )
 
-    hunter_structure = (
-        bos
-        or (
-            np.isfinite(prior_range_high)
-            and close > prior_range_high
-        )
+    rise_before = (
+        (previous_close / prior_24_low - 1) * 100
+        if prior_24_low > 0
+        else 0
+    )
+
+    range_break = (
+        np.isfinite(prior_range_high)
+        and close > prior_range_high
+    )
+
+    hunter_structure = bos or range_break
+
+    explosive_candle = (
+        previous_atr > 0
+        and body >= previous_atr * HUNTER_BODY_ATR
+        and close_position >= HUNTER_CLOSE_POS
     )
 
     hunter_valid = (
-        rvol >= 2.5
-        and bullish
-        and previous_atr > 0
-        and body >= 1.5 * previous_atr
-        and support_distance <= 5
-        and recent_squeeze
-        and rise_24 <= 10
-        and close_position >= 0.70
+        recent_squeeze
+        and support_distance <= HUNTER_MAX_DIST
+        and explosive_candle
+        and rvol >= HUNTER_VOL_MULT
         and hunter_structure
+        and rise_before <= HUNTER_MAX_RISE
     )
 
     if hunter_valid:
         signals.append("HUNTER")
 
-    # WEEKLY / MONTHLY BREAKOUT
+    hunter_sl = (
+        close - atr * 1.5
+        if atr > 0
+        else 0
+    )
 
-    weekly_high = previous_period_high(df, "W")
+    hunter_tp = (
+        close + atr * 1.5 * 2.0
+        if atr > 0
+        else 0
+    )
 
-    monthly_high = previous_period_high(df, "M")
+    # -----------------------------------------------------
+    # BO: PREVIOUS WEEK / MONTH BREAKOUT
+    # -----------------------------------------------------
 
-    previous_close = safe_float(previous["close"])
+    weekly_high = previous_period_high(
+        df_1h,
+        "W"
+    )
+
+    monthly_high = previous_period_high(
+        df_1d,
+        "M"
+    )
 
     weekly_break = (
         np.isfinite(weekly_high)
@@ -1238,35 +1355,95 @@ def analyze_signal(df_1h, df_4h):
         and previous_close <= monthly_high
     )
 
-    if (
+    breakout_valid = (
         (weekly_break or monthly_break)
         and rvol > 1.5
         and bullish
-    ):
-        signals.append("BREAKOUT")
+    )
 
-    # 4H TREND
+    if breakout_valid:
+        signals.append("BO")
+
+    # -----------------------------------------------------
+    # ICHIMOKU BULL ALERT
+    # -----------------------------------------------------
+
+    if safe_bool(row["ichi_bull"]):
+        signals.append("ICHI BULL")
+
+    # -----------------------------------------------------
+    # 4H CONTEXT
+    # -----------------------------------------------------
 
     htf = add_indicators(df_4h)
 
     htf_row = htf.iloc[-1]
 
-    htf_bull = (
+    htf_4h_bull = (
         safe_float(htf_row["close"])
         > safe_float(htf_row["ema50"])
     )
 
+    htf_4h_ema200_bull = (
+        safe_float(htf_row["close"])
+        > safe_float(htf_row["ema200"])
+    )
+
+    # Daily trend context.
+    daily = add_indicators(df_1d)
+
+    daily_row = daily.iloc[-1]
+
+    daily_bull = (
+        safe_float(daily_row["close"])
+        > safe_float(daily_row["ema50"])
+    )
+
     return {
         "signals": signals,
+
         "price": close,
+
         "rsi": rsi,
+
         "rvol": rvol,
+
         "adx": adx,
+
+        "atr": atr,
+
         "support": support,
+
         "support_distance": support_distance,
-        "htf_bull": htf_bull,
+
+        "pine_htf_bull": pine_htf_bull,
+
+        "htf_4h_bull": htf_4h_bull,
+
+        "htf_4h_ema200_bull": htf_4h_ema200_bull,
+
+        "daily_bull": daily_bull,
+
+        "bos": bos,
+
+        "sweep": recent_sweep,
+
+        "higher_low": higher_low,
+
+        "ob_retest": ob_retest,
+
+        "compression": compression,
+
+        "early_score": early_score,
+
+        "hunter_sl": hunter_sl,
+
+        "hunter_tp": hunter_tp,
+
         "weekly_high": weekly_high,
+
         "monthly_high": monthly_high,
+
         "timestamp": int(row["timestamp"])
     }
 
@@ -1336,25 +1513,25 @@ def fresh_signals(
 
         previous = state.get(key, {})
 
-        last_time = safe_float(
-            previous.get("time")
-        )
-
         last_candle = safe_float(
             previous.get("candle")
         )
 
-        cooldown_hours = COOLDOWNS.get(
+        cooldown_bars = COOLDOWNS.get(
             signal,
             10
+        )
+
+        cooldown_ms = (
+            cooldown_bars * 60 * 60 * 1000
         )
 
         if candle_timestamp <= last_candle:
             continue
 
         if (
-            time.time() - last_time
-            < cooldown_hours * 3600
+            last_candle > 0
+            and candle_timestamp - last_candle < cooldown_ms
         ):
             continue
 
@@ -1421,7 +1598,6 @@ def send_telegram(message):
 
         if not result.get("ok"):
 
-            # Do not print token or full request URL.
             log.error(
                 "Telegram API rejected message: %s",
                 str(result)[:500]
@@ -1459,21 +1635,47 @@ def send_telegram(message):
         return False
 
 
+# =========================================================
+# MESSAGE FORMAT
+# =========================================================
+
 def format_message(symbol, result):
 
+    signal_names = {
+        "EARLY E": "🟡 EARLY E | Early Setup",
+        "EARLY⚡": "⚡ EARLY WARNING",
+        "BOS BUY": "🔥 BOS BUY",
+        "PUMP": "🚀 PUMP",
+        "HUNTER": "🏹 HUNTER",
+        "BO": "📈 BO BREAKOUT",
+        "ICHI BULL": "☁️ ICHIMOKU BULL"
+    }
+
     signals_text = "\n".join(
-        f"🔥 {signal}"
+        signal_names.get(signal, signal)
         for signal in result["signals"]
     )
 
-    trend = (
+    trend_4h = (
         "🟢 BULLISH"
-        if result["htf_bull"]
+        if result["htf_4h_bull"]
         else "🔴 BEARISH"
     )
 
-    return (
-        f"🎯 PUMP HUNTER OKX PRO V12\n"
+    trend_1d = (
+        "🟢 BULLISH"
+        if result["daily_bull"]
+        else "🔴 BEARISH"
+    )
+
+    pine_trend = (
+        "🟢 ABOVE EMA200"
+        if result["pine_htf_bull"]
+        else "🔴 BELOW EMA200"
+    )
+
+    message = (
+        f"🎯 PUMP HUNTER OKX PRO V13\n"
         f"━━━━━━━━━━━━━━━━━━\n"
         f"🪙 {symbol}/USDT:USDT\n"
         f"⏱ TIMEFRAME: 1H\n"
@@ -1489,10 +1691,31 @@ def format_message(symbol, result):
         f"📍 Support: {result['support']:.10g}\n"
         f"📏 Support distance: "
         f"{result['support_distance']:.2f}%\n"
-        f"🕓 4H trend: {trend}\n"
+        f"━━━━━━━━━━━━━━━━━━\n"
+        f"📌 1H EMA200: {pine_trend}\n"
+        f"🕓 4H EMA50: {trend_4h}\n"
+        f"📅 1D EMA50: {trend_1d}\n"
+        f"━━━━━━━━━━━━━━━━━━\n"
+        f"🧱 BOS: {'YES' if result['bos'] else 'NO'}\n"
+        f"💧 Sweep: {'YES' if result['sweep'] else 'NO'}\n"
+        f"📐 Higher Low: {'YES' if result['higher_low'] else 'NO'}\n"
+        f"🎯 OB Retest: {'YES' if result['ob_retest'] else 'NO'}\n"
+        f"🗜 Compression: {'YES' if result['compression'] else 'NO'}\n"
+        f"🏹 Early Score: {result['early_score']}/3\n"
+        f"━━━━━━━━━━━━━━━━━━\n"
         f"🏦 Data: OKX\n"
         f"🔗 Common market: LBank + OKX"
     )
+
+    if "HUNTER" in result["signals"]:
+
+        message += (
+            f"\n━━━━━━━━━━━━━━━━━━"
+            f"\n🛑 Hunter SL: {result['hunter_sl']:.10g}"
+            f"\n🎯 Hunter TP: {result['hunter_tp']:.10g}"
+        )
+
+    return message
 
 
 # =========================================================
@@ -1519,9 +1742,16 @@ def analyze_symbol(item):
             OHLC_LIMIT
         )
 
+        df_1d = fetch_okx_candles(
+            inst_id,
+            TIMEFRAME_1D,
+            DAILY_LIMIT
+        )
+
         result = analyze_signal(
             df_1h,
-            df_4h
+            df_4h,
+            df_1d
         )
 
         current_price = item["price"]
@@ -1578,16 +1808,13 @@ def main():
 
     state = load_state()
 
-    # 1. Active futures on both exchanges.
-
+    # 1. LBank + OKX common futures.
     common, okx_symbols = get_common_symbols()
 
     # 2. OKX ticker data.
-
     tickers = get_okx_tickers()
 
-    # 3. Common contracts only.
-
+    # 3. Select common contracts.
     selected = select_top_symbols(
         common,
         okx_symbols,
@@ -1608,6 +1835,7 @@ def main():
     )
 
     if not selected:
+
         raise RuntimeError(
             "No common symbols available for scanning"
         )
@@ -1619,6 +1847,10 @@ def main():
     signals_sent = 0
 
     signal_candidates = 0
+
+    candidate_symbols = 0
+
+    signal_counts = {}
 
     with ThreadPoolExecutor(
         max_workers=MAX_WORKERS
@@ -1659,9 +1891,17 @@ def main():
                 if not result["signals"]:
                     continue
 
+                candidate_symbols += 1
+
                 signal_candidates += len(
                     result["signals"]
                 )
+
+                for signal in result["signals"]:
+
+                    signal_counts[signal] = (
+                        signal_counts.get(signal, 0) + 1
+                    )
 
                 fresh = fresh_signals(
                     symbol,
@@ -1734,9 +1974,26 @@ def main():
     log.info("Errors: %s", errors)
 
     log.info(
+        "Candidate symbols: %s",
+        candidate_symbols
+    )
+
+    log.info(
         "Signal candidates: %s",
         signal_candidates
     )
+
+    for signal, count in sorted(
+        signal_counts.items(),
+        key=lambda item: item[1],
+        reverse=True
+    ):
+
+        log.info(
+            "SIGNAL COUNT | %s | %s",
+            signal,
+            count
+        )
 
     log.info(
         "Signals sent: %s",
