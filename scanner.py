@@ -1,6 +1,5 @@
 
 import os
-import json
 import time
 import logging
 import requests
@@ -10,15 +9,13 @@ import pandas as pd
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 # =========================================================
-# PUMP HUNTER OKX PRO V15
-# PINE: 1+2+BP+H
-# OKX ONLY | USDT PERPETUAL SWAPS
-# LONG ONLY | CLOSED 1H + 4H + 1D
-# PRIMARY SIGNALS ONLY
-# ICHI BULL = CONFIRMATION ONLY
+# PUMP HUNTER OKX PRO V16
+# LONG ONLY | OKX USDT PERPETUAL
+# CLOSED 1H + 4H + 1D
+# ALL QUALIFIED RESULTS SENT EVERY SCAN
 # =========================================================
 
-VERSION = "PUMP HUNTER OKX PRO V15"
+VERSION = "PUMP HUNTER OKX PRO V16"
 
 OKX_BASE = "https://www.okx.com"
 
@@ -27,6 +24,7 @@ TIMEFRAME_4H = "4H"
 TIMEFRAME_1D = "1D"
 
 SCAN_TOP = 200
+
 OHLC_LIMIT = 300
 DAILY_LIMIT = 100
 
@@ -38,42 +36,19 @@ MAX_WORKERS = 4
 
 PRICE_GAP_LIMIT = 0.035
 
-STATE_FILE = "signal_state.json"
-
 # Pine settings
 SUPPORT_LENGTH = 30
 PIVOT_LENGTH = 5
 SWEEP_BARS = 10
 
 VOL_EARLY = 1.2
-EARLY_COOLDOWN = 8
 EARLY_SCORE_MIN = 2
 
 HUNTER_VOL_MULT = 2.5
 HUNTER_BODY_ATR = 1.5
 HUNTER_MAX_DIST = 5.0
-HUNTER_SQUEEZE_BARS = 10
-HUNTER_RANGE_LEN = 10
 HUNTER_MAX_RISE = 10.0
 HUNTER_CLOSE_POS = 0.70
-HUNTER_COOLDOWN = 12
-
-BREAKOUT_COOLDOWN = 10
-BOS_BUY_COOLDOWN = 11
-PUMP_COOLDOWN = 10
-EARLY_WARNING_COOLDOWN = 8
-
-# ICHI BULL is intentionally excluded.
-# It is a confirmation, not an independent signal.
-
-COOLDOWNS = {
-    "EARLY E": EARLY_COOLDOWN,
-    "EARLY⚡": EARLY_WARNING_COOLDOWN,
-    "BOS BUY": BOS_BUY_COOLDOWN,
-    "PUMP": PUMP_COOLDOWN,
-    "HUNTER": HUNTER_COOLDOWN,
-    "BO": BREAKOUT_COOLDOWN,
-}
 
 # =========================================================
 # LOGGING
@@ -111,10 +86,9 @@ log.info(
 SESSION = requests.Session()
 
 SESSION.headers.update({
-    "User-Agent": "Mozilla/5.0 PUMP-HUNTER/15.0",
+    "User-Agent": "Mozilla/5.0 PUMP-HUNTER/16.0",
     "Accept": "application/json",
 })
-
 
 # =========================================================
 # GENERAL HELPERS
@@ -208,9 +182,7 @@ def rows_from_response(data):
 
         if isinstance(value, dict):
 
-            for subkey in (
-                "data", "list", "rows"
-            ):
+            for subkey in ("data", "list", "rows"):
 
                 if isinstance(value.get(subkey), list):
                     return value[subkey]
@@ -409,7 +381,9 @@ def fetch_okx_candles(inst_id, timeframe, limit=300):
     }
 
     if timeframe not in durations:
-        raise ValueError(f"Unsupported timeframe: {timeframe}")
+        raise ValueError(
+            f"Unsupported timeframe: {timeframe}"
+        )
 
     now_ms = int(time.time() * 1000)
 
@@ -427,7 +401,7 @@ def fetch_okx_candles(inst_id, timeframe, limit=300):
         if timestamp <= 0:
             continue
 
-        # Only confirmed closed candles.
+        # Confirmed closed candles only.
         if str(row[8]) != "1":
             continue
 
@@ -661,7 +635,6 @@ def add_indicators(df):
 
     df["bullish"] = df["close"] > df["open"]
 
-    # Pine SMA crossover logic.
     df["tenkan"] = df["close"].rolling(9).mean()
 
     df["kijun"] = df["close"].rolling(26).mean()
@@ -977,7 +950,6 @@ def analyze_signal(df_1h, df_4h, df_1d):
 
     compression = safe_bool(row["compression"])
 
-    # ICHI is confirmation only.
     ichi_bull = safe_bool(row["ichi_bull"])
 
     above_ema50 = (
@@ -992,9 +964,7 @@ def analyze_signal(df_1h, df_4h, df_1d):
 
     signals = []
 
-    # -----------------------------------------------------
     # EARLY E
-    # -----------------------------------------------------
 
     structure_score = int(
         recent_sweep or higher_low or bos
@@ -1029,9 +999,7 @@ def analyze_signal(df_1h, df_4h, df_1d):
     if early_valid:
         signals.append("EARLY E")
 
-    # -----------------------------------------------------
     # BOS BUY
-    # -----------------------------------------------------
 
     bos_buy_valid = (
         (recent_sweep or higher_low)
@@ -1042,9 +1010,7 @@ def analyze_signal(df_1h, df_4h, df_1d):
     if bos_buy_valid:
         signals.append("BOS BUY")
 
-    # -----------------------------------------------------
     # PUMP
-    # -----------------------------------------------------
 
     pump_valid = (
         bos
@@ -1056,9 +1022,7 @@ def analyze_signal(df_1h, df_4h, df_1d):
     if pump_valid:
         signals.append("PUMP")
 
-    # -----------------------------------------------------
     # EARLY WARNING
-    # -----------------------------------------------------
 
     early_warning_valid = (
         (
@@ -1076,9 +1040,7 @@ def analyze_signal(df_1h, df_4h, df_1d):
     if early_warning_valid:
         signals.append("EARLY⚡")
 
-    # -----------------------------------------------------
     # HUNTER
-    # -----------------------------------------------------
 
     previous_atr = safe_float(
         previous["atr"]
@@ -1157,18 +1119,14 @@ def analyze_signal(df_1h, df_4h, df_1d):
         else 0
     )
 
-    # -----------------------------------------------------
     # WEEKLY / MONTHLY BREAKOUT
-    # -----------------------------------------------------
 
     weekly_high = previous_period_high(
-        df_1h,
-        "W"
+        df_1h, "W"
     )
 
     monthly_high = previous_period_high(
-        df_1d,
-        "M"
+        df_1d, "M"
     )
 
     weekly_break = (
@@ -1192,9 +1150,7 @@ def analyze_signal(df_1h, df_4h, df_1d):
     if breakout_valid:
         signals.append("BO")
 
-    # -----------------------------------------------------
     # 4H CONTEXT
-    # -----------------------------------------------------
 
     htf = add_indicators(df_4h)
 
@@ -1210,9 +1166,7 @@ def analyze_signal(df_1h, df_4h, df_1d):
         > safe_float(htf_row["ema200"])
     )
 
-    # -----------------------------------------------------
     # DAILY CONTEXT
-    # -----------------------------------------------------
 
     daily = add_indicators(df_1d)
 
@@ -1226,7 +1180,6 @@ def analyze_signal(df_1h, df_4h, df_1d):
     return {
         "signals": signals,
 
-        # Confirmation only; never added to primary signals.
         "ichi_bull": ichi_bull,
 
         "price": close,
@@ -1262,114 +1215,49 @@ def analyze_signal(df_1h, df_4h, df_1d):
 
 
 # =========================================================
-# STATE / COOLDOWN
+# SIGNAL STRENGTH 0-100
 # =========================================================
 
-def load_state():
+def calculate_signal_strength(result):
 
-    if not os.path.exists(STATE_FILE):
-        return {}
+    weights = {
+        "EARLY E": 15,
+        "EARLY⚡": 10,
+        "BOS BUY": 20,
+        "PUMP": 25,
+        "HUNTER": 25,
+        "BO": 15
+    }
 
-    try:
+    score = sum(
+        weights.get(signal, 0)
+        for signal in result["signals"]
+    )
 
-        with open(
-            STATE_FILE,
-            "r",
-            encoding="utf-8"
-        ) as file:
+    rvol = result["rvol"]
+    adx = result["adx"]
 
-            state = json.load(file)
+    score += min(
+        max((rvol - 1) * 10, 0),
+        15
+    )
 
-            return state if isinstance(state, dict) else {}
+    score += min(
+        max((adx - 20) * 0.5, 0),
+        10
+    )
 
-    except Exception as exc:
+    score += 8 if result["htf_4h_bull"] else 0
 
-        log.warning(
-            "State file read error: %s",
-            exc
-        )
+    score += 7 if result["daily_bull"] else 0
 
-        return {}
+    score += 5 if result["ichi_bull"] else 0
 
+    score += 5 if result["bos"] else 0
 
-def save_state(state):
+    score += 5 if result["sweep"] else 0
 
-    temp_file = STATE_FILE + ".tmp"
-
-    with open(
-        temp_file,
-        "w",
-        encoding="utf-8"
-    ) as file:
-
-        json.dump(
-            state,
-            file,
-            indent=2
-        )
-
-    os.replace(temp_file, STATE_FILE)
-
-
-def fresh_signals(
-    symbol,
-    signals,
-    candle_timestamp,
-    state
-):
-
-    fresh = []
-
-    for signal in signals:
-
-        key = f"{symbol}:{signal}"
-
-        previous = state.get(key, {})
-
-        last_candle = safe_float(
-            previous.get("candle")
-        )
-
-        cooldown_bars = COOLDOWNS.get(
-            signal,
-            10
-        )
-
-        cooldown_ms = (
-            cooldown_bars * 60 * 60 * 1000
-        )
-
-        if candle_timestamp <= last_candle:
-            continue
-
-        if (
-            last_candle > 0
-            and candle_timestamp - last_candle < cooldown_ms
-        ):
-            continue
-
-        fresh.append(signal)
-
-    return fresh
-
-
-def mark_sent(
-    symbol,
-    signals,
-    candle_timestamp,
-    state
-):
-
-    now = time.time()
-
-    for signal in signals:
-
-        key = f"{symbol}:{signal}"
-
-        state[key] = {
-            "time": now,
-            "candle": candle_timestamp
-        }
+    return min(int(score), 100)
 
 
 # =========================================================
@@ -1400,6 +1288,7 @@ def send_telegram(message):
             json={
                 "chat_id": TELEGRAM_CHAT_ID,
                 "text": message,
+                "parse_mode": "HTML",
                 "disable_web_page_preview": True
             },
             timeout=20
@@ -1454,16 +1343,38 @@ def send_telegram(message):
 
 def format_message(symbol, result):
 
+    rvol = result["rvol"]
+
+    strength = calculate_signal_strength(result)
+
+    # Volume color
+
+    if rvol >= 1.5:
+        volume_icon = "🟢"
+    elif rvol >= 1.0:
+        volume_icon = "🟡"
+    else:
+        volume_icon = "🔴"
+
+    # Strength color
+
+    if strength >= 70:
+        strength_icon = "🟢"
+    elif strength >= 45:
+        strength_icon = "🟡"
+    else:
+        strength_icon = "🔴"
+
     signal_names = {
-        "EARLY E": "🟡 EARLY E | Early Setup",
+        "EARLY E": "🟡 EARLY E",
         "EARLY⚡": "⚡ EARLY WARNING",
         "BOS BUY": "🔥 BOS BUY",
         "PUMP": "🚀 PUMP",
         "HUNTER": "🏹 HUNTER",
-        "BO": "📈 BO BREAKOUT"
+        "BO": "📈 BREAKOUT"
     }
 
-    signals_text = "\n".join(
+    signals_text = " | ".join(
         signal_names.get(signal, signal)
         for signal in result["signals"]
     )
@@ -1474,85 +1385,31 @@ def format_message(symbol, result):
         else "🔴 BEARISH"
     )
 
-    trend_1d = (
-        "🟢 BULLISH"
-        if result["daily_bull"]
-        else "🔴 BEARISH"
-    )
-
-    pine_trend = (
-        "🟢 ABOVE EMA200"
-        if result["pine_htf_bull"]
-        else "🔴 BELOW EMA200"
-    )
-
-    # -----------------------------------------------------
-    # SECONDARY CONFIRMATIONS
-    # -----------------------------------------------------
-
-    confirmations = []
-
-    if result["ichi_bull"]:
-        confirmations.append("☁️ ICHI BULL")
-
-    if result["bos"]:
-        confirmations.append("🧱 BOS")
-
-    if result["sweep"]:
-        confirmations.append("💧 SWEEP")
-
-    if result["higher_low"]:
-        confirmations.append("📐 HIGHER LOW")
-
-    if result["ob_retest"]:
-        confirmations.append("🎯 OB RETEST")
-
-    if result["compression"]:
-        confirmations.append("🗜 COMPRESSION")
-
-    confirmations_text = (
-        "\n".join(confirmations)
-        if confirmations
-        else "No additional confirmations"
-    )
-
     message = (
-        f"🎯 PUMP HUNTER OKX PRO V15\n"
-        f"━━━━━━━━━━━━━━━━━━\n"
-        f"🪙 {symbol}/USDT:USDT\n"
-        f"⏱ TIMEFRAME: 1H\n"
-        f"🟢 LONG ONLY\n"
+        f"🚀 <b>PUMP HUNTER PRO V16</b>\n"
+        f"━━━━━━━━━━━━━━\n"
+        f"🔥 <b>{symbol}/USDT</b>\n"
+        f"🟢 LONG\n"
         f"💰 Price: {result['price']:.10g}\n"
-        f"━━━━━━━━━━━━━━━━━━\n"
-        f"🔥 PRIMARY SIGNALS: {len(result['signals'])}\n"
-        f"{signals_text}\n"
-        f"━━━━━━━━━━━━━━━━━━\n"
-        f"✅ CONFIRMATIONS:\n"
-        f"{confirmations_text}\n"
-        f"━━━━━━━━━━━━━━━━━━\n"
-        f"📊 RSI: {result['rsi']:.2f}\n"
-        f"📈 RVOL: {result['rvol']:.2f}x\n"
-        f"ADX: {result['adx']:.2f}\n"
-        f"📍 Support: {result['support']:.10g}\n"
-        f"📏 Support distance: "
-        f"{result['support_distance']:.2f}%\n"
-        f"━━━━━━━━━━━━━━━━━━\n"
-        f"📌 1H EMA200: {pine_trend}\n"
-        f"🕓 4H EMA50: {trend_4h}\n"
-        f"📅 1D EMA50: {trend_1d}\n"
-        f"━━━━━━━━━━━━━━━━━━\n"
-        f"🏹 Early Score: {result['early_score']}/3\n"
-        f"━━━━━━━━━━━━━━━━━━\n"
-        f"🏦 DATA SOURCE: OKX\n"
-        f"📡 MARKET: USDT PERPETUAL"
+        f"━━━━━━━━━━━━━━\n"
+        f"🎯 {signals_text}\n"
+        f"━━━━━━━━━━━━━━\n"
+        f"📊 RSI: {result['rsi']:.1f}\n"
+        f"📈 Volume: {volume_icon} "
+        f"<b>{rvol:.2f}x</b>\n"
+        f"💪 Strength: {strength_icon} "
+        f"<b>{strength}/100</b>\n"
+        f"🕓 4H: {trend_4h}\n"
+        f"━━━━━━━━━━━━━━\n"
+        f"🏦 OKX | 1H + 4H"
     )
 
     if "HUNTER" in result["signals"]:
 
         message += (
-            f"\n━━━━━━━━━━━━━━━━━━"
-            f"\n🛑 Hunter SL: {result['hunter_sl']:.10g}"
-            f"\n🎯 Hunter TP: {result['hunter_tp']:.10g}"
+            f"\n━━━━━━━━━━━━━━"
+            f"\n🛑 SL: {result['hunter_sl']:.10g}"
+            f"\n🎯 TP: {result['hunter_tp']:.10g}"
         )
 
     return message
@@ -1646,15 +1503,16 @@ def main():
         bool(TELEGRAM_TOKEN and TELEGRAM_CHAT_ID)
     )
 
-    state = load_state()
+    # 1. Active OKX USDT perpetual contracts.
 
-    # 1. Get all active OKX USDT perpetual contracts.
     okx_symbols = get_okx_usdt_swaps()
 
-    # 2. Get OKX market tickers.
+    # 2. Market tickers.
+
     tickers = get_okx_tickers()
 
     # 3. Select top contracts by 24h volume.
+
     selected = select_top_symbols(
         okx_symbols,
         tickers
@@ -1727,7 +1585,9 @@ def main():
 
                 result = output["result"]
 
-                # ICHI alone does not qualify as a signal.
+                # No signal = no Telegram message.
+                # ICHI alone does not qualify.
+
                 if not result["signals"]:
                     continue
 
@@ -1743,48 +1603,33 @@ def main():
                         signal_counts.get(signal, 0) + 1
                     )
 
-                fresh = fresh_signals(
-                    symbol,
-                    result["signals"],
-                    result["timestamp"],
-                    state
-                )
-
-                if not fresh:
-                    continue
-
-                send_result = dict(result)
-
-                send_result["signals"] = fresh
+                # IMPORTANT:
+                # Send ALL qualified signals every scan.
+                # No duplicate filtering.
+                # No cooldown filtering.
+                # No signal_state.json dependency.
 
                 message = format_message(
                     symbol,
-                    send_result
+                    result
                 )
 
                 if send_telegram(message):
 
-                    mark_sent(
-                        symbol,
-                        fresh,
-                        result["timestamp"],
-                        state
+                    signals_sent += len(
+                        result["signals"]
                     )
-
-                    save_state(state)
-
-                    signals_sent += len(fresh)
 
                     log.info(
                         "SIGNAL SENT | %s | %s",
                         symbol,
-                        ",".join(fresh)
+                        ",".join(result["signals"])
                     )
 
                 else:
 
                     log.error(
-                        "SIGNAL NOT SENT | %s | State unchanged",
+                        "SIGNAL NOT SENT | %s",
                         symbol
                     )
 
@@ -1796,8 +1641,6 @@ def main():
                     "Worker error: %s",
                     exc
                 )
-
-    save_state(state)
 
     duration = time.time() - start_time
 
