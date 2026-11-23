@@ -10,32 +10,33 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 # =========================================================
-# PUMP HUNTER OKX PRO V22
+# PUMP HUNTER OKX PRO V23
 # OKX USDT SWAPS | LONG ONLY
 # CLOSED 1H + 4H + 1D
 #
 # SIGNALS:
 # EARLY | BOS BUY | PUMP | HUNTER | RANGE BREAK | BO
 #
-# V22 FIXES:
-# - Correct BOS level comparison
-# - Wilder RMA initialization
-# - ADX + DI direction
-# - More robust Relative Strength alignment
-# - Early signal protection
+# V23:
+# - Correct BOS resistance comparison
+# - Improved Wilder RMA / ADX / DI initialization
+# - Early EMA20 reclaim logic
+# - EMA50 / EMA200 context filters
+# - Failed Telegram retry-safe CSV upsert
+# - Telegram retry handling
+# - BTC safety filter in PRO mode
+# - Relative Strength alignment
 # - Order Block invalidation
-# - Telegram retry-safe logging
-# - BTC optional in MATCH mode
-# - Improved outcome tracking
-# - Configurable scan universe
+# - Progressive MFE / MAE tracking
+# - LONG ONLY
 # =========================================================
 
-VERSION = "PUMP HUNTER OKX PRO V22"
+VERSION = "PUMP HUNTER OKX PRO V23"
 OKX_BASE = "https://www.okx.com"
 
-MATCH_INDICATOR_MODE = os.getenv(
-    "MATCH_INDICATOR_MODE", "0"
-).strip() == "1"
+MATCH_INDICATOR_MODE = (
+    os.getenv("MATCH_INDICATOR_MODE", "0").strip() == "1"
+)
 
 # =========================================================
 # DATA SETTINGS
@@ -51,7 +52,10 @@ MIN_AGE_DAYS = 60
 
 MAX_WORKERS = 4
 REQUEST_TIMEOUT = 15
-PRICE_GAP_LIMIT = float(os.getenv("PRICE_GAP_LIMIT", "0.035"))
+
+PRICE_GAP_LIMIT = float(
+    os.getenv("PRICE_GAP_LIMIT", "0.035")
+)
 
 MIN_VOLUME_24H_USDT = float(
     os.getenv(
@@ -60,7 +64,6 @@ MIN_VOLUME_24H_USDT = float(
     )
 )
 
-# SCAN_TOP=0 means scan all eligible symbols
 # =========================================================
 # STRUCTURE SETTINGS
 # =========================================================
@@ -123,28 +126,37 @@ TP2_R = 3.0
 # =========================================================
 
 if MATCH_INDICATOR_MODE:
+
     EARLY_MIN_ADX = 0
     EARLY_MIN_HTF = 1
     STRONG_MIN_HTF = 1
+
     MIN_STRENGTH_TO_SEND = 0
     USE_BTC_FILTER = False
+
 else:
+
     EARLY_MIN_ADX = 12
     EARLY_MIN_HTF = 2
     STRONG_MIN_HTF = 2
+
     MIN_STRENGTH_TO_SEND = int(
         os.getenv("MIN_STRENGTH_TO_SEND", "40")
     )
+
     USE_BTC_FILTER = True
 
-# EARLY is always protected from the Strength threshold.
-# Other signal types use MIN_STRENGTH_TO_SEND.
+# EARLY bypasses Strength threshold.
+# Other signals use MIN_STRENGTH_TO_SEND.
 
 # =========================================================
 # LOG SETTINGS
 # =========================================================
 
-LOG_FILE = os.getenv("SIGNAL_LOG", "signals_log.csv")
+LOG_FILE = os.getenv(
+    "SIGNAL_LOG",
+    "signals_log.csv"
+)
 
 DEDUPE_BY_CANDLE = True
 
@@ -196,6 +208,8 @@ TELEGRAM_CHAT_ID = os.getenv(
     "TELEGRAM_CHAT_ID", ""
 ).strip()
 
+TELEGRAM_RETRIES = 3
+
 # =========================================================
 # HTTP SESSION
 # =========================================================
@@ -203,7 +217,7 @@ TELEGRAM_CHAT_ID = os.getenv(
 SESSION = requests.Session()
 
 SESSION.headers.update({
-    "User-Agent": "PumpHunterOKX/22.0",
+    "User-Agent": "PumpHunterOKX/23.0",
     "Accept": "application/json"
 })
 
@@ -218,11 +232,17 @@ TF_MS = {
 # HELPERS
 # =========================================================
 
-def get_json(url, params=None, timeout=REQUEST_TIMEOUT, retries=3):
+def get_json(
+    url,
+    params=None,
+    timeout=REQUEST_TIMEOUT,
+    retries=3
+):
 
     for attempt in range(retries):
 
         try:
+
             response = SESSION.get(
                 url,
                 params=params,
@@ -230,6 +250,7 @@ def get_json(url, params=None, timeout=REQUEST_TIMEOUT, retries=3):
             )
 
             if response.status_code == 429:
+
                 time.sleep(1.5 * (attempt + 1))
                 continue
 
@@ -241,10 +262,12 @@ def get_json(url, params=None, timeout=REQUEST_TIMEOUT, retries=3):
                 return None
 
             if str(data.get("code", "0")) != "0":
+
                 logger.warning(
                     "API ERROR | %s",
                     data.get("msg", "Unknown")
                 )
+
                 return None
 
             return data
@@ -252,24 +275,29 @@ def get_json(url, params=None, timeout=REQUEST_TIMEOUT, retries=3):
         except Exception as exc:
 
             if attempt == retries - 1:
+
                 logger.warning(
                     "REQUEST ERROR | %s | %s",
                     url,
                     exc
                 )
+
             else:
-                time.sleep(0.5)
+
+                time.sleep(0.5 * (attempt + 1))
 
     return None
 
 
 def rows_from_response(data):
+
     return data.get("data", []) if data else []
 
 
 def safe_float(value, default=0.0):
 
     try:
+
         result = float(value)
 
         if np.isfinite(result):
@@ -278,18 +306,31 @@ def safe_float(value, default=0.0):
         return default
 
     except Exception:
+
         return default
 
 
 def utc_now_ms():
+
     return int(time.time() * 1000)
 
 
 def safe_bool(value):
+
     try:
+
         return bool(value) and not pd.isna(value)
+
     except Exception:
+
         return False
+
+
+def make_key(symbol, candle_ts, signals):
+
+    return (
+        f"{symbol}|{int(candle_ts)}|{signals}"
+    )
 
 
 # =========================================================
@@ -349,10 +390,17 @@ def get_okx_tickers():
         if last_price <= 0:
             continue
 
-        # For OKX swaps, volCcy24h is base-currency volume.
-        # Multiplication by last price estimates quote USDT volume.
-        volume_base = safe_float(item.get("volCcy24h"))
-        volume_usdt = volume_base * last_price
+        # OKX derivatives:
+        # volCcy24h is base-currency volume.
+        # Convert approximately to USDT quote volume.
+
+        volume_base = safe_float(
+            item.get("volCcy24h")
+        )
+
+        volume_usdt = (
+            volume_base * last_price
+        )
 
         result[inst_id] = {
             "price": last_price,
@@ -386,7 +434,9 @@ def select_top_symbols(symbols, tickers):
         if volume < MIN_VOLUME_24H_USDT:
             continue
 
-        candidates.append((symbol, volume))
+        candidates.append(
+            (symbol, volume)
+        )
 
     candidates.sort(
         key=lambda x: x[1],
@@ -446,6 +496,7 @@ def fetch_okx_candles(
             continue
 
         # Only confirmed and fully closed candles.
+
         if str(row[8]) != "1":
             continue
 
@@ -479,7 +530,10 @@ def fetch_okx_candles(
 
     if enforce_minimum:
 
-        required = minimums.get(timeframe, 50)
+        required = minimums.get(
+            timeframe,
+            50
+        )
 
         if len(df) < required:
             return None
@@ -504,8 +558,8 @@ def ema(series, length):
 
 def rma(series, length):
     """
-    Wilder RMA with SMA seed.
-    More closely matches TradingView ta.rma().
+    Wilder RMA with SMA initialization.
+    Handles NaN values without injecting artificial zeros.
     """
 
     source = pd.Series(
@@ -525,7 +579,9 @@ def rma(series, length):
         min_periods=length
     ).mean()
 
-    valid = np.flatnonzero(seed.notna().to_numpy())
+    valid = np.flatnonzero(
+        seed.notna().to_numpy()
+    )
 
     if len(valid) == 0:
         return result
@@ -543,10 +599,14 @@ def rma(series, length):
             continue
 
         if not np.isfinite(current):
+
             result.iloc[i] = previous
+
         else:
+
             result.iloc[i] = (
-                previous + (current - previous) / length
+                previous +
+                (current - previous) / length
             )
 
     return result
@@ -572,23 +632,29 @@ def calculate_rsi(series, length=14):
         (avg_loss > 0)
     )
 
-    rs = avg_gain / avg_loss.replace(0, np.nan)
+    rs = (
+        avg_gain /
+        avg_loss.replace(0, np.nan)
+    )
 
     result.loc[normal] = (
-        100 - (100 / (1 + rs.loc[normal]))
+        100 -
+        (100 / (1 + rs.loc[normal]))
     )
 
     result.loc[
-        (avg_gain > 0) & (avg_loss == 0)
+        (avg_gain > 0) &
+        (avg_loss == 0)
     ] = 100
 
     result.loc[
-        (avg_gain == 0) & (avg_loss > 0)
+        (avg_gain == 0) &
+        (avg_loss > 0)
     ] = 0
 
-    # Flat market: RSI = 50.
     result.loc[
-        (avg_gain == 0) & (avg_loss == 0)
+        (avg_gain == 0) &
+        (avg_loss == 0)
     ] = 50
 
     return result.fillna(50)
@@ -615,35 +681,57 @@ def calculate_dmi(df, length=14):
     up_move = df["high"].diff()
     down_move = -df["low"].diff()
 
+    plus_values = np.where(
+        (up_move > down_move) &
+        (up_move > 0),
+        up_move,
+        0.0
+    )
+
+    minus_values = np.where(
+        (down_move > up_move) &
+        (down_move > 0),
+        down_move,
+        0.0
+    )
+
     plus_dm = pd.Series(
-        np.where(
-            (up_move > down_move) & (up_move > 0),
-            up_move,
-            0
-        ),
-        index=df.index
+        plus_values,
+        index=df.index,
+        dtype=float
     )
 
     minus_dm = pd.Series(
-        np.where(
-            (down_move > up_move) & (down_move > 0),
-            down_move,
-            0
-        ),
-        index=df.index
+        minus_values,
+        index=df.index,
+        dtype=float
     )
+
+    # First row has no previous candle.
+    plus_dm.iloc[0] = np.nan
+    minus_dm.iloc[0] = np.nan
 
     atr_value = calculate_atr(
         df,
         length
     ).replace(0, np.nan)
 
+    plus_smoothed = rma(
+        plus_dm,
+        length
+    )
+
+    minus_smoothed = rma(
+        minus_dm,
+        length
+    )
+
     plus_di = (
-        100 * rma(plus_dm, length) / atr_value
+        100 * plus_smoothed / atr_value
     )
 
     minus_di = (
-        100 * rma(minus_dm, length) / atr_value
+        100 * minus_smoothed / atr_value
     )
 
     denominator = (
@@ -656,8 +744,11 @@ def calculate_dmi(df, length=14):
         denominator
     )
 
+    # Do not fill missing DX values with zero.
+    # That would artificially depress initial ADX.
+
     adx = rma(
-        dx.fillna(0),
+        dx,
         length
     )
 
@@ -715,7 +806,6 @@ def add_indicators(df):
         min_periods=SUPPORT_LENGTH
     ).min()
 
-    # Bollinger width
     bb_mid = close.rolling(20).mean()
     bb_std = close.rolling(20).std(ddof=0)
 
@@ -807,6 +897,7 @@ def add_structure(df):
                     np.isfinite(cur_pl) and
                     low[center] > cur_pl
                 ):
+
                     hl_event[i] = True
 
                 cur_pl = low[center]
@@ -818,14 +909,19 @@ def add_structure(df):
         index=df.index
     )
 
-    # Important:
-    # The resistance must already be known before
-    # the current candle attempts to break it.
+    # Resistance known before the current candle.
     known_resistance = lph.shift(1)
+
+    # Previous candle must be compared with its own
+    # previously known resistance level.
+    previous_resistance = known_resistance.shift(1)
 
     df["bos"] = (
         (df["close"] > known_resistance) &
-        (df["close"].shift(1) <= known_resistance)
+        (
+            df["close"].shift(1) <=
+            previous_resistance
+        )
     ).fillna(False)
 
     df["higher_low"] = hl_event
@@ -913,7 +1009,6 @@ def add_order_block(df):
 
         created = False
 
-        # Invalidate broken or old bullish OB.
         if np.isfinite(zone_lo):
 
             age = i - zone_i
@@ -922,11 +1017,11 @@ def add_order_block(df):
                 c[i] < zone_lo or
                 age > 50
             ):
+
                 zone_lo = np.nan
                 zone_hi = np.nan
                 zone_i = -1
 
-        # Create new bullish OB after strong BOS.
         if (
             bos[i] and
             atr[i] > 0 and
@@ -961,7 +1056,6 @@ def add_order_block(df):
         if created:
             continue
 
-        # Bullish OB retest.
         if (
             np.isfinite(zone_lo) and
             0 < i - zone_i <= 50
@@ -971,6 +1065,7 @@ def add_order_block(df):
                 l[i] <= zone_hi and
                 c[i] >= zone_lo
             ):
+
                 retest[i] = True
 
     df["ob_retest_raw"] = retest
@@ -991,7 +1086,10 @@ def add_order_block(df):
 # PREVIOUS WEEK / MONTH HIGH
 # =========================================================
 
-def previous_period_high(df_1d, rule="W"):
+def previous_period_high(
+    df_1d,
+    rule="W"
+):
 
     if df_1d is None or len(df_1d) < 10:
         return np.nan
@@ -1040,6 +1138,7 @@ def previous_period_high(df_1d, rule="W"):
         )
 
     except Exception:
+
         return np.nan
 
 
@@ -1075,6 +1174,7 @@ def calculate_btc_regime():
         df_4h is None or
         df_1d is None
     ):
+
         raise RuntimeError(
             "BTC DATA UNAVAILABLE"
         )
@@ -1084,6 +1184,7 @@ def calculate_btc_regime():
         len(df_4h) < 205 or
         len(df_1d) < 55
     ):
+
         raise RuntimeError(
             "BTC CANDLE HISTORY INSUFFICIENT"
         )
@@ -1152,9 +1253,7 @@ def unavailable_btc_context():
         "bull_1h": False,
         "bull_4h": False,
         "bull_1d": False,
-        "close_series": pd.Series(
-            dtype=float
-        )
+        "close_series": pd.Series(dtype=float)
     }
 
 
@@ -1167,11 +1266,6 @@ def relative_strength(
     btc_series,
     bars=RS_BARS
 ):
-    """
-    Relative return:
-    Altcoin return minus BTC return.
-    Uses common timestamps and validates the time distance.
-    """
 
     try:
 
@@ -1209,7 +1303,6 @@ def relative_strength(
             bars * TF_MS["1H"]
         )
 
-        # Find closest common timestamp to target.
         distances = np.abs(
             common.index.to_numpy(dtype=np.int64) -
             target_ts
@@ -1221,8 +1314,11 @@ def relative_strength(
             common.index[pos]
         )
 
-        # Do not accept an alignment error greater than 1 hour.
-        if abs(previous_ts - target_ts) > TF_MS["1H"]:
+        if (
+            abs(previous_ts - target_ts) >
+            TF_MS["1H"]
+        ):
+
             return np.nan
 
         alt_now = safe_float(
@@ -1247,6 +1343,7 @@ def relative_strength(
             alt_prev,
             btc_prev
         ) <= 0:
+
             return np.nan
 
         alt_return = (
@@ -1262,6 +1359,7 @@ def relative_strength(
         )
 
     except Exception:
+
         return np.nan
 
 
@@ -1269,7 +1367,11 @@ def relative_strength(
 # DIAGNOSTICS
 # =========================================================
 
-def run_gates(diag, name, gates):
+def run_gates(
+    diag,
+    name,
+    gates
+):
 
     passed = True
 
@@ -1281,6 +1383,7 @@ def run_gates(diag, name, gates):
         condition = bool(condition)
 
         if condition:
+
             diag[
                 f"{name}.S.{gate_name}"
             ] += 1
@@ -1288,11 +1391,13 @@ def run_gates(diag, name, gates):
         passed = passed and condition
 
         if passed:
+
             diag[
                 f"{name}.C{idx:02d}.{gate_name}"
             ] += 1
 
     if passed:
+
         diag[
             f"{name}.FINAL"
         ] += 1
@@ -1306,10 +1411,12 @@ def print_diagnostic_report(
 ):
 
     logger.info("=" * 60)
+
     logger.info(
         "DIAGNOSTIC REPORT | ANALYZED: %s",
         analyzed
     )
+
     logger.info("=" * 60)
 
     last_group = None
@@ -1357,37 +1464,23 @@ def analyze_signal(
         len(df_4h) < 205 or
         len(df_1d) < MIN_AGE_DAYS
     ):
+
         return None
 
     last = df_1h.iloc[-1]
     prev = df_1h.iloc[-2]
 
-    price = safe_float(
-        last["close"]
-    )
+    price = safe_float(last["close"])
 
     if price <= 0:
         return None
 
-    rsi_value = safe_float(
-        last["rsi"]
-    )
+    rsi_value = safe_float(last["rsi"])
+    rvol = safe_float(last["rvol"])
+    adx_value = safe_float(last["adx"])
 
-    rvol = safe_float(
-        last["rvol"]
-    )
-
-    adx_value = safe_float(
-        last["adx"]
-    )
-
-    plus_di = safe_float(
-        last["plus_di"]
-    )
-
-    minus_di = safe_float(
-        last["minus_di"]
-    )
+    plus_di = safe_float(last["plus_di"])
+    minus_di = safe_float(last["minus_di"])
 
     di_bullish = (
         plus_di > minus_di
@@ -1398,25 +1491,13 @@ def analyze_signal(
         0.5
     )
 
-    atr_value = safe_float(
-        last["atr"]
-    )
+    atr_value = safe_float(last["atr"])
 
-    ema20 = safe_float(
-        last["ema20"]
-    )
+    ema20 = safe_float(last["ema20"])
+    ema50 = safe_float(last["ema50"])
+    ema200 = safe_float(last["ema200"])
 
-    ema50 = safe_float(
-        last["ema50"]
-    )
-
-    ema200 = safe_float(
-        last["ema200"]
-    )
-
-    bullish = safe_bool(
-        last["bullish"]
-    )
+    bullish = safe_bool(last["bullish"])
 
     htf_score = (
         int(price > ema200) +
@@ -1526,16 +1607,60 @@ def analyze_signal(
         compression_score
     )
 
-    # Early floor:
-    # Allows lower RVOL only when structure and compression
-    # are already present. It does not remove the bullish
-    # candle or close-position requirements.
     early_rvol_ok = (
         rvol >= EARLY_MIN_RVOL or
         (
             rvol >= EARLY_FLOOR_RVOL and
             structure_score == 1 and
             compression_score == 1
+        )
+    )
+
+    # EMA20 reclaim allows EARLY to appear before
+    # price has fully recovered EMA50 / EMA200.
+    ema20_reclaim = (
+        price > ema20 and
+        safe_float(prev["close"]) <=
+        safe_float(prev["ema20"])
+    )
+
+    ema20_hold = (
+        price > ema20
+    )
+
+    ema50_context = (
+        price > ema50 or
+        (
+            ema20_hold and
+            (
+                recent_sweep or
+                recent_hl or
+                recent_bos
+            ) and
+            recent_compression
+        )
+    )
+
+    ema200_context = (
+        price > ema200 or
+        (
+            ema20_hold and
+            structure_score >= 1 and
+            volume_score == 1 and
+            rvol >= EARLY_MIN_RVOL and
+            bullish and
+            close_pos >= EARLY_CLOSE_POS
+        )
+    )
+
+    # If price is below EMA20, only allow an EMA20
+    # reclaim when structure and volume are both present.
+    ema20_context = (
+        ema20_hold or
+        (
+            ema20_reclaim and
+            structure_score >= 1 and
+            volume_score == 1
         )
     )
 
@@ -1546,8 +1671,9 @@ def analyze_signal(
             ("RVOL", early_rvol_ok),
             ("ADX", adx_value >= EARLY_MIN_ADX),
             ("RSI", 40 <= rsi_value <= 78),
-            ("EMA50", price > ema50),
-            ("EMA200", price > ema200),
+            ("EMA20_CONTEXT", ema20_context),
+            ("EMA50_CONTEXT", ema50_context),
+            ("EMA200_CONTEXT", ema200_context),
             ("BULLISH", bullish),
             ("CLOSEPOS", close_pos >= EARLY_CLOSE_POS),
             ("SCORE", early_score >= EARLY_MIN_SCORE),
@@ -1611,18 +1737,15 @@ def analyze_signal(
         .any()
     )
 
-    support = safe_float(
-        last["support"]
-    )
+    support = safe_float(last["support"])
 
     support_dist = (
         (price - support) / support * 100
-        if support > 0 else 999.0
+        if support > 0
+        else 999.0
     )
 
-    prev_atr = safe_float(
-        prev["atr"]
-    )
+    prev_atr = safe_float(prev["atr"])
 
     body = (
         price -
@@ -1657,7 +1780,8 @@ def analyze_signal(
             safe_float(prev["close"]) -
             low_ref
         ) / low_ref * 100
-        if low_ref > 0 else 999.0
+        if low_ref > 0
+        else 999.0
     )
 
     hunter_signal = run_gates(
@@ -1786,17 +1910,20 @@ def analyze_signal(
     if bo_signal:
         signals.append("BO")
 
-    # EARLY quality label.
-    # This is a grade, not an additional signal type.
     if (
         early_signal and
         early_score >= 3 and
         rvol >= 1.20
     ):
+
         early_grade = "EARLY ⚡"
+
     elif early_signal:
+
         early_grade = "EARLY E"
+
     else:
+
         early_grade = ""
 
     # =====================================================
@@ -1893,27 +2020,27 @@ def calculate_signal_strength(result):
         for s in signals
     )
 
-    rvol = safe_float(
-        result["rvol"]
-    )
-
-    adx = safe_float(
-        result["adx"]
-    )
+    rvol = safe_float(result["rvol"])
+    adx = safe_float(result["adx"])
 
     if rvol >= 2.0:
         score += 12
+
     elif rvol >= 1.5:
         score += 8
+
     elif rvol >= 1.2:
         score += 5
+
     elif rvol >= 1.0:
         score += 3
 
     if adx >= 30:
         score += 6
+
     elif adx >= 25:
         score += 4
+
     elif adx >= 20:
         score += 2
 
@@ -1961,6 +2088,7 @@ def format_price(value):
         return f"{value:,.2f}"
 
     if value >= 1:
+
         return (
             f"{value:.5f}"
             .rstrip("0")
@@ -1997,10 +2125,13 @@ def build_telegram_message(
 
     if strength >= 80:
         strength_emoji = "🔥"
+
     elif strength >= 60:
         strength_emoji = "🟢"
+
     elif strength >= 40:
         strength_emoji = "🟡"
+
     else:
         strength_emoji = "⚪"
 
@@ -2016,6 +2147,7 @@ def build_telegram_message(
             )
 
         else:
+
             signal_label = signal
 
         signal_lines.append(
@@ -2036,6 +2168,7 @@ def build_telegram_message(
     )
 
     def dot(flag):
+
         return "🟢" if flag else "🔴"
 
     lines = [
@@ -2107,7 +2240,7 @@ def build_telegram_message(
 
 
 # =========================================================
-# TELEGRAM SEND
+# TELEGRAM SEND WITH RETRIES
 # =========================================================
 
 def send_telegram(message):
@@ -2123,47 +2256,79 @@ def send_telegram(message):
 
         return False
 
-    try:
+    url = (
+        "https://api.telegram.org/"
+        f"bot{TELEGRAM_BOT_TOKEN}/sendMessage"
+    )
 
-        response = SESSION.post(
-            (
-                "https://api.telegram.org/"
-                f"bot{TELEGRAM_BOT_TOKEN}/sendMessage"
-            ),
-            json={
-                "chat_id": TELEGRAM_CHAT_ID,
-                "text": message,
-                "parse_mode": "HTML",
-                "disable_web_page_preview": True
-            },
-            timeout=REQUEST_TIMEOUT
-        )
+    for attempt in range(TELEGRAM_RETRIES):
 
-        response.raise_for_status()
+        try:
 
-        data = response.json()
+            response = SESSION.post(
+                url,
+                json={
+                    "chat_id": TELEGRAM_CHAT_ID,
+                    "text": message,
+                    "parse_mode": "HTML",
+                    "disable_web_page_preview": True
+                },
+                timeout=REQUEST_TIMEOUT
+            )
 
-        success = bool(
-            data.get("ok", False)
-        )
+            if response.status_code == 429:
 
-        if not success:
+                try:
+
+                    data = response.json()
+
+                    wait_time = safe_float(
+                        data.get(
+                            "parameters", {}
+                        ).get(
+                            "retry_after",
+                            2
+                        ),
+                        2
+                    )
+
+                except Exception:
+
+                    wait_time = 2
+
+                time.sleep(
+                    max(1, wait_time)
+                )
+
+                continue
+
+            response.raise_for_status()
+
+            data = response.json()
+
+            if data.get("ok", False):
+                return True
 
             logger.error(
-                "TELEGRAM API REJECTED MESSAGE: %s",
+                "TELEGRAM API REJECTED: %s",
                 data
             )
 
-        return success
+        except Exception as exc:
 
-    except Exception as exc:
+            logger.warning(
+                "TELEGRAM ATTEMPT %s FAILED: %s",
+                attempt + 1,
+                exc
+            )
 
-        logger.error(
-            "TELEGRAM SEND FAILED: %s",
-            exc
-        )
+        if attempt < TELEGRAM_RETRIES - 1:
 
-        return False
+            time.sleep(
+                1.5 * (attempt + 1)
+            )
+
+    return False
 
 
 # =========================================================
@@ -2196,6 +2361,7 @@ def load_log():
 
                 if col == "delivery":
                     df[col] = "sent"
+
                 else:
                     df[col] = np.nan
 
@@ -2204,7 +2370,6 @@ def load_log():
             .fillna("pending")
         )
 
-        # Old V21 rows are treated as already delivered.
         df["delivery"] = (
             df["delivery"]
             .fillna("sent")
@@ -2224,6 +2389,21 @@ def load_log():
         )
 
 
+def save_log(df):
+
+    temp_file = LOG_FILE + ".tmp"
+
+    df[LOG_COLUMNS].to_csv(
+        temp_file,
+        index=False
+    )
+
+    os.replace(
+        temp_file,
+        LOG_FILE
+    )
+
+
 def load_logged_keys():
 
     df = load_log()
@@ -2238,7 +2418,6 @@ def load_logged_keys():
         if pd.isna(row.candle_ts):
             continue
 
-        # Failed messages are NOT deduplicated.
         delivery = getattr(
             row,
             "delivery",
@@ -2250,27 +2429,28 @@ def load_logged_keys():
 
         try:
 
-            key = (
-                f"{row.symbol}|"
-                f"{int(row.candle_ts)}|"
-                f"{row.signals}"
+            key = make_key(
+                row.symbol,
+                row.candle_ts,
+                row.signals
             )
 
             keys.add(key)
 
         except Exception:
+
             continue
 
     return keys
 
 
-def append_log(
+def build_log_row(
     symbol,
     result,
-    delivery="sent"
+    delivery
 ):
 
-    row = {
+    return {
         "logged_at": time.strftime(
             "%Y-%m-%d %H:%M:%S",
             time.gmtime()
@@ -2291,20 +2471,9 @@ def append_log(
             else ""
         ),
 
-        "rvol": round(
-            result["rvol"],
-            2
-        ),
-
-        "adx": round(
-            result["adx"],
-            1
-        ),
-
-        "rsi": round(
-            result["rsi"],
-            1
-        ),
+        "rvol": round(result["rvol"], 2),
+        "adx": round(result["adx"], 1),
+        "rsi": round(result["rsi"], 1),
 
         "htf": result["htf_score"],
 
@@ -2323,15 +2492,89 @@ def append_log(
         "delivery": delivery
     }
 
-    pd.DataFrame(
-        [row],
-        columns=LOG_COLUMNS
-    ).to_csv(
-        LOG_FILE,
-        mode="a",
-        header=not os.path.exists(LOG_FILE),
-        index=False
+
+def upsert_log(
+    symbol,
+    result,
+    delivery="sent"
+):
+    """
+    Update existing failed record instead of appending
+    another row for the same symbol/candle/signals.
+    """
+
+    row = build_log_row(
+        symbol,
+        result,
+        delivery
     )
+
+    df = load_log()
+
+    key = make_key(
+        symbol,
+        result["candle_ts"],
+        row["signals"]
+    )
+
+    if df.empty:
+
+        df = pd.DataFrame(
+            [row],
+            columns=LOG_COLUMNS
+        )
+
+        save_log(df)
+        return
+
+    candle_numeric = pd.to_numeric(
+        df["candle_ts"],
+        errors="coerce"
+    )
+
+    mask = (
+        (df["symbol"].astype(str) == symbol) &
+        (candle_numeric == int(result["candle_ts"])) &
+        (df["signals"].astype(str) == row["signals"])
+    )
+
+    matches = df.index[mask]
+
+    if len(matches):
+
+        idx = matches[-1]
+
+        # Preserve outcome tracking if already present.
+        preserve = [
+            "r1h",
+            "r4h",
+            "r24h",
+            "mfe",
+            "mae",
+            "status"
+        ]
+
+        for col in LOG_COLUMNS:
+
+            if col in preserve:
+                continue
+
+            df.at[idx, col] = row[col]
+
+    else:
+
+        df = pd.concat(
+            [
+                df,
+                pd.DataFrame(
+                    [row],
+                    columns=LOG_COLUMNS
+                )
+            ],
+            ignore_index=True
+        )
+
+    save_log(df)
 
 
 # =========================================================
@@ -2341,8 +2584,8 @@ def append_log(
 def update_outcomes():
     """
     Updates returns after 1, 4 and 24 closed candles.
-    MFE/MAE are updated progressively.
-    Status becomes done after 24 closed candles.
+    MFE / MAE update progressively.
+    Status becomes done after 24 candles.
     """
 
     df = load_log()
@@ -2378,6 +2621,11 @@ def update_outcomes():
             "done",
             "expired"
         ):
+
+            continue
+
+        # Failed delivery rows are not actual entries.
+        if str(row["delivery"]).lower() != "sent":
             continue
 
         ts = row["candle_ts"]
@@ -2422,10 +2670,14 @@ def update_outcomes():
 
             continue
 
-        # Ensure the first candle is exactly the next hour.
-        expected_ts = int(ts) + TF_MS["1H"]
+        expected_ts = (
+            int(ts) + TF_MS["1H"]
+        )
 
-        if int(after["timestamp"].iloc[0]) != expected_ts:
+        if (
+            int(after["timestamp"].iloc[0]) !=
+            expected_ts
+        ):
 
             if now > ts + 100 * TF_MS["1H"]:
 
@@ -2434,9 +2686,7 @@ def update_outcomes():
 
             continue
 
-        entry = safe_float(
-            row["price"]
-        )
+        entry = safe_float(row["price"])
 
         if entry <= 0:
             continue
@@ -2455,7 +2705,6 @@ def update_outcomes():
 
             return np.nan
 
-        # Update each return only when its candle exists.
         if len(after) >= 1:
 
             df.at[idx, "r1h"] = ret(1)
@@ -2471,7 +2720,6 @@ def update_outcomes():
             df.at[idx, "r24h"] = ret(24)
             changed = True
 
-        # Progressive MFE / MAE.
         window = after.iloc[:24]
 
         df.at[idx, "mfe"] = round(
@@ -2502,10 +2750,7 @@ def update_outcomes():
 
     if changed:
 
-        df.to_csv(
-            LOG_FILE,
-            index=False
-        )
+        save_log(df)
 
         logger.info(
             "OUTCOMES UPDATED"
@@ -2547,6 +2792,7 @@ def analyze_symbol(
             df_4h is None or
             df_1d is None
         ):
+
             return None
 
         result = analyze_signal(
@@ -2571,6 +2817,7 @@ def analyze_symbol(
             ticker_price <= 0 or
             candle_price <= 0
         ):
+
             return None
 
         gap = (
@@ -2670,7 +2917,7 @@ def main():
         btc = unavailable_btc_context()
 
     # -----------------------------------------------------
-    # Update previous signals
+    # UPDATE PREVIOUS SIGNALS
     # -----------------------------------------------------
 
     try:
@@ -2685,7 +2932,7 @@ def main():
         )
 
     # -----------------------------------------------------
-    # Market universe
+    # MARKET UNIVERSE
     # -----------------------------------------------------
 
     symbols = get_okx_usdt_swaps()
@@ -2778,8 +3025,7 @@ def main():
                 if not signals:
                     continue
 
-                # EARLY bypasses Strength filter.
-                # This protects early-stage opportunities.
+                # EARLY bypasses Strength threshold.
                 if (
                     result["strength"] <
                     MIN_STRENGTH_TO_SEND and
@@ -2789,10 +3035,12 @@ def main():
                     below_strength += 1
                     continue
 
-                key = (
-                    f"{symbol}|"
-                    f"{result['candle_ts']}|"
-                    f"{'+'.join(signals)}"
+                signal_string = "+".join(signals)
+
+                key = make_key(
+                    symbol,
+                    result["candle_ts"],
+                    signal_string
                 )
 
                 if (
@@ -2828,12 +3076,9 @@ def main():
                     message
                 )
 
-                # Save failed attempts too, but mark them failed.
-                # Failed messages are excluded from dedupe,
-                # so the next scan can retry.
                 if delivery_ok:
 
-                    append_log(
+                    upsert_log(
                         symbol,
                         result,
                         delivery="sent"
@@ -2845,7 +3090,7 @@ def main():
 
                 else:
 
-                    append_log(
+                    upsert_log(
                         symbol,
                         result,
                         delivery="failed"
