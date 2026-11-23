@@ -10,17 +10,15 @@ import pandas as pd
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 # =========================================================
-# PUMP HUNTER OKX PRO V13
+# PUMP HUNTER OKX PRO V14
 # PINE: 1+2+BP+H
-# LBANK + OKX COMMON USDT PERPETUAL ONLY
+# OKX ONLY | USDT PERPETUAL SWAPS
 # LONG ONLY | CLOSED 1H + 4H + 1D
-# DATA SOURCE: OKX ONLY
 # =========================================================
 
-VERSION = "PUMP HUNTER OKX PRO V13"
+VERSION = "PUMP HUNTER OKX PRO V14"
 
 OKX_BASE = "https://www.okx.com"
-LBANK_BASE = "https://lbkperp.lbank.com"
 
 TIMEFRAME_1H = "1H"
 TIMEFRAME_4H = "4H"
@@ -40,7 +38,7 @@ PRICE_GAP_LIMIT = 0.035
 
 STATE_FILE = "signal_state.json"
 
-# Pine inputs
+# Pine settings
 SUPPORT_LENGTH = 30
 PIVOT_LENGTH = 5
 SWEEP_BARS = 10
@@ -63,7 +61,6 @@ BOS_BUY_COOLDOWN = 11
 PUMP_COOLDOWN = 10
 EARLY_WARNING_COOLDOWN = 8
 
-# Cooldowns are measured in closed 1H bars.
 COOLDOWNS = {
     "EARLY E": EARLY_COOLDOWN,
     "EARLY⚡": EARLY_WARNING_COOLDOWN,
@@ -110,7 +107,7 @@ log.info(
 SESSION = requests.Session()
 
 SESSION.headers.update({
-    "User-Agent": "Mozilla/5.0 PUMP-HUNTER/13.0",
+    "User-Agent": "Mozilla/5.0 PUMP-HUNTER/14.0",
     "Accept": "application/json",
 })
 
@@ -138,7 +135,7 @@ def get_json(url, params=None, retries=3, timeout=20):
                 wait = 2 ** (attempt + 1)
 
                 log.warning(
-                    "Rate limit: waiting %s seconds",
+                    "OKX rate limit: waiting %s seconds",
                     wait
                 )
 
@@ -197,7 +194,7 @@ def rows_from_response(data):
 
     for key in (
         "data", "result", "list",
-        "rows", "contracts", "tickers"
+        "rows", "tickers"
     ):
 
         value = data.get(key)
@@ -208,25 +205,13 @@ def rows_from_response(data):
         if isinstance(value, dict):
 
             for subkey in (
-                "data", "list", "rows", "contracts"
+                "data", "list", "rows"
             ):
 
                 if isinstance(value.get(subkey), list):
                     return value[subkey]
 
     return []
-
-
-def first_value(row, keys):
-
-    for key in keys:
-
-        value = row.get(key)
-
-        if value is not None and str(value).strip():
-            return value
-
-    return None
 
 
 def safe_float(value, default=0.0):
@@ -250,129 +235,7 @@ def safe_bool(value):
 
 
 # =========================================================
-# SYMBOL NORMALIZATION
-# =========================================================
-
-def normalize_base(value):
-
-    if value is None:
-        return ""
-
-    symbol = str(value).upper().strip()
-
-    for char in ("/", "-", "_"):
-        symbol = symbol.replace(char, "")
-
-    if symbol.endswith("USDT"):
-        symbol = symbol[:-4]
-
-    return symbol
-
-
-def lbank_contract_base(row):
-
-    base = first_value(
-        row,
-        [
-            "baseCurrency",
-            "baseCoin",
-            "baseAsset",
-            "base_currency",
-            "base"
-        ]
-    )
-
-    if base:
-        return normalize_base(base)
-
-    symbol = first_value(
-        row,
-        [
-            "symbol",
-            "instrumentId",
-            "contractCode",
-            "contract"
-        ]
-    )
-
-    return normalize_base(symbol)
-
-
-# =========================================================
-# LBANK ACTIVE USDT FUTURES
-# =========================================================
-
-def get_lbank_usdt_contracts():
-
-    url = (
-        f"{LBANK_BASE}/"
-        "cfd/openApi/v1/pub/instrument"
-    )
-
-    data = get_json(
-        url,
-        params={"productGroup": "SwapU"}
-    )
-
-    rows = rows_from_response(data)
-
-    symbols = set()
-
-    for row in rows:
-
-        if not isinstance(row, dict):
-            continue
-
-        base = lbank_contract_base(row)
-
-        if not base:
-            continue
-
-        quote = str(
-            first_value(
-                row,
-                [
-                    "quoteCurrency",
-                    "quoteCoin",
-                    "quoteAsset",
-                    "quote_currency"
-                ]
-            ) or "USDT"
-        ).upper()
-
-        if quote != "USDT":
-            continue
-
-        status = str(
-            first_value(
-                row,
-                [
-                    "status",
-                    "state",
-                    "contractStatus"
-                ]
-            ) or ""
-        ).lower()
-
-        if status and status not in (
-            "1", "true", "trading",
-            "online", "normal", "active", "open"
-        ):
-            continue
-
-        symbols.add(base)
-
-    if not symbols:
-
-        raise RuntimeError(
-            "LBank returned zero valid USDT futures contracts"
-        )
-
-    return symbols
-
-
-# =========================================================
-# OKX ACTIVE USDT SWAPS
+# OKX ACTIVE USDT PERPETUAL CONTRACTS
 # =========================================================
 
 def get_okx_usdt_swaps():
@@ -408,15 +271,18 @@ def get_okx_usdt_swaps():
         if not inst_id.endswith("-USDT-SWAP"):
             continue
 
-        if settle != "USDT" or state != "live":
+        if settle != "USDT":
             continue
 
-        base = normalize_base(row.get("baseCcy"))
+        if state != "live":
+            continue
+
+        base = str(
+            row.get("baseCcy", "")
+        ).upper().strip()
 
         if not base:
-            base = normalize_base(
-                inst_id.split("-")[0]
-            )
+            base = inst_id.split("-")[0]
 
         if base:
             symbols[base] = inst_id
@@ -427,45 +293,12 @@ def get_okx_usdt_swaps():
             "OKX returned zero active USDT perpetual contracts"
         )
 
+    log.info(
+        "OKX active USDT perpetual contracts: %s",
+        len(symbols)
+    )
+
     return symbols
-
-
-# =========================================================
-# COMMON CONTRACTS
-# =========================================================
-
-def get_common_symbols():
-
-    lbank_symbols = get_lbank_usdt_contracts()
-
-    okx_symbols = get_okx_usdt_swaps()
-
-    common = sorted(
-        set(lbank_symbols) & set(okx_symbols)
-    )
-
-    log.info(
-        "LBank active USDT futures: %s",
-        len(lbank_symbols)
-    )
-
-    log.info(
-        "OKX active USDT perpetual: %s",
-        len(okx_symbols)
-    )
-
-    log.info(
-        "COMMON contracts: %s",
-        len(common)
-    )
-
-    if not common:
-
-        raise RuntimeError(
-            "No common LBank + OKX USDT contracts found"
-        )
-
-    return common, okx_symbols
 
 
 # =========================================================
@@ -514,16 +347,11 @@ def get_okx_tickers():
     return result
 
 
-def select_top_symbols(common, okx_symbols, tickers):
+def select_top_symbols(okx_symbols, tickers):
 
     selected = []
 
-    for base in common:
-
-        inst_id = okx_symbols.get(base)
-
-        if not inst_id:
-            continue
+    for base, inst_id in okx_symbols.items():
 
         ticker = tickers.get(inst_id)
 
@@ -570,19 +398,24 @@ def fetch_okx_candles(inst_id, timeframe, limit=300):
             f"OKX returned no candles: {inst_id} {timeframe}"
         )
 
-    now_ms = int(time.time() * 1000)
-
-    duration_ms = {
+    durations = {
         "1H": 60 * 60 * 1000,
         "4H": 4 * 60 * 60 * 1000,
         "1D": 24 * 60 * 60 * 1000
-    }[timeframe]
+    }
+
+    if timeframe not in durations:
+        raise ValueError(f"Unsupported timeframe: {timeframe}")
+
+    now_ms = int(time.time() * 1000)
+
+    duration_ms = durations[timeframe]
 
     candles = []
 
     for row in rows:
 
-        if not isinstance(row, list) or len(row) < 6:
+        if not isinstance(row, list) or len(row) < 9:
             continue
 
         timestamp = safe_float(row[0])
@@ -590,8 +423,8 @@ def fetch_okx_candles(inst_id, timeframe, limit=300):
         if timestamp <= 0:
             continue
 
-        # Only fully closed candles.
-        if len(row) >= 9 and str(row[8]) != "1":
+        # Only confirmed closed candles.
+        if str(row[8]) != "1":
             continue
 
         if timestamp + duration_ms > now_ms:
@@ -601,8 +434,6 @@ def fetch_okx_candles(inst_id, timeframe, limit=300):
         high = safe_float(row[2])
         low = safe_float(row[3])
         close = safe_float(row[4])
-
-        # OKX candle volume: contracts.
         volume = safe_float(row[5])
 
         if min(open_price, high, low, close) <= 0:
@@ -765,7 +596,7 @@ def calculate_adx(df, length=14):
 
 def add_indicators(df):
 
-    df = df.copy()
+    df = df.copy().reset_index(drop=True)
 
     df["ema20"] = ema(df["close"], 20)
 
@@ -786,7 +617,6 @@ def add_indicators(df):
         df["vol_ma"].replace(0, np.nan)
     )
 
-    # Pine: ta.lowest(low, 30)
     df["support"] = df["low"].rolling(
         SUPPORT_LENGTH
     ).min()
@@ -827,7 +657,7 @@ def add_indicators(df):
 
     df["bullish"] = df["close"] > df["open"]
 
-    # Pine Ichimoku section uses SMA, not midpoint.
+    # Pine SMA crossover logic.
     df["tenkan"] = df["close"].rolling(9).mean()
 
     df["kijun"] = df["close"].rolling(26).mean()
@@ -835,11 +665,6 @@ def add_indicators(df):
     df["ichi_bull"] = (
         (df["tenkan"] > df["kijun"])
         & (df["tenkan"].shift(1) <= df["kijun"].shift(1))
-    )
-
-    df["ichi_bear"] = (
-        (df["tenkan"] < df["kijun"])
-        & (df["tenkan"].shift(1) >= df["kijun"].shift(1))
     )
 
     return df
@@ -851,7 +676,7 @@ def add_indicators(df):
 
 def add_structure(df, pivot_length=PIVOT_LENGTH):
 
-    df = df.copy()
+    df = df.copy().reset_index(drop=True)
 
     n = len(df)
 
@@ -921,13 +746,11 @@ def add_structure(df, pivot_length=PIVOT_LENGTH):
                 df["low"].iloc[i - 20:i].min()
             )
 
-            swing_reference = last_low
-
-            if np.isfinite(swing_reference):
+            if np.isfinite(last_low):
 
                 sweep[i] = (
                     df["low"].iloc[i] < prior_low
-                    and df["close"].iloc[i] > swing_reference
+                    and df["close"].iloc[i] > last_low
                     and df["close"].iloc[i] > df["open"].iloc[i]
                 )
 
@@ -958,7 +781,7 @@ def add_structure(df, pivot_length=PIVOT_LENGTH):
 
 def add_order_block(df):
 
-    df = df.copy()
+    df = df.copy().reset_index(drop=True)
 
     n = len(df)
 
@@ -1044,6 +867,7 @@ def add_order_block(df):
 
 # =========================================================
 # PREVIOUS WEEK / MONTH HIGH
+# FIXED: DatetimeIndex instead of Series.to_period()
 # =========================================================
 
 def previous_period_high(df, period):
@@ -1053,15 +877,17 @@ def previous_period_high(df, period):
 
     temp = df.copy()
 
-    dates = pd.to_datetime(
-        temp["timestamp"],
-        unit="ms",
-        utc=True
+    # Explicit DatetimeIndex prevents RangeIndex TypeError.
+    dates = pd.DatetimeIndex(
+        pd.to_datetime(
+            temp["timestamp"].to_numpy(),
+            unit="ms",
+            utc=True
+        )
     )
 
-    temp.index = dates
-
-    current_date = dates.iloc[-1]
+    # Convert to timezone-naive before period conversion.
+    dates = dates.tz_convert(None)
 
     if period == "W":
 
@@ -1086,7 +912,11 @@ def previous_period_high(df, period):
     if completed.empty:
         return np.nan
 
-    grouped = completed.groupby("_period")["high"].max()
+    grouped = (
+        completed.groupby("_period")["high"]
+        .max()
+        .sort_index()
+    )
 
     if grouped.empty:
         return np.nan
@@ -1119,10 +949,6 @@ def analyze_signal(df_1h, df_4h, df_1d):
     close = safe_float(row["close"])
 
     open_price = safe_float(row["open"])
-
-    low = safe_float(row["low"])
-
-    high = safe_float(row["high"])
 
     rsi = safe_float(row["rsi"])
 
@@ -1158,7 +984,7 @@ def analyze_signal(df_1h, df_4h, df_1d):
         close > safe_float(row["ema200"])
     )
 
-    # Pine htf_bull = close > EMA200 on current chart.
+    # Pine 1H condition.
     pine_htf_bull = above_ema200
 
     signals = []
@@ -1228,7 +1054,7 @@ def analyze_signal(df_1h, df_4h, df_1d):
         signals.append("PUMP")
 
     # -----------------------------------------------------
-    # EARLY WARNING / ⚡
+    # EARLY WARNING
     # -----------------------------------------------------
 
     early_warning_valid = (
@@ -1257,13 +1083,13 @@ def analyze_signal(df_1h, df_4h, df_1d):
 
     body = close - open_price
 
-    # Pine support distance is signed, not absolute.
     support_distance = (
         (close - support) / support * 100
         if support > 0
         else 999
     )
 
+    # Previous 10 candles, excluding current candle.
     recent_squeeze = (
         df["compression"]
         .iloc[max(0, len(df) - 11):-1]
@@ -1289,7 +1115,7 @@ def analyze_signal(df_1h, df_4h, df_1d):
     rise_before = (
         (previous_close / prior_24_low - 1) * 100
         if prior_24_low > 0
-        else 0
+        else 999
     )
 
     range_break = (
@@ -1330,7 +1156,7 @@ def analyze_signal(df_1h, df_4h, df_1d):
     )
 
     # -----------------------------------------------------
-    # BO: PREVIOUS WEEK / MONTH BREAKOUT
+    # WEEKLY / MONTHLY BREAKOUT
     # -----------------------------------------------------
 
     weekly_high = previous_period_high(
@@ -1365,7 +1191,7 @@ def analyze_signal(df_1h, df_4h, df_1d):
         signals.append("BO")
 
     # -----------------------------------------------------
-    # ICHIMOKU BULL ALERT
+    # ICHI BULL
     # -----------------------------------------------------
 
     if safe_bool(row["ichi_bull"]):
@@ -1389,7 +1215,10 @@ def analyze_signal(df_1h, df_4h, df_1d):
         > safe_float(htf_row["ema200"])
     )
 
-    # Daily trend context.
+    # -----------------------------------------------------
+    # DAILY CONTEXT
+    # -----------------------------------------------------
+
     daily = add_indicators(df_1d)
 
     daily_row = daily.iloc[-1]
@@ -1675,7 +1504,7 @@ def format_message(symbol, result):
     )
 
     message = (
-        f"🎯 PUMP HUNTER OKX PRO V13\n"
+        f"🎯 PUMP HUNTER OKX PRO V14\n"
         f"━━━━━━━━━━━━━━━━━━\n"
         f"🪙 {symbol}/USDT:USDT\n"
         f"⏱ TIMEFRAME: 1H\n"
@@ -1703,8 +1532,8 @@ def format_message(symbol, result):
         f"🗜 Compression: {'YES' if result['compression'] else 'NO'}\n"
         f"🏹 Early Score: {result['early_score']}/3\n"
         f"━━━━━━━━━━━━━━━━━━\n"
-        f"🏦 Data: OKX\n"
-        f"🔗 Common market: LBank + OKX"
+        f"🏦 DATA SOURCE: OKX\n"
+        f"📡 MARKET: USDT PERPETUAL"
     )
 
     if "HUNTER" in result["signals"]:
@@ -1808,24 +1637,23 @@ def main():
 
     state = load_state()
 
-    # 1. LBank + OKX common futures.
-    common, okx_symbols = get_common_symbols()
+    # 1. Get all active OKX USDT perpetual contracts.
+    okx_symbols = get_okx_usdt_swaps()
 
-    # 2. OKX ticker data.
+    # 2. Get OKX market tickers.
     tickers = get_okx_tickers()
 
-    # 3. Select common contracts.
+    # 3. Select top contracts by 24h volume.
     selected = select_top_symbols(
-        common,
         okx_symbols,
         tickers
     )
 
     log.info(
-        "Common contracts with OKX ticker: %s",
+        "OKX contracts with ticker: %s",
         sum(
-            1 for base in common
-            if okx_symbols.get(base) in tickers
+            1 for inst_id in okx_symbols.values()
+            if inst_id in tickers
         )
     )
 
@@ -1837,7 +1665,7 @@ def main():
     if not selected:
 
         raise RuntimeError(
-            "No common symbols available for scanning"
+            "No OKX USDT perpetual symbols available"
         )
 
     scanned = 0
@@ -1965,7 +1793,10 @@ def main():
         "================ SCAN RESULTS ================"
     )
 
-    log.info("Common contracts: %s", len(common))
+    log.info(
+        "OKX active USDT perpetual: %s",
+        len(okx_symbols)
+    )
 
     log.info("Selected: %s", len(selected))
 
