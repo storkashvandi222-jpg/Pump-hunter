@@ -1,4 +1,3 @@
-
 import os
 import time
 import logging
@@ -6,17 +5,19 @@ import requests
 import numpy as np
 import pandas as pd
 
+from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
+
 # =========================================================
-# PUMP HUNTER OKX PRO V19
-# OKX ONLY | USDT PERPETUAL SWAPS | LONG ONLY
-# CLOSED 1H + 4H + 1D
+# PUMP HUNTER OKX PRO V20
+# OKX ONLY | USDT PERPETUAL SWAPS
+# LONG ONLY | CLOSED 1H + 4H + 1D
+# BTC MARKET REGIME FILTER
 # NO COOLDOWN | NO DUPLICATE FILTER
-# DETAILED DIAGNOSTICS
 # =========================================================
 
-VERSION = "PUMP HUNTER OKX PRO V19"
+VERSION = "PUMP HUNTER OKX PRO V20"
 
 OKX_BASE = "https://www.okx.com"
 
@@ -33,28 +34,32 @@ MIN_CANDLES_4H = 220
 MIN_CANDLES_1D = 60
 
 MAX_WORKERS = 4
+REQUEST_TIMEOUT = 15
+
 PRICE_GAP_LIMIT = 0.035
 
-# Structure
 SUPPORT_LENGTH = 30
 PIVOT_LENGTH = 5
 SWEEP_BARS = 10
+
 RECENT_HL_BARS = 10
 RECENT_COMPRESSION_BARS = 5
 
-# EARLY E
+# EARLY
 EARLY_MIN_RVOL = 0.80
-EARLY_VOLUME_RVOL = 0.90
-EARLY_VOLUME_CLOSE_POS = 0.50
+EARLY_VOLUME_RVOL = 1.00
+EARLY_VOLUME_CLOSE_POS = 0.55
 EARLY_MIN_ADX = 15
 EARLY_MIN_SCORE = 2
 
-# EARLY WARNING
+# WARNING
 WARNING_MIN_RVOL = 0.80
 WARNING_CLOSE_POSITION = 0.50
 
-# PUMP / RANGE BREAK
+# PUMP
 PUMP_MIN_RVOL = 1.20
+
+# RANGE BREAK
 RANGE_BREAK_LOOKBACK = 20
 RANGE_BREAK_MIN_RVOL = 1.50
 
@@ -66,8 +71,14 @@ HUNTER_MAX_RISE = 10.0
 HUNTER_CLOSE_POS = 0.60
 HUNTER_RANGE_LOOKBACK = 10
 
+# BTC REGIME
+BTC_INST_ID = "BTC-USDT-SWAP"
+BTC_STRONG_MIN_SCORE = 2
+BTC_EARLY_MIN_SCORE = 1
+
+
 # =========================================================
-# LOGGING & HTTP
+# LOGGING
 # =========================================================
 
 logging.basicConfig(
@@ -75,116 +86,70 @@ logging.basicConfig(
     format="%(asctime)s | %(levelname)s | %(message)s"
 )
 
-log = logging.getLogger(VERSION)
+logger = logging.getLogger("PUMP_HUNTER")
 
-TELEGRAM_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+
+# =========================================================
+# ENVIRONMENT
+# =========================================================
+
+TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "").strip()
 
 SESSION = requests.Session()
 
 SESSION.headers.update({
-    "User-Agent": "Mozilla/5.0 PUMP-HUNTER-V19",
-    "Accept": "application/json",
+    "User-Agent": "PumpHunterOKX/20.0",
+    "Accept": "application/json"
 })
 
+
 # =========================================================
-# HELPERS
+# GENERAL HELPERS
 # =========================================================
 
-def get_json(url, params=None, retries=3, timeout=20):
+def get_json(url, params=None, timeout=REQUEST_TIMEOUT):
 
-    last_error = None
+    try:
+        response = SESSION.get(
+            url,
+            params=params,
+            timeout=timeout
+        )
 
-    for attempt in range(retries):
+        response.raise_for_status()
 
-        try:
+        data = response.json()
 
-            response = SESSION.get(
-                url,
-                params=params,
-                timeout=timeout
+        if not isinstance(data, dict):
+            return None
+
+        if str(data.get("code", "0")) != "0":
+            logger.warning(
+                "API ERROR | %s",
+                data.get("msg", "Unknown")
             )
+            return None
 
-            if response.status_code == 429:
+        return data
 
-                wait = 2 ** (attempt + 1)
+    except Exception as exc:
 
-                log.warning(
-                    "OKX rate limit: waiting %s seconds",
-                    wait
-                )
+        logger.warning(
+            "REQUEST ERROR | %s | %s",
+            url,
+            exc
+        )
 
-                time.sleep(wait)
-                continue
-
-            response.raise_for_status()
-
-            data = response.json()
-
-            if not isinstance(data, dict):
-                raise ValueError("Invalid JSON response")
-
-            if url.startswith(OKX_BASE):
-
-                api_code = data.get("code")
-
-                if api_code is not None and str(api_code) != "0":
-
-                    raise RuntimeError(
-                        f"OKX API error: {api_code} | "
-                        f"{data.get('msg', '')}"
-                    )
-
-            return data
-
-        except Exception as exc:
-
-            last_error = exc
-
-            log.warning(
-                "HTTP attempt %s/%s failed: %s",
-                attempt + 1,
-                retries,
-                str(exc)[:250]
-            )
-
-            if attempt < retries - 1:
-                time.sleep(1 + attempt)
-
-    raise RuntimeError(
-        f"GET failed: {url} | {last_error}"
-    )
+        return None
 
 
 def rows_from_response(data):
 
-    if isinstance(data, list):
-        return data
-
-    if not isinstance(data, dict):
+    if not data:
         return []
 
-    for key in (
-        "data",
-        "result",
-        "list",
-        "rows",
-        "tickers"
-    ):
-
-        value = data.get(key)
-
-        if isinstance(value, list):
-            return value
-
-        if isinstance(value, dict):
-
-            for subkey in ("data", "list", "rows"):
-
-                if isinstance(value.get(subkey), list):
-                    return value[subkey]
-
-    return []
+    return data.get("data", [])
 
 
 def safe_float(value, default=0.0):
@@ -193,27 +158,44 @@ def safe_float(value, default=0.0):
 
         result = float(value)
 
-        if np.isfinite(result):
-            return result
+        if not np.isfinite(result):
+            return default
 
-    except (TypeError, ValueError):
-        pass
+        return result
 
-    return default
+    except Exception:
+
+        return default
 
 
 def safe_bool(value):
 
-    return bool(value) if value is not None else False
+    return bool(value)
 
 
-def percent(count, total):
+def percent(value):
 
-    return 100.0 * count / total if total else 0.0
+    return safe_float(value) * 100.0
+
+
+def utc_now_ms():
+
+    return int(time.time() * 1000)
+
+
+def timeframe_ms(timeframe):
+
+    values = {
+        "1H": 60 * 60 * 1000,
+        "4H": 4 * 60 * 60 * 1000,
+        "1D": 24 * 60 * 60 * 1000
+    }
+
+    return values[timeframe]
 
 
 # =========================================================
-# OKX DATA
+# OKX INSTRUMENTS
 # =========================================================
 
 def get_okx_usdt_swaps():
@@ -225,51 +207,36 @@ def get_okx_usdt_swaps():
         params={"instType": "SWAP"}
     )
 
-    symbols = {}
+    rows = rows_from_response(data)
 
-    for row in rows_from_response(data):
+    symbols = []
 
-        if not isinstance(row, dict):
-            continue
+    for item in rows:
 
-        inst_id = str(
-            row.get("instId", "")
-        ).upper()
+        inst_id = item.get("instId", "")
 
         if not inst_id.endswith("-USDT-SWAP"):
             continue
 
-        if str(
-            row.get("settleCcy", "")
-        ).upper() != "USDT":
+        if item.get("settleCcy") != "USDT":
             continue
 
-        if str(
-            row.get("state", "")
-        ).lower() != "live":
+        if item.get("state") != "live":
             continue
 
-        base = (
-            str(row.get("baseCcy", "")).upper().strip()
-            or inst_id.split("-")[0]
-        )
+        symbols.append(inst_id)
 
-        if base:
-            symbols[base] = inst_id
-
-    if not symbols:
-
-        raise RuntimeError(
-            "OKX returned zero active USDT perpetual contracts"
-        )
-
-    log.info(
-        "OKX active USDT perpetual contracts: %s",
+    logger.info(
+        "ACTIVE USDT SWAPS: %s",
         len(symbols)
     )
 
     return symbols
 
+
+# =========================================================
+# OKX TICKERS
+# =========================================================
 
 def get_okx_tickers():
 
@@ -280,59 +247,92 @@ def get_okx_tickers():
         params={"instType": "SWAP"}
     )
 
+    rows = rows_from_response(data)
+
     result = {}
 
-    for row in rows_from_response(data):
+    for item in rows:
 
-        if not isinstance(row, dict):
-            continue
-
-        inst_id = str(
-            row.get("instId", "")
-        ).upper()
+        inst_id = item.get("instId", "")
 
         if not inst_id.endswith("-USDT-SWAP"):
             continue
 
-        last = safe_float(row.get("last"))
-        quote_volume = safe_float(row.get("volCcy24h"))
+        last_price = safe_float(item.get("last"))
 
-        if last > 0:
+        volume_24h = safe_float(
+            item.get("volCcy24h")
+        )
 
-            result[inst_id] = {
-                "price": last,
-                "volume": quote_volume
-            }
+        if last_price <= 0:
+            continue
+
+        result[inst_id] = {
+            "price": last_price,
+            "volume_24h": volume_24h
+        }
+
+    logger.info(
+        "OKX TICKERS: %s",
+        len(result)
+    )
 
     return result
 
 
-def select_top_symbols(okx_symbols, tickers):
+# =========================================================
+# TOP SYMBOL SELECTION
+# =========================================================
 
-    selected = []
+def select_top_symbols(symbols, tickers):
 
-    for base, inst_id in okx_symbols.items():
+    candidates = []
 
-        ticker = tickers.get(inst_id)
+    for symbol in symbols:
 
-        if ticker:
+        ticker = tickers.get(symbol)
 
-            selected.append({
-                "base": base,
-                "inst_id": inst_id,
-                "price": ticker["price"],
-                "volume": ticker["volume"]
-            })
+        if not ticker:
+            continue
 
-    selected.sort(
-        key=lambda item: item["volume"],
+        volume = ticker["volume_24h"]
+
+        if volume <= 0:
+            continue
+
+        candidates.append((
+            symbol,
+            volume
+        ))
+
+    candidates.sort(
+        key=lambda x: x[1],
         reverse=True
     )
 
-    return selected[:SCAN_TOP]
+    selected = [
+        item[0]
+        for item in candidates[:SCAN_TOP]
+    ]
+
+    logger.info(
+        "SELECTED TOP SYMBOLS: %s",
+        len(selected)
+    )
+
+    return selected
 
 
-def fetch_okx_candles(inst_id, timeframe, limit=300):
+# =========================================================
+# OKX CANDLES
+# =========================================================
+
+def fetch_okx_candles(
+    inst_id,
+    timeframe,
+    limit=OHLC_LIMIT,
+    enforce_minimum=True
+):
 
     url = f"{OKX_BASE}/api/v5/market/candles"
 
@@ -341,33 +341,23 @@ def fetch_okx_candles(inst_id, timeframe, limit=300):
         params={
             "instId": inst_id,
             "bar": timeframe,
-            "limit": str(min(limit, 300))
+            "limit": str(limit)
         }
     )
 
     rows = rows_from_response(data)
 
     if not rows:
+        return None
 
-        raise RuntimeError(
-            f"OKX returned no candles: {inst_id} {timeframe}"
-        )
+    parsed = []
 
-    durations = {
-        "1H": 3600000,
-        "4H": 14400000,
-        "1D": 86400000
-    }
-
-    now_ms = int(time.time() * 1000)
-
-    duration_ms = durations[timeframe]
-
-    candles = []
+    now = utc_now_ms()
+    duration = timeframe_ms(timeframe)
 
     for row in rows:
 
-        if not isinstance(row, list) or len(row) < 9:
+        if len(row) < 9:
             continue
 
         timestamp = safe_float(row[0])
@@ -375,63 +365,50 @@ def fetch_okx_candles(inst_id, timeframe, limit=300):
         if timestamp <= 0:
             continue
 
-        # Closed candles only
+        # فقط کندل کاملاً بسته‌شده
         if str(row[8]) != "1":
             continue
 
-        if timestamp + duration_ms > now_ms:
+        if timestamp + duration > now:
             continue
 
-        open_price = safe_float(row[1])
-        high = safe_float(row[2])
-        low = safe_float(row[3])
-        close = safe_float(row[4])
-        volume = safe_float(row[5])
-
-        if min(open_price, high, low, close) <= 0:
-            continue
-
-        if high < max(open_price, close, low):
-            continue
-
-        if low > min(open_price, close, high):
-            continue
-
-        candles.append({
+        parsed.append({
             "timestamp": int(timestamp),
-            "open": open_price,
-            "high": high,
-            "low": low,
-            "close": close,
-            "volume": volume
+            "open": safe_float(row[1]),
+            "high": safe_float(row[2]),
+            "low": safe_float(row[3]),
+            "close": safe_float(row[4]),
+            "volume": safe_float(row[5]),
+            "vol_ccy": safe_float(row[6]),
+            "vol_quote": safe_float(row[7])
         })
 
-    df = pd.DataFrame(candles)
+    if not parsed:
+        return None
 
-    if df.empty:
+    df = pd.DataFrame(parsed)
 
-        raise RuntimeError(
-            f"No valid closed candles: {inst_id} {timeframe}"
-        )
-
-    df = (
-        df.drop_duplicates(subset=["timestamp"])
-        .sort_values("timestamp")
-        .reset_index(drop=True)
+    df = df.sort_values(
+        "timestamp"
+    ).drop_duplicates(
+        subset=["timestamp"]
     )
 
-    minimum = {
+    df = df.reset_index(drop=True)
+
+    minimums = {
         "1H": MIN_CANDLES_1H,
         "4H": MIN_CANDLES_4H,
         "1D": MIN_CANDLES_1D
-    }[timeframe]
+    }
 
-    if len(df) < minimum:
+    minimum = minimums.get(timeframe, 50)
 
-        raise RuntimeError(
-            f"Insufficient {timeframe} candles: "
-            f"{len(df)} / {minimum}"
-        )
+    if enforce_minimum and len(df) < minimum:
+        return None
+
+    if len(df) < 30:
+        return None
 
     return df
 
@@ -444,23 +421,21 @@ def ema(series, length):
 
     return series.ewm(
         span=length,
-        adjust=False,
-        min_periods=length
+        adjust=False
     ).mean()
 
 
 def rma(series, length):
 
     return series.ewm(
-        alpha=1 / length,
-        adjust=False,
-        min_periods=length
+        alpha=1.0 / length,
+        adjust=False
     ).mean()
 
 
-def calculate_rsi(close, length=14):
+def calculate_rsi(series, length=14):
 
-    delta = close.diff()
+    delta = series.diff()
 
     gain = delta.clip(lower=0)
     loss = -delta.clip(upper=0)
@@ -468,36 +443,53 @@ def calculate_rsi(close, length=14):
     avg_gain = rma(gain, length)
     avg_loss = rma(loss, length)
 
-    rs = (
-        avg_gain
-        / avg_loss.replace(0, np.nan)
+    rs = avg_gain / avg_loss.replace(0, np.nan)
+
+    result = 100 - (
+        100 / (1 + rs)
     )
 
-    result = 100 - (100 / (1 + rs))
+    result = result.where(
+        avg_loss != 0,
+        100
+    )
 
-    result = result.where(avg_loss != 0, 100)
-    result = result.where(avg_gain != 0, 0)
+    result = result.where(
+        avg_gain != 0,
+        0
+    )
 
-    return result
+    return result.fillna(50)
 
 
 def calculate_atr(df, length=14):
 
-    prev_close = df["close"].shift(1)
+    high = df["high"]
+    low = df["low"]
+    close = df["close"]
 
-    tr = pd.concat([
-        df["high"] - df["low"],
-        (df["high"] - prev_close).abs(),
-        (df["low"] - prev_close).abs()
-    ], axis=1).max(axis=1)
+    previous_close = close.shift(1)
+
+    tr = pd.concat(
+        [
+            high - low,
+            (high - previous_close).abs(),
+            (low - previous_close).abs()
+        ],
+        axis=1
+    ).max(axis=1)
 
     return rma(tr, length)
 
 
 def calculate_adx(df, length=14):
 
-    up_move = df["high"].diff()
-    down_move = -df["low"].diff()
+    high = df["high"]
+    low = df["low"]
+
+    up_move = high.diff()
+
+    down_move = -low.diff()
 
     plus_dm = pd.Series(
         np.where(
@@ -517,174 +509,244 @@ def calculate_adx(df, length=14):
         index=df.index
     )
 
-    atr = calculate_atr(df, length)
+    atr_value = calculate_atr(
+        df,
+        length
+    ).replace(0, np.nan)
 
     plus_di = (
-        100 * rma(plus_dm, length)
-        / atr.replace(0, np.nan)
+        100 * rma(plus_dm, length) / atr_value
     )
 
     minus_di = (
-        100 * rma(minus_dm, length)
-        / atr.replace(0, np.nan)
+        100 * rma(minus_dm, length) / atr_value
     )
+
+    denominator = (
+        plus_di + minus_di
+    ).replace(0, np.nan)
 
     dx = (
         100 * (plus_di - minus_di).abs()
-        / (plus_di + minus_di).replace(0, np.nan)
+        / denominator
     )
 
-    return rma(dx, length)
-
-
-def add_indicators(df):
-
-    df = df.copy().reset_index(drop=True)
-
-    df["ema20"] = ema(df["close"], 20)
-    df["ema50"] = ema(df["close"], 50)
-    df["ema200"] = ema(df["close"], 200)
-
-    df["rsi"] = calculate_rsi(df["close"], 14)
-    df["atr"] = calculate_atr(df, 14)
-    df["adx"] = calculate_adx(df, 14)
-
-    df["vol_ma"] = df["volume"].rolling(20).mean()
-
-    df["rvol"] = (
-        df["volume"]
-        / df["vol_ma"].replace(0, np.nan)
+    return rma(
+        dx.fillna(0),
+        length
     )
-
-    df["support"] = df["low"].rolling(
-        SUPPORT_LENGTH
-    ).min()
-
-    atr_average = df["atr"].rolling(20).mean()
-
-    bb_width = (
-        4 * df["close"].rolling(20).std(ddof=0)
-        / df["close"].rolling(20).mean().replace(0, np.nan)
-    )
-
-    bb_average = bb_width.rolling(20).mean()
-
-    df["compression"] = (
-        (df["atr"] < atr_average * 0.95)
-        | (bb_width < bb_average * 0.85)
-    ).fillna(False)
-
-    candle_range = (
-        df["high"] - df["low"]
-    ).replace(0, np.nan)
-
-    df["close_position"] = (
-        (df["close"] - df["low"]) / candle_range
-    )
-
-    df["bullish"] = df["close"] > df["open"]
-
-    # Existing SMA-based confirmation retained.
-    df["tenkan"] = df["close"].rolling(9).mean()
-    df["kijun"] = df["close"].rolling(26).mean()
-
-    df["ichi_bull"] = (
-        (df["tenkan"] > df["kijun"])
-        & (df["tenkan"].shift(1) <= df["kijun"].shift(1))
-    )
-
-    return df
 
 
 # =========================================================
+# ADD INDICATORS
+# =========================================================
+
+def add_indicators(df):
+
+    df = df.copy()
+
+    close = df["close"]
+    high = df["high"]
+    low = df["low"]
+    volume = df["volume"]
+
+    df["ema20"] = ema(close, 20)
+    df["ema50"] = ema(close, 50)
+    df["ema200"] = ema(close, 200)
+
+    df["rsi"] = calculate_rsi(
+        close,
+        14
+    )
+
+    df["atr"] = calculate_atr(
+        df,
+        14
+    )
+
+    df["adx"] = calculate_adx(
+        df,
+        14
+    )
+
+    df["vol_ma20"] = volume.rolling(
+        20
+    ).mean()
+
+    df["rvol"] = (
+        volume /
+        df["vol_ma20"].replace(0, np.nan)
+    ).fillna(0)
+
+    df["support"] = low.rolling(
+        SUPPORT_LENGTH
+    ).min()
+
+    # Bollinger width
+    bb_mid = close.rolling(20).mean()
+
+    bb_std = close.rolling(20).std()
+
+    bb_upper = bb_mid + 2 * bb_std
+    bb_lower = bb_mid - 2 * bb_std
+
+    df["bb_width"] = (
+        (bb_upper - bb_lower)
+        / bb_mid.replace(0, np.nan)
+    )
+
+    df["atr_percent"] = (
+        df["atr"] /
+        close.replace(0, np.nan)
+    )
+
+    df["compression"] = (
+        df["bb_width"] < 0.08
+    ) & (
+        df["atr_percent"] < 0.06
+    )
+
+    candle_range = (
+        high - low
+    ).replace(0, np.nan)
+
+    df["close_position"] = (
+        (close - low) / candle_range
+    ).fillna(0.5)
+
+    df["bullish"] = (
+        close > df["open"]
+    )
+
+    # این بخش همان منطق SMA9/26 نسخه قبلی است،
+    # نه محاسبه کامل ابر ایچیموکو.
+    df["tenkan"] = close.rolling(9).mean()
+    df["kijun"] = close.rolling(26).mean()
+
+    df["ichi_bull"] = (
+        df["tenkan"] > df["kijun"]
+    )
+
+    df["ichi_cross"] = (
+        (df["tenkan"] > df["kijun"]) &
+        (
+            df["tenkan"].shift(1)
+            <= df["kijun"].shift(1)
+        )
+    )
+
+    df = df.replace(
+        [np.inf, -np.inf],
+        np.nan
+    )
+
+    return df
+    # =========================================================
 # MARKET STRUCTURE
 # =========================================================
 
 def add_structure(df, pivot_length=PIVOT_LENGTH):
 
-    df = df.copy().reset_index(drop=True)
+    df = df.copy()
 
-    n = len(df)
+    high = df["high"]
+    low = df["low"]
+    close = df["close"]
 
-    last_high_series = np.full(n, np.nan)
-    last_low_series = np.full(n, np.nan)
+    window = pivot_length * 2 + 1
 
-    bos = np.zeros(n, dtype=bool)
-    sweep = np.zeros(n, dtype=bool)
-    higher_low = np.zeros(n, dtype=bool)
+    pivot_high = (
+        high.shift(pivot_length)
+        .rolling(window)
+        .max()
+    )
 
-    last_high = np.nan
-    last_low = np.nan
-    previous_pivot_low = np.nan
+    pivot_low = (
+        low.shift(pivot_length)
+        .rolling(window)
+        .min()
+    )
 
-    for i in range(n):
+    df["pivot_high"] = np.where(
+        high.shift(pivot_length) == pivot_high,
+        high.shift(pivot_length),
+        np.nan
+    )
 
-        pivot_index = i - pivot_length
+    df["pivot_low"] = np.where(
+        low.shift(pivot_length) == pivot_low,
+        low.shift(pivot_length),
+        np.nan
+    )
 
-        if pivot_index >= pivot_length:
+    df["last_pivot_high"] = (
+        pd.Series(df["pivot_high"], index=df.index)
+        .ffill()
+    )
 
-            left = pivot_index - pivot_length
-            right = pivot_index + pivot_length + 1
+    df["last_pivot_low"] = (
+        pd.Series(df["pivot_low"], index=df.index)
+        .ffill()
+    )
 
-            highs = df["high"].iloc[left:right]
-            lows = df["low"].iloc[left:right]
+    previous_pivot_high = (
+        df["last_pivot_high"].shift(1)
+    )
 
-            candidate_high = df["high"].iloc[pivot_index]
-            candidate_low = df["low"].iloc[pivot_index]
+    previous_pivot_low = (
+        df["last_pivot_low"].shift(1)
+    )
 
-            if candidate_high == highs.max():
-                last_high = candidate_high
+    df["bos"] = (
+        (close > previous_pivot_high) &
+        (close.shift(1) <= previous_pivot_high)
+    ).fillna(False)
 
-            if candidate_low == lows.min():
+    # Liquidity sweep:
+    # قیمت زیر کف قبلی می‌رود اما بالای آن بسته می‌شود.
+    reference_low = low.shift(1).rolling(
+        SWEEP_BARS
+    ).min()
 
-                previous_pivot_low = last_low
-                last_low = candidate_low
+    df["sweep"] = (
+        (low < reference_low) &
+        (close > reference_low)
+    ).fillna(False)
 
-                if (
-                    np.isfinite(previous_pivot_low)
-                    and last_low > previous_pivot_low
-                ):
-
-                    higher_low[i] = True
-
-        last_high_series[i] = last_high
-        last_low_series[i] = last_low
-
-        if i > 0 and np.isfinite(last_high):
-
-            bos[i] = (
-                df["close"].iloc[i] > last_high
-                and df["close"].iloc[i - 1] <= last_high
-            )
-
-        if i >= 20 and np.isfinite(last_low):
-
-            prior_low = df["low"].iloc[i - 20:i].min()
-
-            sweep[i] = (
-                df["low"].iloc[i] < prior_low
-                and df["close"].iloc[i] > last_low
-                and df["close"].iloc[i] > df["open"].iloc[i]
-            )
-
-    df["last_high"] = last_high_series
-    df["last_low"] = last_low_series
-
-    df["bos"] = bos
-    df["sweep"] = sweep
-    df["higher_low"] = higher_low
+    # Higher Low
+    df["higher_low"] = (
+        (low > previous_pivot_low) &
+        (low.shift(1) <= previous_pivot_low)
+    ).fillna(False)
 
     df["recent_sweep"] = (
-        pd.Series(sweep, index=df.index)
-        .rolling(SWEEP_BARS, min_periods=1)
+        df["sweep"]
+        .rolling(SWEEP_BARS)
         .max()
         .fillna(0)
         .astype(bool)
     )
 
     df["recent_higher_low"] = (
-        pd.Series(higher_low, index=df.index)
-        .rolling(RECENT_HL_BARS, min_periods=1)
+        df["higher_low"]
+        .rolling(RECENT_HL_BARS)
+        .max()
+        .fillna(0)
+        .astype(bool)
+    )
+
+    df["recent_bos"] = (
+        df["bos"]
+        .rolling(RECENT_HL_BARS)
+        .max()
+        .fillna(0)
+        .astype(bool)
+    )
+
+    df["recent_compression"] = (
+        df["compression"]
+        .shift(1)
+        .rolling(RECENT_COMPRESSION_BARS)
         .max()
         .fillna(0)
         .astype(bool)
@@ -693,132 +755,247 @@ def add_structure(df, pivot_length=PIVOT_LENGTH):
     return df
 
 
+# =========================================================
+# BULLISH ORDER BLOCK
+# =========================================================
+
 def add_order_block(df):
 
-    df = df.copy().reset_index(drop=True)
+    df = df.copy()
 
-    n = len(df)
+    df["ob_bull"] = False
+    df["ob_retest"] = False
+    df["ob_low"] = np.nan
+    df["ob_high"] = np.nan
 
-    ob_top = np.full(n, np.nan)
-    ob_bottom = np.full(n, np.nan)
-    ob_retest = np.zeros(n, dtype=bool)
+    if len(df) < 5:
+        return df
 
-    current_top = np.nan
-    current_bottom = np.nan
+    for i in range(2, len(df)):
 
-    for i in range(n):
+        current = df.iloc[i]
 
-        if i >= 1:
+        previous = df.iloc[i - 1]
 
-            valid_ob = (
-                bool(df["bos"].iloc[i])
-                and bool(df["bullish"].iloc[i])
-                and np.isfinite(df["atr"].iloc[i])
-                and (
-                    df["close"].iloc[i] - df["open"].iloc[i]
-                ) >= 0.5 * df["atr"].iloc[i]
-                and np.isfinite(df["vol_ma"].iloc[i])
-                and df["volume"].iloc[i]
-                >= 1.2 * df["vol_ma"].iloc[i]
+        if not bool(current.get("bos", False)):
+            continue
+
+        atr_value = safe_float(
+            current.get("atr")
+        )
+
+        vol_ma = safe_float(
+            current.get("vol_ma20")
+        )
+
+        body = abs(
+            safe_float(current["close"])
+            - safe_float(current["open"])
+        )
+
+        volume = safe_float(
+            current["volume"]
+        )
+
+        if atr_value <= 0 or vol_ma <= 0:
+            continue
+
+        if body < atr_value * 0.50:
+            continue
+
+        if volume < vol_ma * 1.20:
+            continue
+
+        # کندل قبل از شکست باید نزولی باشد.
+        if safe_float(previous["close"]) >= safe_float(previous["open"]):
+            continue
+
+        ob_low = safe_float(previous["low"])
+        ob_high = safe_float(previous["open"])
+
+        if ob_high <= ob_low:
+            continue
+
+        df.loc[df.index[i], "ob_bull"] = True
+
+        df.loc[df.index[i], "ob_low"] = ob_low
+
+        df.loc[df.index[i], "ob_high"] = ob_high
+
+        # بررسی برگشت قیمت به محدوده OB
+        recent_start = max(0, i - 5)
+
+        for j in range(recent_start, i + 1):
+
+            candle = df.iloc[j]
+
+            candle_low = safe_float(candle["low"])
+            candle_high = safe_float(candle["high"])
+
+            touched = (
+                candle_low <= ob_high
+                and candle_high >= ob_low
             )
 
-            if valid_ob:
+            if touched:
 
-                for j in range(
-                    i - 1,
-                    max(-1, i - 11),
-                    -1
-                ):
+                df.loc[df.index[i], "ob_retest"] = True
 
-                    if df["close"].iloc[j] < df["open"].iloc[j]:
-
-                        current_top = df["open"].iloc[j]
-                        current_bottom = df["low"].iloc[j]
-
-                        break
-
-        ob_top[i] = current_top
-        ob_bottom[i] = current_bottom
-
-        if (
-            np.isfinite(current_top)
-            and np.isfinite(current_bottom)
-        ):
-
-            ob_retest[i] = (
-                df["low"].iloc[i] <= current_top
-                and df["close"].iloc[i] >= current_bottom
-            )
-
-    df["ob_top"] = ob_top
-    df["ob_bottom"] = ob_bottom
-    df["ob_retest"] = ob_retest
+                break
 
     return df
 
 
 # =========================================================
-# PREVIOUS WEEK / MONTH HIGH
+# WEEKLY / MONTHLY PREVIOUS HIGH
 # =========================================================
 
-def previous_period_high(df, period):
+def previous_period_high(df, period="W"):
 
-    if df.empty or len(df) < 2:
+    if df is None or len(df) < 10:
         return np.nan
 
-    temp = df.copy()
+    work = df.copy()
 
-    dates = pd.DatetimeIndex(
-        pd.to_datetime(
-            temp["timestamp"].to_numpy(),
-            unit="ms",
-            utc=True
+    work["date"] = pd.to_datetime(
+        work["timestamp"],
+        unit="ms",
+        utc=True
+    )
+
+    work = work.set_index("date")
+
+    try:
+
+        grouped = work["high"].resample(
+            period
+        ).max()
+
+        if len(grouped) < 2:
+            return np.nan
+
+        return safe_float(
+            grouped.iloc[-2],
+            np.nan
         )
-    ).tz_convert(None)
 
-    if period == "W":
-        period_keys = dates.to_period("W-SUN")
+    except Exception:
 
-    elif period == "M":
-        period_keys = dates.to_period("M")
-
-    else:
         return np.nan
-
-    temp["_period"] = period_keys
-
-    completed = temp[
-        temp["_period"] < period_keys[-1]
-    ]
-
-    if completed.empty:
-        return np.nan
-
-    grouped = (
-        completed.groupby("_period")["high"]
-        .max()
-        .sort_index()
-    )
-
-    return (
-        float(grouped.iloc[-1])
-        if not grouped.empty
-        else np.nan
-    )
 
 
 # =========================================================
-# DIAGNOSTIC KEYS
-# Each gate is counted independently.
-# PASS keys show cumulative intersections.
+# BTC MARKET REGIME
+# =========================================================
+
+def calculate_btc_regime():
+
+    logger.info(
+        "BTC REGIME CHECK STARTED"
+    )
+
+    df_1h = fetch_okx_candles(
+        BTC_INST_ID,
+        "1H",
+        limit=230,
+        enforce_minimum=False
+    )
+
+    df_4h = fetch_okx_candles(
+        BTC_INST_ID,
+        "4H",
+        limit=230,
+        enforce_minimum=False
+    )
+
+    df_1d = fetch_okx_candles(
+        BTC_INST_ID,
+        "1D",
+        limit=70,
+        enforce_minimum=False
+    )
+
+    if (
+        df_1h is None
+        or df_4h is None
+        or df_1d is None
+    ):
+        raise RuntimeError(
+            "BTC DATA UNAVAILABLE - SCAN ABORTED"
+        )
+
+    if (
+        len(df_1h) < 205
+        or len(df_4h) < 205
+        or len(df_1d) < 55
+    ):
+        raise RuntimeError(
+            "BTC CANDLE HISTORY INSUFFICIENT - SCAN ABORTED"
+        )
+
+    df_1h = add_indicators(df_1h)
+    df_4h = add_indicators(df_4h)
+    df_1d = add_indicators(df_1d)
+
+    last_1h = df_1h.iloc[-1]
+    last_4h = df_4h.iloc[-1]
+    last_1d = df_1d.iloc[-1]
+
+    bull_1h = (
+        safe_float(last_1h["close"])
+        > safe_float(last_1h["ema50"])
+    )
+
+    bull_4h = (
+        safe_float(last_4h["close"])
+        > safe_float(last_4h["ema50"])
+    )
+
+    bull_1d = (
+        safe_float(last_1d["close"])
+        > safe_float(last_1d["ema50"])
+    )
+
+    score = sum([
+        int(bull_1h),
+        int(bull_4h),
+        int(bull_1d)
+    ])
+
+    if score == 3:
+        regime = "BULLISH"
+    elif score == 2:
+        regime = "MIXED-BULLISH"
+    elif score == 1:
+        regime = "WEAK"
+    else:
+        regime = "BEARISH"
+
+    result = {
+        "score": score,
+        "regime": regime,
+        "bull_1h": bool(bull_1h),
+        "bull_4h": bool(bull_4h),
+        "bull_1d": bool(bull_1d),
+        "price": safe_float(last_1h["close"])
+    }
+
+    logger.info(
+        "BTC REGIME | %s | SCORE %s/3 | 1H=%s | 4H=%s | 1D=%s",
+        regime,
+        score,
+        bull_1h,
+        bull_4h,
+        bull_1d
+    )
+
+    return result
+    # =========================================================
+# DIAGNOSTICS
 # =========================================================
 
 DIAG_KEYS = [
-
-    "HTF_GE_1",
-    "HTF_GE_2",
-
-    # EARLY E individual gates
+    # EARLY
     "E_RVOL",
     "E_ADX",
     "E_RSI",
@@ -826,71 +1003,34 @@ DIAG_KEYS = [
     "E_BULLISH",
     "E_SCORE",
     "E_HTF",
-
-    "EARLY_STRUCTURE",
-    "EARLY_VOLUME_SCORE",
-    "EARLY_COMPRESSION_SCORE",
-    "EARLY_SCORE_GE_2",
-
-    "E_PASS_01_RVOL",
-    "E_PASS_02_ADX",
-    "E_PASS_03_RSI",
-    "E_PASS_04_EMA50",
-    "E_PASS_05_BULLISH",
-    "E_PASS_06_SCORE",
-    "E_PASS_07_HTF",
-
-    "EARLY_FINAL",
+    "E_BTC",
+    "E_FINAL",
 
     # WARNING
     "W_STRUCTURE",
     "W_RSI",
     "W_RVOL",
     "W_BULLISH",
-    "W_CLOSE_POS",
+    "W_CLOSEPOS",
     "W_EMA50",
     "W_HTF",
+    "W_BTC",
+    "W_FINAL",
 
-    "W_PASS_01_STRUCTURE",
-    "W_PASS_02_RSI",
-    "W_PASS_03_RVOL",
-    "W_PASS_04_BULLISH",
-    "W_PASS_05_CLOSE_POS",
-    "W_PASS_06_EMA50",
-    "W_PASS_07_HTF",
-
-    "WARNING_STRUCTURE",
-    "WARNING_RVOL",
-    "WARNING_FINAL",
-
-    # BOS BUY
-    "B_STRUCTURE",
-    "B_BOS",
-    "B_BULLISH",
-    "B_HTF",
-
-    "B_PASS_01_STRUCTURE",
-    "B_PASS_02_BOS",
-    "B_PASS_03_BULLISH",
-    "B_PASS_04_HTF",
-
-    "BOS_BUY_STRUCTURE",
-    "BOS_BUY_BOS",
-    "BOS_BUY_FINAL",
+    # BOS
+    "BOS_STRUCTURE",
+    "BOS_BREAK",
+    "BOS_BULLISH",
+    "BOS_HTF",
+    "BOS_BTC",
+    "BOS_FINAL",
 
     # PUMP
-    "P_BOS",
-    "P_RSI",
-    "P_RVOL",
-    "P_HTF",
-
-    "P_PASS_01_BOS",
-    "P_PASS_02_RSI",
-    "P_PASS_03_RVOL",
-    "P_PASS_04_HTF",
-
     "PUMP_BOS",
+    "PUMP_RSI",
     "PUMP_RVOL",
+    "PUMP_HTF",
+    "PUMP_BTC",
     "PUMP_FINAL",
 
     # HUNTER
@@ -900,7 +1040,58 @@ DIAG_KEYS = [
     "H_RVOL",
     "H_STRUCTURE",
     "H_RISE",
-    "H_HTF",
+    "H_CLOSEPOS",
+    "H_BTC",
+    "H_FINAL",
+
+    # RANGE BREAK
+    "R_BREAK",
+    "R_RVOL",
+    "R_BULLISH",
+    "R_CLOSEPOS",
+    "R_RSI",
+    "R_HTF",
+    "R_BTC",
+    "R_FINAL",
+
+    # WEEKLY / MONTHLY BO
+    "BO_BREAK",
+    "BO_RVOL",
+    "BO_BULLISH",
+    "BO_HTF",
+    "BO_BTC",
+    "BO_FINAL",
+
+    # CUMULATIVE PASSES
+    "E_PASS_01_RVOL",
+    "E_PASS_02_ADX",
+    "E_PASS_03_RSI",
+    "E_PASS_04_EMA50",
+    "E_PASS_05_BULLISH",
+    "E_PASS_06_SCORE",
+    "E_PASS_07_HTF",
+    "E_PASS_08_BTC",
+
+    "W_PASS_01_STRUCTURE",
+    "W_PASS_02_RSI",
+    "W_PASS_03_RVOL",
+    "W_PASS_04_BULLISH",
+    "W_PASS_05_CLOSEPOS",
+    "W_PASS_06_EMA50",
+    "W_PASS_07_HTF",
+    "W_PASS_08_BTC",
+
+    "BOS_PASS_01_STRUCTURE",
+    "BOS_PASS_02_BREAK",
+    "BOS_PASS_03_BULLISH",
+    "BOS_PASS_04_HTF",
+    "BOS_PASS_05_BTC",
+
+    "PUMP_PASS_01_BOS",
+    "PUMP_PASS_02_RSI",
+    "PUMP_PASS_03_RVOL",
+    "PUMP_PASS_04_HTF",
+    "PUMP_PASS_05_BTC",
 
     "H_PASS_01_SQUEEZE",
     "H_PASS_02_SUPPORT",
@@ -908,256 +1099,266 @@ DIAG_KEYS = [
     "H_PASS_04_RVOL",
     "H_PASS_05_STRUCTURE",
     "H_PASS_06_RISE",
-    "H_PASS_07_HTF",
+    "H_PASS_07_CLOSEPOS",
+    "H_PASS_08_BTC",
 
-    "HUNTER_SQUEEZE",
-    "HUNTER_SUPPORT",
-    "HUNTER_EXPLOSIVE",
-    "HUNTER_RVOL",
-    "HUNTER_STRUCTURE",
-    "HUNTER_RISE",
-    "HUNTER_FINAL",
-
-    # RANGE BREAK
-    "R_LEVEL",
-    "R_RVOL",
-    "R_BULLISH",
-    "R_CLOSE_POS",
-    "R_RSI",
-    "R_HTF",
-
-    "R_PASS_01_LEVEL",
+    "R_PASS_01_BREAK",
     "R_PASS_02_RVOL",
     "R_PASS_03_BULLISH",
-    "R_PASS_04_CLOSE_POS",
+    "R_PASS_04_CLOSEPOS",
     "R_PASS_05_RSI",
     "R_PASS_06_HTF",
+    "R_PASS_07_BTC",
 
-    "RANGE_BREAK_LEVEL",
-    "RANGE_BREAK_RVOL",
-    "RANGE_BREAK_FINAL",
-
-    # WEEKLY / MONTHLY BO
-    "BO_LEVEL",
-    "BO_RVOL",
-    "BO_BULLISH",
-    "BO_HTF",
-
-    "BO_PASS_01_LEVEL",
+    "BO_PASS_01_BREAK",
     "BO_PASS_02_RVOL",
     "BO_PASS_03_BULLISH",
     "BO_PASS_04_HTF",
-
-    "BO_FINAL",
+    "BO_PASS_05_BTC"
 ]
 
 
-def set_diag(diag, key, value):
+DIAG_GROUPS = {
+    "EARLY": [
+        "E_RVOL", "E_ADX", "E_RSI", "E_EMA50",
+        "E_BULLISH", "E_SCORE", "E_HTF", "E_BTC",
+        "E_FINAL"
+    ],
 
-    diag[key] = bool(value)
+    "WARNING": [
+        "W_STRUCTURE", "W_RSI", "W_RVOL",
+        "W_BULLISH", "W_CLOSEPOS", "W_EMA50",
+        "W_HTF", "W_BTC", "W_FINAL"
+    ],
+
+    "BOS": [
+        "BOS_STRUCTURE", "BOS_BREAK",
+        "BOS_BULLISH", "BOS_HTF",
+        "BOS_BTC", "BOS_FINAL"
+    ],
+
+    "PUMP": [
+        "PUMP_BOS", "PUMP_RSI", "PUMP_RVOL",
+        "PUMP_HTF", "PUMP_BTC", "PUMP_FINAL"
+    ],
+
+    "HUNTER": [
+        "H_SQUEEZE", "H_SUPPORT", "H_EXPLOSIVE",
+        "H_RVOL", "H_STRUCTURE", "H_RISE",
+        "H_CLOSEPOS", "H_BTC", "H_FINAL"
+    ],
+
+    "RANGE_BREAK": [
+        "R_BREAK", "R_RVOL", "R_BULLISH",
+        "R_CLOSEPOS", "R_RSI", "R_HTF",
+        "R_BTC", "R_FINAL"
+    ],
+
+    "BO": [
+        "BO_BREAK", "BO_RVOL", "BO_BULLISH",
+        "BO_HTF", "BO_BTC", "BO_FINAL"
+    ]
+}
+
+
+def new_diagnostics():
+
+    return {
+        key: 0
+        for key in DIAG_KEYS
+    }
 
 
 def cumulative_pass(diag, prefix, gates):
 
     passed = True
 
-    for index, (name, condition) in enumerate(gates, start=1):
+    for index, (name, condition) in enumerate(gates, 1):
 
         passed = passed and bool(condition)
 
-        key = f"{prefix}_PASS_{index:02d}_{name}"
+        key = (
+            f"{prefix}_PASS_{index:02d}_{name}"
+        )
 
-        diag[key] = passed
+        if passed and key in diag:
+            diag[key] += 1
+
+
+def add_diag(diag, key, condition):
+
+    if condition:
+        diag[key] += 1
 
 
 # =========================================================
 # SIGNAL ANALYSIS
 # =========================================================
 
-def analyze_signal(df_1h, df_4h, df_1d):
+def analyze_signal(
+    df_1h,
+    df_4h,
+    df_1d,
+    btc
+):
 
-    df = add_indicators(df_1h)
-    df = add_structure(df)
-    df = add_order_block(df)
+    df_1h = add_indicators(df_1h)
+    df_1h = add_structure(df_1h)
+    df_1h = add_order_block(df_1h)
 
-    if len(df) < 30:
-        raise RuntimeError("Not enough prepared 1H candles")
+    df_4h = add_indicators(df_4h)
+    df_1d = add_indicators(df_1d)
 
-    row = df.iloc[-1]
-    previous = df.iloc[-2]
+    if (
+        len(df_1h) < 205
+        or len(df_4h) < 205
+        or len(df_1d) < 55
+    ):
+        return None
 
-    close = safe_float(row["close"])
-    open_price = safe_float(row["open"])
+    last = df_1h.iloc[-1]
+    prev = df_1h.iloc[-2]
 
-    rsi = safe_float(row["rsi"])
-    adx = safe_float(row["adx"])
-    rvol = safe_float(row["rvol"])
-    atr = safe_float(row["atr"])
+    last_4h = df_4h.iloc[-1]
+    last_1d = df_1d.iloc[-1]
 
-    support = safe_float(row["support"])
+    price = safe_float(last["close"])
 
-    close_position = safe_float(
-        row["close_position"]
+    if price <= 0:
+        return None
+
+    rsi_value = safe_float(last["rsi"])
+    rvol = safe_float(last["rvol"])
+    adx_value = safe_float(last["adx"])
+
+    close_pos = safe_float(
+        last["close_position"]
     )
 
-    bullish = close > open_price
+    atr_value = safe_float(last["atr"])
 
-    bos = safe_bool(row["bos"])
+    ema50 = safe_float(last["ema50"])
+
+    bullish = safe_bool(last["bullish"])
+
+    above_ema50 = price > ema50
+
+    # HTF SCORE
+    htf_score = sum([
+        int(
+            price > safe_float(last["ema200"])
+        ),
+        int(
+            safe_float(last_4h["close"])
+            > safe_float(last_4h["ema50"])
+        ),
+        int(
+            safe_float(last_1d["close"])
+            > safe_float(last_1d["ema50"])
+        )
+    ])
+
+    # BTC CONTEXT
+    btc_score = int(btc["score"])
+
+    btc_early_ok = (
+        btc_score >= BTC_EARLY_MIN_SCORE
+    )
+
+    btc_strong_ok = (
+        btc_score >= BTC_STRONG_MIN_SCORE
+    )
 
     recent_sweep = safe_bool(
-        row["recent_sweep"]
+        last["recent_sweep"]
     )
 
-    higher_low = safe_bool(
-        row["higher_low"]
+    recent_hl = safe_bool(
+        last["recent_higher_low"]
     )
 
-    recent_higher_low = safe_bool(
-        row["recent_higher_low"]
+    recent_bos = safe_bool(
+        last["recent_bos"]
+    )
+
+    bos_now = safe_bool(
+        last["bos"]
     )
 
     ob_retest = safe_bool(
-        row["ob_retest"]
+        last["ob_retest"]
     )
 
-    compression = safe_bool(
-        row["compression"]
+    recent_compression = safe_bool(
+        last["recent_compression"]
     )
-
-    ichi_bull = safe_bool(
-        row["ichi_bull"]
-    )
-
-    above_ema50 = (
-        close > safe_float(row["ema50"])
-    )
-
-    above_ema200 = (
-        close > safe_float(row["ema200"])
-    )
-
-    # -----------------------------------------------------
-    # RECENT COMPRESSION
-    # Excludes current candle
-    # -----------------------------------------------------
-
-    recent_compression = bool(
-        df["compression"]
-        .iloc[
-            max(
-                0,
-                len(df) - RECENT_COMPRESSION_BARS - 1
-            ):-1
-        ]
-        .any()
-    )
-
-    # -----------------------------------------------------
-    # HTF
-    # -----------------------------------------------------
-
-    df_4h_ind = add_indicators(df_4h)
-    df_1d_ind = add_indicators(df_1d)
-
-    htf = df_4h_ind.iloc[-1]
-    daily = df_1d_ind.iloc[-1]
-
-    htf_4h_bull = (
-        safe_float(htf["close"])
-        > safe_float(htf["ema50"])
-    )
-
-    daily_bull = (
-        safe_float(daily["close"])
-        > safe_float(daily["ema50"])
-    )
-
-    htf_score = (
-        int(above_ema200)
-        + int(htf_4h_bull)
-        + int(daily_bull)
-    )
-
-    # -----------------------------------------------------
-    # STRUCTURE
-    # -----------------------------------------------------
-
-    structure_recent = (
-        recent_sweep
-        or recent_higher_low
-        or bos
-    )
-
-    warning_structure = (
-        recent_sweep
-        or recent_higher_low
-        or ob_retest
-        or bos
-    )
-
-    signals = []
-
-    diag = {
-        key: False
-        for key in DIAG_KEYS
-    }
-
-    diag["HTF_GE_1"] = htf_score >= 1
-    diag["HTF_GE_2"] = htf_score >= 2
 
     # =====================================================
-    # EARLY E
+    # EARLY SCORE
     # =====================================================
 
-    structure_score = int(structure_recent)
+    early_structure_score = sum([
+        int(recent_sweep),
+        int(recent_hl),
+        int(recent_bos),
+        int(ob_retest)
+    ])
 
-    volume_score = (
+    early_volume_score = int(
         rvol >= EARLY_VOLUME_RVOL
         and bullish
-        and close_position >= EARLY_VOLUME_CLOSE_POS
+        and close_pos >= EARLY_VOLUME_CLOSE_POS
     )
 
-    compression_score = recent_compression
+    early_compression_score = int(
+        recent_compression
+    )
 
     early_score = (
-        structure_score
-        + int(volume_score)
-        + int(compression_score)
+        early_structure_score
+        + early_volume_score
+        + early_compression_score
     )
 
-    e_rvol = rvol >= EARLY_MIN_RVOL
-    e_adx = adx >= EARLY_MIN_ADX
-    e_rsi = 40 <= rsi <= 78
-    e_ema50 = above_ema50
-    e_bullish = bullish
-    e_score = early_score >= EARLY_MIN_SCORE
-    e_htf = htf_score >= 1
+    # =====================================================
+    # EARLY E GATES
+    # =====================================================
 
     early_gates = [
-        ("RVOL", e_rvol),
-        ("ADX", e_adx),
-        ("RSI", e_rsi),
-        ("EMA50", e_ema50),
-        ("BULLISH", e_bullish),
-        ("SCORE", e_score),
-        ("HTF", e_htf),
+        ("RVOL", rvol >= EARLY_MIN_RVOL),
+        ("ADX", adx_value >= EARLY_MIN_ADX),
+        ("RSI", 40 <= rsi_value <= 78),
+        ("EMA50", above_ema50),
+        ("BULLISH", bullish),
+        ("SCORE", early_score >= EARLY_MIN_SCORE),
+        ("HTF", htf_score >= 1),
+        ("BTC", btc_early_ok)
     ]
 
-    for key, value in [
-        ("E_RVOL", e_rvol),
-        ("E_ADX", e_adx),
-        ("E_RSI", e_rsi),
-        ("E_EMA50", e_ema50),
-        ("E_BULLISH", e_bullish),
-        ("E_SCORE", e_score),
-        ("E_HTF", e_htf),
-        ("EARLY_STRUCTURE", structure_score == 1),
-        ("EARLY_VOLUME_SCORE", volume_score),
-        ("EARLY_COMPRESSION_SCORE", compression_score),
-        ("EARLY_SCORE_GE_2", e_score),
-    ]:
+    for name, condition in early_gates:
 
-        set_diag(diag, key, value)
+        add_diag(
+            diag={},
+            key="",
+            condition=False
+        )
+
+    diag = new_diagnostics()
+
+    for key, condition in zip(
+        [
+            "E_RVOL",
+            "E_ADX",
+            "E_RSI",
+            "E_EMA50",
+            "E_BULLISH",
+            "E_SCORE",
+            "E_HTF",
+            "E_BTC"
+        ],
+        [item[1] for item in early_gates]
+    ):
+        add_diag(diag, key, condition)
 
     cumulative_pass(
         diag,
@@ -1165,52 +1366,50 @@ def analyze_signal(df_1h, df_4h, df_1d):
         early_gates
     )
 
-    early_valid = all(
-        condition for _, condition in early_gates
+    early_signal = all(
+        condition
+        for _, condition in early_gates
     )
 
-    diag["EARLY_FINAL"] = early_valid
-
-    if early_valid:
-        signals.append("EARLY E")
-
-    # =====================================================
-    # EARLY WARNING
-    # =====================================================
-
-    w_structure = warning_structure
-    w_rsi = 45 <= rsi <= 78
-    w_rvol = rvol >= WARNING_MIN_RVOL
-    w_bullish = bullish
-    w_close_pos = (
-        close_position >= WARNING_CLOSE_POSITION
+    add_diag(
+        diag,
+        "E_FINAL",
+        early_signal
     )
-    w_ema50 = above_ema50
-    w_htf = htf_score >= 1
+
+    # =====================================================
+    # WARNING
+    # =====================================================
+
+    warning_structure = (
+        recent_sweep
+        or recent_hl
+        or ob_retest
+        or recent_bos
+    )
 
     warning_gates = [
-        ("STRUCTURE", w_structure),
-        ("RSI", w_rsi),
-        ("RVOL", w_rvol),
-        ("BULLISH", w_bullish),
-        ("CLOSE_POS", w_close_pos),
-        ("EMA50", w_ema50),
-        ("HTF", w_htf),
+        ("STRUCTURE", warning_structure),
+        ("RSI", 45 <= rsi_value <= 78),
+        ("RVOL", rvol >= WARNING_MIN_RVOL),
+        ("BULLISH", bullish),
+        ("CLOSEPOS", close_pos >= WARNING_CLOSE_POSITION),
+        ("EMA50", above_ema50),
+        ("HTF", htf_score >= 1),
+        ("BTC", btc_early_ok)
     ]
 
-    for key, value in [
-        ("W_STRUCTURE", w_structure),
-        ("W_RSI", w_rsi),
-        ("W_RVOL", w_rvol),
-        ("W_BULLISH", w_bullish),
-        ("W_CLOSE_POS", w_close_pos),
-        ("W_EMA50", w_ema50),
-        ("W_HTF", w_htf),
-        ("WARNING_STRUCTURE", w_structure),
-        ("WARNING_RVOL", w_rvol),
-    ]:
+    warning_keys = [
+        "W_STRUCTURE", "W_RSI", "W_RVOL",
+        "W_BULLISH", "W_CLOSEPOS", "W_EMA50",
+        "W_HTF", "W_BTC"
+    ]
 
-        set_diag(diag, key, value)
+    for key, (_, condition) in zip(
+        warning_keys,
+        warning_gates
+    ):
+        add_diag(diag, key, condition)
 
     cumulative_pass(
         diag,
@@ -1218,213 +1417,189 @@ def analyze_signal(df_1h, df_4h, df_1d):
         warning_gates
     )
 
-    warning_valid = all(
-        condition for _, condition in warning_gates
+    warning_signal = all(
+        condition
+        for _, condition in warning_gates
     )
 
-    diag["WARNING_FINAL"] = warning_valid
-
-    if warning_valid:
-        signals.append("EARLY⚡")
+    add_diag(
+        diag,
+        "W_FINAL",
+        warning_signal
+    )
 
     # =====================================================
     # BOS BUY
     # =====================================================
 
-    b_structure = (
-        recent_sweep or recent_higher_low
+    bos_structure = (
+        recent_sweep or recent_hl
     )
 
-    b_bos = bos
-    b_bullish = bullish
-    b_htf = htf_score >= 2
-
     bos_gates = [
-        ("STRUCTURE", b_structure),
-        ("BOS", b_bos),
-        ("BULLISH", b_bullish),
-        ("HTF", b_htf),
+        ("STRUCTURE", bos_structure),
+        ("BREAK", bos_now),
+        ("BULLISH", bullish),
+        ("HTF", htf_score >= 2),
+        ("BTC", btc_strong_ok)
     ]
 
-    for key, value in [
-        ("B_STRUCTURE", b_structure),
-        ("B_BOS", b_bos),
-        ("B_BULLISH", b_bullish),
-        ("B_HTF", b_htf),
-        ("BOS_BUY_STRUCTURE", b_structure),
-        ("BOS_BUY_BOS", b_bos),
-    ]:
+    bos_keys = [
+        "BOS_STRUCTURE",
+        "BOS_BREAK",
+        "BOS_BULLISH",
+        "BOS_HTF",
+        "BOS_BTC"
+    ]
 
-        set_diag(diag, key, value)
+    for key, (_, condition) in zip(
+        bos_keys,
+        bos_gates
+    ):
+        add_diag(diag, key, condition)
 
     cumulative_pass(
         diag,
-        "B",
+        "BOS",
         bos_gates
     )
 
-    bos_buy_valid = all(
-        condition for _, condition in bos_gates
+    bos_signal = all(
+        condition
+        for _, condition in bos_gates
     )
 
-    diag["BOS_BUY_FINAL"] = bos_buy_valid
-
-    if bos_buy_valid:
-        signals.append("BOS BUY")
+    add_diag(
+        diag,
+        "BOS_FINAL",
+        bos_signal
+    )
 
     # =====================================================
     # PUMP
     # =====================================================
 
-    p_bos = bos
-    p_rsi = 45 <= rsi <= 75
-    p_rvol = rvol >= PUMP_MIN_RVOL
-    p_htf = htf_score >= 2
-
     pump_gates = [
-        ("BOS", p_bos),
-        ("RSI", p_rsi),
-        ("RVOL", p_rvol),
-        ("HTF", p_htf),
+        ("BOS", bos_now),
+        ("RSI", 45 <= rsi_value <= 75),
+        ("RVOL", rvol >= PUMP_MIN_RVOL),
+        ("HTF", htf_score >= 2),
+        ("BTC", btc_strong_ok)
     ]
 
-    for key, value in [
-        ("P_BOS", p_bos),
-        ("P_RSI", p_rsi),
-        ("P_RVOL", p_rvol),
-        ("P_HTF", p_htf),
-        ("PUMP_BOS", p_bos),
-        ("PUMP_RVOL", p_rvol),
-    ]:
+    pump_keys = [
+        "PUMP_BOS",
+        "PUMP_RSI",
+        "PUMP_RVOL",
+        "PUMP_HTF",
+        "PUMP_BTC"
+    ]
 
-        set_diag(diag, key, value)
+    for key, (_, condition) in zip(
+        pump_keys,
+        pump_gates
+    ):
+        add_diag(diag, key, condition)
 
     cumulative_pass(
         diag,
-        "P",
+        "PUMP",
         pump_gates
     )
 
-    pump_valid = all(
-        condition for _, condition in pump_gates
+    pump_signal = all(
+        condition
+        for _, condition in pump_gates
     )
 
-    diag["PUMP_FINAL"] = pump_valid
-
-    if pump_valid:
-        signals.append("PUMP")
+    add_diag(
+        diag,
+        "PUMP_FINAL",
+        pump_signal
+    )
 
     # =====================================================
     # HUNTER
     # =====================================================
 
-    previous_atr = safe_float(previous["atr"])
+    recent = df_1h.iloc[-HUNTER_RANGE_LOOKBACK-1:-1]
 
-    body = close - open_price
+    squeeze = bool(
+        recent["compression"].any()
+    ) if len(recent) else False
+
+    support = safe_float(
+        last["support"]
+    )
 
     support_distance = (
-        (close - support) / support * 100
-        if support > 0
-        else 999
+        abs(price - support) / price * 100
+        if support > 0 else 999
     )
 
-    recent_squeeze = bool(
-        df["compression"]
-        .iloc[-11:-1]
-        .any()
+    previous_atr = safe_float(
+        prev["atr"]
     )
 
-    prior_range_high_10 = (
-        df["high"].iloc[
-            -HUNTER_RANGE_LOOKBACK - 1:-1
-        ].max()
-        if len(df) > HUNTER_RANGE_LOOKBACK
-        else np.nan
+    candle_body = abs(
+        safe_float(last["close"])
+        - safe_float(last["open"])
     )
 
-    prior_24_low = (
-        df["low"].iloc[-25:-1].min()
-        if len(df) >= 25
-        else np.nan
-    )
-
-    rise_before = (
-        (
-            safe_float(previous["close"])
-            / prior_24_low - 1
-        ) * 100
-        if prior_24_low > 0
-        else 999
-    )
-
-    # Fresh break above previous 10-candle range.
-    previous_close = safe_float(previous["close"])
-
-    range_break_10 = (
-        np.isfinite(prior_range_high_10)
-        and close > prior_range_high_10
-        and previous_close <= prior_range_high_10
-    )
-
-    explosive_candle = (
+    explosive = (
         previous_atr > 0
-        and body >= previous_atr * HUNTER_BODY_ATR
-        and close_position >= HUNTER_CLOSE_POS
+        and candle_body >= previous_atr * HUNTER_BODY_ATR
     )
 
-    hunter_structure = (
-        bos or range_break_10
-    )
-
-    h_squeeze = recent_squeeze
-
-    h_support = (
-        support_distance <= HUNTER_MAX_DIST
-    )
-
-    h_explosive = explosive_candle
-
-    h_rvol = (
+    hunter_rvol = (
         rvol >= HUNTER_VOL_MULT
     )
 
-    h_structure = hunter_structure
-
-    h_rise = (
-        rise_before <= HUNTER_MAX_RISE
+    hunter_structure = (
+        bos_now
+        or (
+            price > safe_float(
+                df_1h["high"].iloc[-HUNTER_RANGE_LOOKBACK-1:-1].max()
+            )
+        )
     )
 
-    h_htf = (
-        htf_score >= 1
+    lookback_close = safe_float(
+        df_1h["close"].iloc[-HUNTER_RANGE_LOOKBACK-1]
+    )
+
+    rise_before = (
+        (price / lookback_close - 1) * 100
+        if lookback_close > 0 else 999
     )
 
     hunter_gates = [
-        ("SQUEEZE", h_squeeze),
-        ("SUPPORT", h_support),
-        ("EXPLOSIVE", h_explosive),
-        ("RVOL", h_rvol),
-        ("STRUCTURE", h_structure),
-        ("RISE", h_rise),
-        ("HTF", h_htf),
+        ("SQUEEZE", squeeze),
+        ("SUPPORT", support_distance <= HUNTER_MAX_DIST),
+        ("EXPLOSIVE", explosive),
+        ("RVOL", hunter_rvol),
+        ("STRUCTURE", hunter_structure),
+        ("RISE", rise_before <= HUNTER_MAX_RISE),
+        ("CLOSEPOS", close_pos >= HUNTER_CLOSE_POS),
+        ("BTC", btc_strong_ok)
     ]
 
-    for key, value in [
-        ("H_SQUEEZE", h_squeeze),
-        ("H_SUPPORT", h_support),
-        ("H_EXPLOSIVE", h_explosive),
-        ("H_RVOL", h_rvol),
-        ("H_STRUCTURE", h_structure),
-        ("H_RISE", h_rise),
-        ("H_HTF", h_htf),
-        ("HUNTER_SQUEEZE", h_squeeze),
-        ("HUNTER_SUPPORT", h_support),
-        ("HUNTER_EXPLOSIVE", h_explosive),
-        ("HUNTER_RVOL", h_rvol),
-        ("HUNTER_STRUCTURE", h_structure),
-        ("HUNTER_RISE", h_rise),
-    ]:
+    hunter_keys = [
+        "H_SQUEEZE",
+        "H_SUPPORT",
+        "H_EXPLOSIVE",
+        "H_RVOL",
+        "H_STRUCTURE",
+        "H_RISE",
+        "H_CLOSEPOS",
+        "H_BTC"
+    ]
 
-        set_diag(diag, key, value)
+    for key, (_, condition) in zip(
+        hunter_keys,
+        hunter_gates
+    ):
+        add_diag(diag, key, condition)
 
     cumulative_pass(
         diag,
@@ -1432,73 +1607,52 @@ def analyze_signal(df_1h, df_4h, df_1d):
         hunter_gates
     )
 
-    hunter_valid = all(
-        condition for _, condition in hunter_gates
+    hunter_signal = all(
+        condition
+        for _, condition in hunter_gates
     )
 
-    diag["HUNTER_FINAL"] = hunter_valid
-
-    if hunter_valid:
-        signals.append("HUNTER")
-
-    hunter_sl = (
-        close - atr * 1.5
-        if atr > 0
-        else 0
-    )
-
-    hunter_tp = (
-        close + atr * 3.0
-        if atr > 0
-        else 0
+    add_diag(
+        diag,
+        "H_FINAL",
+        hunter_signal
     )
 
     # =====================================================
     # RANGE BREAK
     # =====================================================
 
-    prior_20_high = (
-        df["high"].iloc[
-            -RANGE_BREAK_LOOKBACK - 1:-1
-        ].max()
-        if len(df) > RANGE_BREAK_LOOKBACK
-        else np.nan
-    )
+    previous_range = df_1h[
+        "high"
+    ].iloc[-RANGE_BREAK_LOOKBACK-1:-1].max()
 
-    range_break_level = (
-        np.isfinite(prior_20_high)
-        and close > prior_20_high
-        and previous_close <= prior_20_high
+    range_break = (
+        price > safe_float(previous_range)
+        and safe_float(prev["close"])
+        <= safe_float(previous_range)
     )
-
-    r_level = range_break_level
-    r_rvol = rvol >= RANGE_BREAK_MIN_RVOL
-    r_bullish = bullish
-    r_close_pos = close_position >= 0.60
-    r_rsi = 45 <= rsi <= 78
-    r_htf = htf_score >= 2
 
     range_gates = [
-        ("LEVEL", r_level),
-        ("RVOL", r_rvol),
-        ("BULLISH", r_bullish),
-        ("CLOSE_POS", r_close_pos),
-        ("RSI", r_rsi),
-        ("HTF", r_htf),
+        ("BREAK", range_break),
+        ("RVOL", rvol >= RANGE_BREAK_MIN_RVOL),
+        ("BULLISH", bullish),
+        ("CLOSEPOS", close_pos >= 0.60),
+        ("RSI", 45 <= rsi_value <= 78),
+        ("HTF", htf_score >= 2),
+        ("BTC", btc_strong_ok)
     ]
 
-    for key, value in [
-        ("R_LEVEL", r_level),
-        ("R_RVOL", r_rvol),
-        ("R_BULLISH", r_bullish),
-        ("R_CLOSE_POS", r_close_pos),
-        ("R_RSI", r_rsi),
-        ("R_HTF", r_htf),
-        ("RANGE_BREAK_LEVEL", r_level),
-        ("RANGE_BREAK_RVOL", r_rvol),
-    ]:
+    range_keys = [
+        "R_BREAK", "R_RVOL", "R_BULLISH",
+        "R_CLOSEPOS", "R_RSI", "R_HTF",
+        "R_BTC"
+    ]
 
-        set_diag(diag, key, value)
+    for key, (_, condition) in zip(
+        range_keys,
+        range_gates
+    ):
+        add_diag(diag, key, condition)
 
     cumulative_pass(
         diag,
@@ -1506,64 +1660,66 @@ def analyze_signal(df_1h, df_4h, df_1d):
         range_gates
     )
 
-    range_break_valid = all(
-        condition for _, condition in range_gates
+    range_signal = all(
+        condition
+        for _, condition in range_gates
     )
 
-    diag["RANGE_BREAK_FINAL"] = range_break_valid
-
-    if range_break_valid:
-        signals.append("RANGE BREAK")
+    add_diag(
+        diag,
+        "R_FINAL",
+        range_signal
+    )
 
     # =====================================================
-    # WEEKLY / MONTHLY BO
+    # WEEKLY / MONTHLY BREAKOUT
     # =====================================================
 
     weekly_high = previous_period_high(
-        df,
+        df_1h,
         "W"
     )
 
     monthly_high = previous_period_high(
-        df_1d,
-        "M"
+        df_1h,
+        "MS"
     )
 
     weekly_break = (
         np.isfinite(weekly_high)
-        and close > weekly_high
-        and previous_close <= weekly_high
+        and price > weekly_high
     )
 
     monthly_break = (
         np.isfinite(monthly_high)
-        and close > monthly_high
-        and previous_close <= monthly_high
+        and price > monthly_high
     )
 
-    bo_level = (
+    bo_break = (
         weekly_break or monthly_break
     )
 
-    bo_rvol = rvol > 1.3
-    bo_bullish = bullish
-    bo_htf = htf_score >= 2
-
     bo_gates = [
-        ("LEVEL", bo_level),
-        ("RVOL", bo_rvol),
-        ("BULLISH", bo_bullish),
-        ("HTF", bo_htf),
+        ("BREAK", bo_break),
+        ("RVOL", rvol >= 1.30),
+        ("BULLISH", bullish),
+        ("HTF", htf_score >= 2),
+        ("BTC", btc_strong_ok)
     ]
 
-    for key, value in [
-        ("BO_LEVEL", bo_level),
-        ("BO_RVOL", bo_rvol),
-        ("BO_BULLISH", bo_bullish),
-        ("BO_HTF", bo_htf),
-    ]:
+    bo_keys = [
+        "BO_BREAK",
+        "BO_RVOL",
+        "BO_BULLISH",
+        "BO_HTF",
+        "BO_BTC"
+    ]
 
-        set_diag(diag, key, value)
+    for key, (_, condition) in zip(
+        bo_keys,
+        bo_gates
+    ):
+        add_diag(diag, key, condition)
 
     cumulative_pass(
         diag,
@@ -1571,73 +1727,94 @@ def analyze_signal(df_1h, df_4h, df_1d):
         bo_gates
     )
 
-    bo_valid = all(
-        condition for _, condition in bo_gates
+    bo_signal = all(
+        condition
+        for _, condition in bo_gates
     )
 
-    diag["BO_FINAL"] = bo_valid
+    add_diag(
+        diag,
+        "BO_FINAL",
+        bo_signal
+    )
 
-    if bo_valid:
+    # =====================================================
+    # SIGNAL LIST
+    # =====================================================
+
+    signals = []
+
+    if early_signal:
+        signals.append("EARLY E")
+
+    if warning_signal:
+        signals.append("EARLY⚡")
+
+    if bos_signal:
+        signals.append("BOS BUY")
+
+    if pump_signal:
+        signals.append("PUMP")
+
+    if hunter_signal:
+        signals.append("HUNTER")
+
+    if range_signal:
+        signals.append("RANGE BREAK")
+
+    if bo_signal:
         signals.append("BO")
 
     # =====================================================
-    # RESULT
+    # HUNTER STOP LOSS / TARGETS
     # =====================================================
 
+    stop_loss = np.nan
+    target_1 = np.nan
+    target_2 = np.nan
+
+    if hunter_signal and atr_value > 0:
+
+        stop_loss = price - atr_value * 1.5
+
+        risk = price - stop_loss
+
+        target_1 = price + risk * 1.5
+
+        target_2 = price + risk * 3.0
+
     return {
-
-        "signals": signals,
-        "diagnostics": diag,
-
-        "price": close,
-        "rsi": rsi,
+        "price": price,
+        "rsi": rsi_value,
         "rvol": rvol,
-        "adx": adx,
-        "atr": atr,
-
-        "support": support,
-        "support_distance": support_distance,
-
-        "pine_htf_bull": above_ema200,
-
-        "htf_4h_bull": htf_4h_bull,
-
-        "htf_4h_ema200_bull": (
-            safe_float(htf["close"])
-            > safe_float(htf["ema200"])
-        ),
-
-        "daily_bull": daily_bull,
-
+        "adx": adx_value,
+        "close_position": close_pos,
         "htf_score": htf_score,
-
-        "bos": bos,
-        "sweep": recent_sweep,
-        "higher_low": higher_low,
-        "recent_higher_low": recent_higher_low,
-        "ob_retest": ob_retest,
-
-        "compression": compression,
-        "recent_compression": recent_compression,
-        "ichi_bull": ichi_bull,
-
+        "btc_score": btc_score,
+        "btc_regime": btc["regime"],
+        "btc_1h": btc["bull_1h"],
+        "btc_4h": btc["bull_4h"],
+        "btc_1d": btc["bull_1d"],
         "early_score": early_score,
-
-        "hunter_sl": hunter_sl,
-        "hunter_tp": hunter_tp,
-
+        "signals": signals,
+        "strength": 0,
+        "stop_loss": stop_loss,
+        "target_1": target_1,
+        "target_2": target_2,
         "weekly_high": weekly_high,
         "monthly_high": monthly_high,
-
-        "timestamp": int(row["timestamp"])
+        "support": support,
+        "diagnostics": diag
     }
-
-
-# =========================================================
+    # =========================================================
 # SIGNAL STRENGTH
 # =========================================================
 
 def calculate_signal_strength(result):
+
+    signals = result.get("signals", [])
+
+    score = 0
 
     weights = {
         "EARLY E": 15,
@@ -1649,489 +1826,476 @@ def calculate_signal_strength(result):
         "BO": 15
     }
 
-    score = sum(
-        weights.get(signal, 0)
-        for signal in result["signals"]
-    )
+    for signal in signals:
+        score += weights.get(signal, 0)
 
-    score += min(
-        max((result["rvol"] - 1) * 10, 0),
-        15
-    )
+    rvol = safe_float(result.get("rvol"))
+    adx = safe_float(result.get("adx"))
+    htf = int(result.get("htf_score", 0))
+    btc = int(result.get("btc_score", 0))
 
-    score += min(
-        max((result["adx"] - 20) * 0.5, 0),
-        10
-    )
+    if rvol >= 1.5:
+        score += 8
+    elif rvol >= 1.2:
+        score += 5
+    elif rvol >= 1.0:
+        score += 3
 
-    score += (
-        8 if result["htf_4h_bull"] else 0
-    )
+    if adx >= 30:
+        score += 6
+    elif adx >= 25:
+        score += 4
+    elif adx >= 20:
+        score += 2
 
-    score += (
-        7 if result["daily_bull"] else 0
-    )
+    score += htf * 3
+    score += btc * 2
 
-    score += (
-        5 if result["ichi_bull"] else 0
-    )
+    if result.get("early_score", 0) >= 3:
+        score += 4
 
-    score += (
-        5 if result["bos"] else 0
-    )
+    if "HUNTER" in signals:
+        score += 5
 
-    score += (
-        5 if result["sweep"] else 0
-    )
+    if "PUMP" in signals:
+        score += 4
 
-    score += (
-        3 if result["recent_higher_low"] else 0
-    )
-
-    return min(int(score), 100)
+    return min(100, int(score))
 
 
 # =========================================================
-# TELEGRAM
+# TELEGRAM FORMAT
+# =========================================================
+
+def format_price(value):
+
+    value = safe_float(value)
+
+    if value <= 0:
+        return "N/A"
+
+    if value >= 1000:
+        return f"{value:,.2f}"
+
+    if value >= 1:
+        return f"{value:.5f}".rstrip("0").rstrip(".")
+
+    return f"{value:.8f}".rstrip("0").rstrip(".")
+
+
+def signal_emoji(signal):
+
+    emojis = {
+        "EARLY E": "🟢",
+        "EARLY⚡": "⚡",
+        "BOS BUY": "🚀",
+        "PUMP": "🔥",
+        "HUNTER": "🎯",
+        "RANGE BREAK": "📈",
+        "BO": "💥"
+    }
+
+    return emojis.get(signal, "🟢")
+
+
+def build_telegram_message(symbol, result):
+
+    signals = result.get("signals", [])
+
+    signal_text = "\n".join(
+        f"{signal_emoji(signal)} <b>{signal}</b>"
+        for signal in signals
+    )
+
+    price = format_price(
+        result["price"]
+    )
+
+    rsi = safe_float(result["rsi"])
+    rvol = safe_float(result["rvol"])
+    adx = safe_float(result["adx"])
+
+    strength = int(
+        result.get("strength", 0)
+    )
+
+    btc_regime = result.get(
+        "btc_regime",
+        "UNKNOWN"
+    )
+
+    htf_score = result.get(
+        "htf_score",
+        0
+    )
+
+    btc_score = result.get(
+        "btc_score",
+        0
+    )
+
+    if strength >= 80:
+        strength_emoji = "🔥"
+    elif strength >= 60:
+        strength_emoji = "🟢"
+    elif strength >= 40:
+        strength_emoji = "🟡"
+    else:
+        strength_emoji = "⚪"
+
+    lines = [
+        "━━━━━━━━━━━━━━━━━━",
+        f"🪙 <b>{symbol}</b>",
+        "━━━━━━━━━━━━━━━━━━",
+        "",
+        signal_text,
+        "",
+        f"💰 Price: <code>{price}</code>",
+        f"📊 RSI: <b>{rsi:.1f}</b>",
+        f"📦 RVOL: <b>{rvol:.2f}x</b>",
+        f"💪 ADX: <b>{adx:.1f}</b>",
+        f"{strength_emoji} Strength: <b>{strength}/100</b>",
+        "",
+        f"⏱ HTF Score: <b>{htf_score}/3</b>",
+        f"₿ BTC Regime: <b>{btc_regime}</b>",
+        f"BTC Score: <b>{btc_score}/3</b>",
+        (
+            "BTC 1H / 4H / 1D: "
+            f"{'🟢' if result['btc_1h'] else '🔴'} / "
+            f"{'🟢' if result['btc_4h'] else '🔴'} / "
+            f"{'🟢' if result['btc_1d'] else '🔴'}"
+        )
+    ]
+
+    if "HUNTER" in signals:
+
+        lines.extend([
+            "",
+            "━━━━━━━━━━━━━━━━━━",
+            "🎯 <b>HUNTER TRADE LEVELS</b>",
+            f"🛑 SL: <code>{format_price(result['stop_loss'])}</code>",
+            f"🎯 TP1: <code>{format_price(result['target_1'])}</code>",
+            f"🚀 TP2: <code>{format_price(result['target_2'])}</code>"
+        ])
+
+    if np.isfinite(
+        safe_float(result.get("weekly_high"), np.nan)
+    ):
+        lines.append(
+            "📅 Weekly High: "
+            f"<code>{format_price(result['weekly_high'])}</code>"
+        )
+
+    if np.isfinite(
+        safe_float(result.get("monthly_high"), np.nan)
+    ):
+        lines.append(
+            "🗓 Monthly High: "
+            f"<code>{format_price(result['monthly_high'])}</code>"
+        )
+
+    lines.extend([
+        "",
+        "━━━━━━━━━━━━━━━━━━",
+        f"<i>{VERSION}</i>"
+    ])
+
+    return "\n".join(lines)
+
+
+# =========================================================
+# TELEGRAM SENDER
 # =========================================================
 
 def send_telegram(message):
 
-    if not TELEGRAM_TOKEN or not TELEGRAM_CHAT_ID:
-
-        log.error(
-            "Telegram token or chat ID missing"
+    if not TELEGRAM_BOT_TOKEN:
+        logger.warning(
+            "TELEGRAM_BOT_TOKEN NOT CONFIGURED"
         )
-
         return False
+
+    if not TELEGRAM_CHAT_ID:
+        logger.warning(
+            "TELEGRAM_CHAT_ID NOT CONFIGURED"
+        )
+        return False
+
+    url = (
+        "https://api.telegram.org/bot"
+        f"{TELEGRAM_BOT_TOKEN}/sendMessage"
+    )
+
+    payload = {
+        "chat_id": TELEGRAM_CHAT_ID,
+        "text": message,
+        "parse_mode": "HTML",
+        "disable_web_page_preview": True
+    }
 
     try:
 
         response = SESSION.post(
-            f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage",
-
-            json={
-                "chat_id": TELEGRAM_CHAT_ID,
-                "text": message,
-                "parse_mode": "HTML",
-                "disable_web_page_preview": True
-            },
-
-            timeout=20
+            url,
+            json=payload,
+            timeout=REQUEST_TIMEOUT
         )
 
         response.raise_for_status()
 
         data = response.json()
 
-        if not data.get("ok", False):
-
-            log.error(
-                "Telegram API rejected message: %s",
+        if not data.get("ok"):
+            logger.error(
+                "TELEGRAM ERROR: %s",
                 data
             )
-
             return False
 
         return True
 
     except Exception as exc:
 
-        log.error(
-            "Telegram send failed: %s",
-            str(exc)[:250]
+        logger.error(
+            "TELEGRAM SEND FAILED: %s",
+            exc
         )
 
         return False
 
 
-def format_message(symbol, result):
-
-    strength = calculate_signal_strength(result)
-
-    vol_icon = (
-        "🟢" if result["rvol"] >= 1.5
-        else "🟡" if result["rvol"] >= 1.0
-        else "🔴"
-    )
-
-    str_icon = (
-        "🟢" if strength >= 70
-        else "🟡" if strength >= 45
-        else "🔴"
-    )
-
-    signal_names = {
-
-        "EARLY E": "🟡 EARLY E",
-        "EARLY⚡": "⚡ EARLY WARNING",
-        "BOS BUY": "🔥 BOS BUY",
-        "PUMP": "🚀 PUMP",
-        "HUNTER": "🏹 HUNTER",
-        "RANGE BREAK": "📈 RANGE BREAK",
-        "BO": "💥 WEEKLY / MONTHLY BO"
-    }
-
-    signal_text = " | ".join(
-        signal_names.get(signal, signal)
-        for signal in result["signals"]
-    )
-
-    message = (
-
-        f"🚀 <b>PUMP HUNTER PRO V19</b>\n"
-
-        f"━━━━━━━━━━━━━━\n"
-
-        f"🔥 <b>{symbol}/USDT</b>\n"
-
-        f"🟢 LONG\n"
-
-        f"💰 Price: {result['price']:.10g}\n"
-
-        f"━━━━━━━━━━━━━━\n"
-
-        f"🎯 {signal_text}\n"
-
-        f"━━━━━━━━━━━━━━\n"
-
-        f"📊 RSI: {result['rsi']:.1f}\n"
-
-        f"📈 Volume: {vol_icon} "
-        f"<b>{result['rvol']:.2f}x</b>\n"
-
-        f"💪 Strength: {str_icon} "
-        f"<b>{strength}/100</b>\n"
-
-        f"🕓 4H: "
-        f"{'🟢 BULLISH' if result['htf_4h_bull'] else '🔴 BEARISH'}\n"
-
-        f"📅 1D: "
-        f"{'🟢 BULLISH' if result['daily_bull'] else '🔴 BEARISH'}\n"
-
-        f"━━━━━━━━━━━━━━\n"
-
-        f"🏦 OKX | CLOSED 1H + 4H"
-    )
-
-    if "HUNTER" in result["signals"]:
-
-        message += (
-
-            f"\n━━━━━━━━━━━━━━\n"
-
-            f"🛑 SL: {result['hunter_sl']:.10g}\n"
-
-            f"🎯 TP: {result['hunter_tp']:.10g}"
-        )
-
-    return message
-
-
 # =========================================================
-# SYMBOL ANALYSIS
+# ANALYZE ONE SYMBOL
 # =========================================================
 
-def analyze_symbol(item):
+def analyze_symbol(symbol, ticker, btc):
 
     try:
 
         df_1h = fetch_okx_candles(
-            item["inst_id"],
+            symbol,
             TIMEFRAME_1H,
             OHLC_LIMIT
         )
 
         df_4h = fetch_okx_candles(
-            item["inst_id"],
+            symbol,
             TIMEFRAME_4H,
             OHLC_LIMIT
         )
 
         df_1d = fetch_okx_candles(
-            item["inst_id"],
+            symbol,
             TIMEFRAME_1D,
             DAILY_LIMIT
         )
 
+        if (
+            df_1h is None
+            or df_4h is None
+            or df_1d is None
+        ):
+            return None
+
         result = analyze_signal(
             df_1h,
             df_4h,
-            df_1d
+            df_1d,
+            btc
         )
 
-        if result and item["price"] > 0:
+        if result is None:
+            return None
 
-            gap = (
-                abs(item["price"] - result["price"])
-                / result["price"]
+        # اختلاف قیمت تیکر با آخرین کندل بسته‌شده
+        ticker_price = safe_float(
+            ticker.get("price")
+        )
+
+        candle_price = safe_float(
+            result["price"]
+        )
+
+        if ticker_price <= 0 or candle_price <= 0:
+            return None
+
+        price_gap = abs(
+            ticker_price - candle_price
+        ) / candle_price
+
+        if price_gap > PRICE_GAP_LIMIT:
+
+            logger.warning(
+                "PRICE GAP REJECTED | %s | %.2f%%",
+                symbol,
+                price_gap * 100
             )
 
-            if gap > PRICE_GAP_LIMIT:
+            return None
 
-                return {
-                    "symbol": item["base"],
-                    "error": (
-                        f"Price gap: {gap * 100:.2f}%"
-                    )
-                }
+        if not result["signals"]:
+            return {
+                "symbol": symbol,
+                "result": result
+            }
+
+        result["strength"] = (
+            calculate_signal_strength(result)
+        )
 
         return {
-            "symbol": item["base"],
+            "symbol": symbol,
             "result": result
         }
 
     except Exception as exc:
 
-        return {
-            "symbol": item["base"],
-            "error": (
-                f"{type(exc).__name__}: {str(exc)}"
-            )
-        }
+        logger.warning(
+            "ANALYZE ERROR | %s | %s",
+            symbol,
+            exc
+        )
+
+        return None
 
 
 # =========================================================
 # DIAGNOSTIC REPORT
 # =========================================================
 
-DIAG_GROUPS = {
+def print_diagnostic_report(
+    diag_counts,
+    analyzed_count
+):
 
-    "HTF CONTEXT": [
-        "HTF_GE_1",
-        "HTF_GE_2"
-    ],
+    logger.info("")
+    logger.info("=" * 55)
+    logger.info("PUMP HUNTER DIAGNOSTIC REPORT")
+    logger.info("ANALYZED SYMBOLS: %s", analyzed_count)
+    logger.info("=" * 55)
 
-    "EARLY E - INDIVIDUAL GATES": [
-        "E_RVOL",
-        "E_ADX",
-        "E_RSI",
-        "E_EMA50",
-        "E_BULLISH",
-        "E_SCORE",
-        "E_HTF",
-        "EARLY_STRUCTURE",
-        "EARLY_VOLUME_SCORE",
-        "EARLY_COMPRESSION_SCORE",
-        "EARLY_SCORE_GE_2"
-    ],
+    for group, keys in DIAG_GROUPS.items():
 
-    "EARLY E - CUMULATIVE": [
-        "E_PASS_01_RVOL",
-        "E_PASS_02_ADX",
-        "E_PASS_03_RSI",
-        "E_PASS_04_EMA50",
-        "E_PASS_05_BULLISH",
-        "E_PASS_06_SCORE",
-        "E_PASS_07_HTF",
-        "EARLY_FINAL"
-    ],
-
-    "EARLY WARNING - INDIVIDUAL": [
-        "W_STRUCTURE",
-        "W_RSI",
-        "W_RVOL",
-        "W_BULLISH",
-        "W_CLOSE_POS",
-        "W_EMA50",
-        "W_HTF"
-    ],
-
-    "EARLY WARNING - CUMULATIVE": [
-        "W_PASS_01_STRUCTURE",
-        "W_PASS_02_RSI",
-        "W_PASS_03_RVOL",
-        "W_PASS_04_BULLISH",
-        "W_PASS_05_CLOSE_POS",
-        "W_PASS_06_EMA50",
-        "W_PASS_07_HTF",
-        "WARNING_FINAL"
-    ],
-
-    "BOS BUY - INDIVIDUAL": [
-        "B_STRUCTURE",
-        "B_BOS",
-        "B_BULLISH",
-        "B_HTF"
-    ],
-
-    "BOS BUY - CUMULATIVE": [
-        "B_PASS_01_STRUCTURE",
-        "B_PASS_02_BOS",
-        "B_PASS_03_BULLISH",
-        "B_PASS_04_HTF",
-        "BOS_BUY_FINAL"
-    ],
-
-    "PUMP - INDIVIDUAL": [
-        "P_BOS",
-        "P_RSI",
-        "P_RVOL",
-        "P_HTF"
-    ],
-
-    "PUMP - CUMULATIVE": [
-        "P_PASS_01_BOS",
-        "P_PASS_02_RSI",
-        "P_PASS_03_RVOL",
-        "P_PASS_04_HTF",
-        "PUMP_FINAL"
-    ],
-
-    "HUNTER - INDIVIDUAL": [
-        "H_SQUEEZE",
-        "H_SUPPORT",
-        "H_EXPLOSIVE",
-        "H_RVOL",
-        "H_STRUCTURE",
-        "H_RISE",
-        "H_HTF"
-    ],
-
-    "HUNTER - CUMULATIVE": [
-        "H_PASS_01_SQUEEZE",
-        "H_PASS_02_SUPPORT",
-        "H_PASS_03_EXPLOSIVE",
-        "H_PASS_04_RVOL",
-        "H_PASS_05_STRUCTURE",
-        "H_PASS_06_RISE",
-        "H_PASS_07_HTF",
-        "HUNTER_FINAL"
-    ],
-
-    "RANGE BREAK - INDIVIDUAL": [
-        "R_LEVEL",
-        "R_RVOL",
-        "R_BULLISH",
-        "R_CLOSE_POS",
-        "R_RSI",
-        "R_HTF"
-    ],
-
-    "RANGE BREAK - CUMULATIVE": [
-        "R_PASS_01_LEVEL",
-        "R_PASS_02_RVOL",
-        "R_PASS_03_BULLISH",
-        "R_PASS_04_CLOSE_POS",
-        "R_PASS_05_RSI",
-        "R_PASS_06_HTF",
-        "RANGE_BREAK_FINAL"
-    ],
-
-    "BO - INDIVIDUAL": [
-        "BO_LEVEL",
-        "BO_RVOL",
-        "BO_BULLISH",
-        "BO_HTF"
-    ],
-
-    "BO - CUMULATIVE": [
-        "BO_PASS_01_LEVEL",
-        "BO_PASS_02_RVOL",
-        "BO_PASS_03_BULLISH",
-        "BO_PASS_04_HTF",
-        "BO_FINAL"
-    ]
-}
-
-
-def print_diagnostic_report(diag_counts, total):
-
-    log.info(
-        "================ DIAGNOSTIC REPORT V19 ================"
-    )
-
-    log.info(
-        "Successfully analyzed symbols: %s",
-        total
-    )
-
-    for group_name, keys in DIAG_GROUPS.items():
-
-        log.info(
-            "--------------- %s ---------------",
-            group_name
-        )
+        logger.info("")
+        logger.info("[%s]", group)
 
         for key in keys:
 
-            count = diag_counts.get(key, 0)
-
-            log.info(
-                "DIAG | %-30s | %3s / %s | %5.1f%%",
+            value = diag_counts.get(
                 key,
-                count,
-                total,
-                percent(count, total)
+                0
             )
 
-    log.info(
-        "================ END DIAGNOSTIC REPORT ================"
-    )
+            logger.info(
+                "%-28s : %s",
+                key,
+                value
+            )
+
+    logger.info("")
+    logger.info("=" * 55)
 
 
 # =========================================================
-# MAIN
+# MAIN SCANNER
 # =========================================================
 
 def main():
 
-    start_time = time.time()
+    started = time.time()
 
-    log.info(
-        "============== %s ==============",
-        VERSION
-    )
+    logger.info("=" * 60)
+    logger.info(VERSION)
+    logger.info("LONG ONLY | OKX ONLY")
+    logger.info("CLOSED 1H + 4H + 1D")
+    logger.info("=" * 60)
 
-    log.info(
-        "TELEGRAM CONFIG | TOKEN: %s | CHAT_ID: %s",
-        "OK" if TELEGRAM_TOKEN else "MISSING",
-        "OK" if TELEGRAM_CHAT_ID else "MISSING"
-    )
+    # -----------------------------------------------------
+    # STEP 1: BTC REGIME
+    # -----------------------------------------------------
 
-    log.info(
-        "TELEGRAM READY: %s",
-        bool(TELEGRAM_TOKEN and TELEGRAM_CHAT_ID)
-    )
+    try:
 
-    okx_symbols = get_okx_usdt_swaps()
+        btc = calculate_btc_regime()
+
+    except Exception as exc:
+
+        logger.error(
+            "BTC FILTER FAILED: %s",
+            exc
+        )
+
+        logger.error(
+            "SCAN ABORTED - NO SIGNALS SENT"
+        )
+
+        return
+
+    # -----------------------------------------------------
+    # STEP 2: OKX CONTRACTS
+    # -----------------------------------------------------
+
+    symbols = get_okx_usdt_swaps()
+
+    if not symbols:
+
+        logger.error(
+            "NO ACTIVE OKX USDT SWAPS"
+        )
+
+        return
+
+    # -----------------------------------------------------
+    # STEP 3: TICKERS
+    # -----------------------------------------------------
 
     tickers = get_okx_tickers()
 
-    log.info(
-        "OKX contracts with ticker: %s",
-        len(tickers)
-    )
+    if not tickers:
+
+        logger.error(
+            "NO OKX TICKERS"
+        )
+
+        return
+
+    # -----------------------------------------------------
+    # STEP 4: TOP 200
+    # -----------------------------------------------------
 
     selected = select_top_symbols(
-        okx_symbols,
+        symbols,
         tickers
     )
 
     if not selected:
-        raise RuntimeError("No symbols available")
 
-    log.info(
-        "Selected top symbols: %s",
-        len(selected)
+        logger.error(
+            "NO SYMBOLS SELECTED"
+        )
+
+        return
+
+    logger.info(
+        "SCAN START | SYMBOLS=%s | BTC=%s",
+        len(selected),
+        btc["regime"]
     )
 
-    scanned = 0
-    errors = 0
-
-    candidate_symbols = 0
-
-    signals_sent = 0
-    telegram_messages_sent = 0
-    messages_failed = 0
+    # -----------------------------------------------------
+    # STEP 5: DIAGNOSTICS
+    # -----------------------------------------------------
 
     diag_counts = {
         key: 0
         for key in DIAG_KEYS
     }
 
-    signal_counts = {
+    analyzed_count = 0
+    error_count = 0
+    signal_count = 0
 
+    signal_summary = {
         "EARLY E": 0,
         "EARLY⚡": 0,
         "BOS BUY": 0,
@@ -2141,166 +2305,168 @@ def main():
         "BO": 0
     }
 
+    # -----------------------------------------------------
+    # STEP 6: PARALLEL SCAN
+    # -----------------------------------------------------
+
     with ThreadPoolExecutor(
         max_workers=MAX_WORKERS
     ) as executor:
 
         futures = {
-
             executor.submit(
                 analyze_symbol,
-                item
-            ): item
+                symbol,
+                tickers[symbol],
+                btc
+            ): symbol
 
-            for item in selected
+            for symbol in selected
+            if symbol in tickers
         }
 
         for future in as_completed(futures):
 
+            symbol = futures[future]
+
             try:
 
-                output = future.result()
+                item = future.result()
 
-                if not output:
+                if item is None:
+
+                    error_count += 1
                     continue
 
-                if "error" in output:
+                result = item["result"]
 
-                    errors += 1
+                analyzed_count += 1
 
-                    log.warning(
-                        "SCAN ERROR | %s | %s",
-                        output["symbol"],
-                        output["error"]
-                    )
-
-                    continue
-
-                scanned += 1
-
-                result = output["result"]
-
-                # Diagnostic counters
-                for key, value in result["diagnostics"].items():
+                for key, value in result[
+                    "diagnostics"
+                ].items():
 
                     if value:
-                        diag_counts[key] += 1
+                        diag_counts[key] += value
 
-                if not result["signals"]:
+                signals = result["signals"]
+
+                if not signals:
                     continue
 
-                candidate_symbols += 1
+                signal_count += 1
 
-                for signal in result["signals"]:
+                for signal in signals:
 
-                    signal_counts[signal] += 1
+                    signal_summary[signal] += 1
 
-                message = format_message(
-                    output["symbol"],
+                message = build_telegram_message(
+                    symbol,
                     result
                 )
 
-                if send_telegram(message):
+                logger.info(
+                    "SIGNAL | %s | %s | STRENGTH=%s",
+                    symbol,
+                    ",".join(signals),
+                    result["strength"]
+                )
 
-                    telegram_messages_sent += 1
+                send_telegram(message)
 
-                    signals_sent += len(
-                        result["signals"]
-                    )
-
-                    log.info(
-                        "TELEGRAM SENT | %s | %s",
-                        output["symbol"],
-                        ",".join(result["signals"])
-                    )
-
-                else:
-
-                    messages_failed += 1
-
-                    log.error(
-                        "TELEGRAM FAILED | %s",
-                        output["symbol"]
-                    )
+                # جلوگیری از فشار بیش از حد به تلگرام
+                time.sleep(0.15)
 
             except Exception as exc:
 
-                errors += 1
+                error_count += 1
 
-                log.exception(
-                    "FUTURE ERROR: %s",
-                    str(exc)[:250]
+                logger.warning(
+                    "FUTURE ERROR | %s | %s",
+                    symbol,
+                    exc
                 )
 
-    # Diagnostics
-    print_diagnostic_report(
-        diag_counts,
-        scanned
+    # -----------------------------------------------------
+    # STEP 7: FINAL REPORT
+    # -----------------------------------------------------
+
+    logger.info("")
+    logger.info("=" * 60)
+    logger.info("SCAN COMPLETED")
+    logger.info("=" * 60)
+
+    logger.info(
+        "VERSION: %s",
+        VERSION
     )
 
-    # Signal counts
-    log.info(
-        "================ SIGNAL COUNTS ================"
+    logger.info(
+        "ACTIVE SWAPS: %s",
+        len(symbols)
     )
 
-    for signal, count in signal_counts.items():
+    logger.info(
+        "TICKERS: %s",
+        len(tickers)
+    )
 
-        log.info(
-            "SIGNAL | %-15s | %s",
+    logger.info(
+        "SELECTED: %s",
+        len(selected)
+    )
+
+    logger.info(
+        "ANALYZED: %s",
+        analyzed_count
+    )
+
+    logger.info(
+        "ERRORS / REJECTED: %s",
+        error_count
+    )
+
+    logger.info(
+        "SYMBOLS WITH SIGNALS: %s",
+        signal_count
+    )
+
+    logger.info(
+        "BTC REGIME: %s (%s/3)",
+        btc["regime"],
+        btc["score"]
+    )
+
+    logger.info("")
+    logger.info("SIGNAL SUMMARY")
+
+    for signal, count in signal_summary.items():
+
+        logger.info(
+            "%-15s : %s",
             signal,
             count
         )
 
-    # Final results
-    log.info(
-        "================ SCAN RESULTS ================"
+    print_diagnostic_report(
+        diag_counts,
+        analyzed_count
     )
 
-    log.info(
-        "OKX active USDT perpetual: %s",
-        len(okx_symbols)
+    logger.info(
+        "TOTAL TIME: %.1f seconds",
+        time.time() - started
     )
 
-    log.info(
-        "Selected: %s",
-        len(selected)
+    logger.info(
+        "SCAN FINISHED"
     )
 
-    log.info(
-        "Scanned: %s | Errors: %s",
-        scanned,
-        errors
-    )
 
-    log.info(
-        "Candidate symbols: %s",
-        candidate_symbols
-    )
-
-    log.info(
-        "Telegram messages sent: %s",
-        telegram_messages_sent
-    )
-
-    log.info(
-        "Signals sent: %s",
-        signals_sent
-    )
-
-    log.info(
-        "Telegram failed messages: %s",
-        messages_failed
-    )
-
-    log.info(
-        "Duration: %.1f seconds",
-        time.time() - start_time
-    )
-
-    log.info(
-        "================ SCAN COMPLETE ================"
-    )
-
+# =========================================================
+# ENTRY POINT
+# =========================================================
 
 if __name__ == "__main__":
+
     main()
