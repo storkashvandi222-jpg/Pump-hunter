@@ -208,5 +208,29 @@
     "signals": [
       "\ud83d\udfe1 EARLY E"
     ]
+  },
+  "LINEA:ICHI BULL": {
+    "time": 1795458228.916817,
+    "candle": 1795453200000
+  },
+  "LAB:ICHI BULL": {
+    "time": 1795458234.943898,
+    "candle": 1795453200000
+  },
+  "INIT:ICHI BULL": {
+    "time": 1795458240.1410546,
+    "candle": 1795453200000
+  },
+  "DGAI:BO": {
+    "time": 1795458244.7783318,
+    "candle": 1795453200000
+  },
+  "RAVE:EARLY E": {
+    "time": 1795458247.8801334,
+    "candle": 1795453200000
+  },
+  "STABLE:ICHI BULL": {
+    "time": 1795458251.5576353,
+    "candle": 1795453200000
   }
 }
