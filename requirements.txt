@@ -1,5 +1,4 @@
 
-ccxt
-pandas
-numpy
-requests
+requests>=2.31.0
+pandas>=2.1.0
+numpy>=1.26.0
