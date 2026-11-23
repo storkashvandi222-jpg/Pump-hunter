@@ -10,13 +10,15 @@ import pandas as pd
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 # =========================================================
-# PUMP HUNTER OKX PRO V14
+# PUMP HUNTER OKX PRO V15
 # PINE: 1+2+BP+H
 # OKX ONLY | USDT PERPETUAL SWAPS
 # LONG ONLY | CLOSED 1H + 4H + 1D
+# PRIMARY SIGNALS ONLY
+# ICHI BULL = CONFIRMATION ONLY
 # =========================================================
 
-VERSION = "PUMP HUNTER OKX PRO V14"
+VERSION = "PUMP HUNTER OKX PRO V15"
 
 OKX_BASE = "https://www.okx.com"
 
@@ -61,6 +63,9 @@ BOS_BUY_COOLDOWN = 11
 PUMP_COOLDOWN = 10
 EARLY_WARNING_COOLDOWN = 8
 
+# ICHI BULL is intentionally excluded.
+# It is a confirmation, not an independent signal.
+
 COOLDOWNS = {
     "EARLY E": EARLY_COOLDOWN,
     "EARLY⚡": EARLY_WARNING_COOLDOWN,
@@ -68,7 +73,6 @@ COOLDOWNS = {
     "PUMP": PUMP_COOLDOWN,
     "HUNTER": HUNTER_COOLDOWN,
     "BO": BREAKOUT_COOLDOWN,
-    "ICHI BULL": 1,
 }
 
 # =========================================================
@@ -107,7 +111,7 @@ log.info(
 SESSION = requests.Session()
 
 SESSION.headers.update({
-    "User-Agent": "Mozilla/5.0 PUMP-HUNTER/14.0",
+    "User-Agent": "Mozilla/5.0 PUMP-HUNTER/15.0",
     "Accept": "application/json",
 })
 
@@ -867,7 +871,6 @@ def add_order_block(df):
 
 # =========================================================
 # PREVIOUS WEEK / MONTH HIGH
-# FIXED: DatetimeIndex instead of Series.to_period()
 # =========================================================
 
 def previous_period_high(df, period):
@@ -877,7 +880,6 @@ def previous_period_high(df, period):
 
     temp = df.copy()
 
-    # Explicit DatetimeIndex prevents RangeIndex TypeError.
     dates = pd.DatetimeIndex(
         pd.to_datetime(
             temp["timestamp"].to_numpy(),
@@ -886,7 +888,6 @@ def previous_period_high(df, period):
         )
     )
 
-    # Convert to timezone-naive before period conversion.
     dates = dates.tz_convert(None)
 
     if period == "W":
@@ -976,6 +977,9 @@ def analyze_signal(df_1h, df_4h, df_1d):
 
     compression = safe_bool(row["compression"])
 
+    # ICHI is confirmation only.
+    ichi_bull = safe_bool(row["ichi_bull"])
+
     above_ema50 = (
         close > safe_float(row["ema50"])
     )
@@ -984,7 +988,6 @@ def analyze_signal(df_1h, df_4h, df_1d):
         close > safe_float(row["ema200"])
     )
 
-    # Pine 1H condition.
     pine_htf_bull = above_ema200
 
     signals = []
@@ -1089,7 +1092,6 @@ def analyze_signal(df_1h, df_4h, df_1d):
         else 999
     )
 
-    # Previous 10 candles, excluding current candle.
     recent_squeeze = (
         df["compression"]
         .iloc[max(0, len(df) - 11):-1]
@@ -1191,13 +1193,6 @@ def analyze_signal(df_1h, df_4h, df_1d):
         signals.append("BO")
 
     # -----------------------------------------------------
-    # ICHI BULL
-    # -----------------------------------------------------
-
-    if safe_bool(row["ichi_bull"]):
-        signals.append("ICHI BULL")
-
-    # -----------------------------------------------------
     # 4H CONTEXT
     # -----------------------------------------------------
 
@@ -1231,46 +1226,35 @@ def analyze_signal(df_1h, df_4h, df_1d):
     return {
         "signals": signals,
 
+        # Confirmation only; never added to primary signals.
+        "ichi_bull": ichi_bull,
+
         "price": close,
-
         "rsi": rsi,
-
         "rvol": rvol,
-
         "adx": adx,
-
         "atr": atr,
 
         "support": support,
-
         "support_distance": support_distance,
 
         "pine_htf_bull": pine_htf_bull,
-
         "htf_4h_bull": htf_4h_bull,
-
         "htf_4h_ema200_bull": htf_4h_ema200_bull,
-
         "daily_bull": daily_bull,
 
         "bos": bos,
-
         "sweep": recent_sweep,
-
         "higher_low": higher_low,
-
         "ob_retest": ob_retest,
-
         "compression": compression,
 
         "early_score": early_score,
 
         "hunter_sl": hunter_sl,
-
         "hunter_tp": hunter_tp,
 
         "weekly_high": weekly_high,
-
         "monthly_high": monthly_high,
 
         "timestamp": int(row["timestamp"])
@@ -1476,8 +1460,7 @@ def format_message(symbol, result):
         "BOS BUY": "🔥 BOS BUY",
         "PUMP": "🚀 PUMP",
         "HUNTER": "🏹 HUNTER",
-        "BO": "📈 BO BREAKOUT",
-        "ICHI BULL": "☁️ ICHIMOKU BULL"
+        "BO": "📈 BO BREAKOUT"
     }
 
     signals_text = "\n".join(
@@ -1503,16 +1486,49 @@ def format_message(symbol, result):
         else "🔴 BELOW EMA200"
     )
 
+    # -----------------------------------------------------
+    # SECONDARY CONFIRMATIONS
+    # -----------------------------------------------------
+
+    confirmations = []
+
+    if result["ichi_bull"]:
+        confirmations.append("☁️ ICHI BULL")
+
+    if result["bos"]:
+        confirmations.append("🧱 BOS")
+
+    if result["sweep"]:
+        confirmations.append("💧 SWEEP")
+
+    if result["higher_low"]:
+        confirmations.append("📐 HIGHER LOW")
+
+    if result["ob_retest"]:
+        confirmations.append("🎯 OB RETEST")
+
+    if result["compression"]:
+        confirmations.append("🗜 COMPRESSION")
+
+    confirmations_text = (
+        "\n".join(confirmations)
+        if confirmations
+        else "No additional confirmations"
+    )
+
     message = (
-        f"🎯 PUMP HUNTER OKX PRO V14\n"
+        f"🎯 PUMP HUNTER OKX PRO V15\n"
         f"━━━━━━━━━━━━━━━━━━\n"
         f"🪙 {symbol}/USDT:USDT\n"
         f"⏱ TIMEFRAME: 1H\n"
         f"🟢 LONG ONLY\n"
         f"💰 Price: {result['price']:.10g}\n"
         f"━━━━━━━━━━━━━━━━━━\n"
-        f"🔥 SIGNALS: {len(result['signals'])}\n"
+        f"🔥 PRIMARY SIGNALS: {len(result['signals'])}\n"
         f"{signals_text}\n"
+        f"━━━━━━━━━━━━━━━━━━\n"
+        f"✅ CONFIRMATIONS:\n"
+        f"{confirmations_text}\n"
         f"━━━━━━━━━━━━━━━━━━\n"
         f"📊 RSI: {result['rsi']:.2f}\n"
         f"📈 RVOL: {result['rvol']:.2f}x\n"
@@ -1525,11 +1541,6 @@ def format_message(symbol, result):
         f"🕓 4H EMA50: {trend_4h}\n"
         f"📅 1D EMA50: {trend_1d}\n"
         f"━━━━━━━━━━━━━━━━━━\n"
-        f"🧱 BOS: {'YES' if result['bos'] else 'NO'}\n"
-        f"💧 Sweep: {'YES' if result['sweep'] else 'NO'}\n"
-        f"📐 Higher Low: {'YES' if result['higher_low'] else 'NO'}\n"
-        f"🎯 OB Retest: {'YES' if result['ob_retest'] else 'NO'}\n"
-        f"🗜 Compression: {'YES' if result['compression'] else 'NO'}\n"
         f"🏹 Early Score: {result['early_score']}/3\n"
         f"━━━━━━━━━━━━━━━━━━\n"
         f"🏦 DATA SOURCE: OKX\n"
@@ -1716,6 +1727,7 @@ def main():
 
                 result = output["result"]
 
+                # ICHI alone does not qualify as a signal.
                 if not result["signals"]:
                     continue
 
