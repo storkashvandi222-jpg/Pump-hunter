@@ -1,4 +1,3 @@
-
 import os
 import time
 import logging
@@ -10,21 +9,22 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 # =========================================================
-# PUMP HUNTER OKX PRO V24
+# PUMP HUNTER OKX PRO V25
 # OKX USDT PERPETUAL | LONG ONLY
 # CLOSED 1H + 4H + 1D
 #
-# V24 CHANGES:
-# - BTC IS SOFT CONTEXT ONLY: NEVER BLOCKS ALT SIGNALS
-# - Relative Strength vs BTC
-# - BTC API failure does not stop scanning
-# - BTC-aware strength adjustment
-# - Telegram scan heartbeat / summary
-# - EARLY | BOS BUY | PUMP | HUNTER | RANGE BREAK | BO
-# - CSV logging, retry-safe delivery and outcome tracking
+# V25 CHANGES (vs V24):
+# - BTC NEVER BLOCKS. It only adjusts Strength (penalty/bonus).
+# - BTC 3/3: +5 | 2/3: +2 | 1/3: 0 | 0/3: -10
+# - RS vs BTC >= 3%: +6 bonus (rewards alts going against BTC)
+# - MIN_STRENGTH_TO_SEND default 45 (was 40)
+# - EARLY signals NO LONGER bypass strength filter
+#   (they must pass the strength threshold like everyone else)
+# - Configurable SYMBOL_BLOCKLIST (comma-separated)
+# - Configurable via environment variables for tuning
 # =========================================================
 
-VERSION = "PUMP HUNTER OKX PRO V24"
+VERSION = "PUMP HUNTER OKX PRO V25"
 OKX_BASE = "https://www.okx.com"
 
 MATCH_INDICATOR_MODE = (
@@ -57,6 +57,17 @@ MIN_VOLUME_24H_USDT = float(
         "0" if MATCH_INDICATOR_MODE else "3000000"
     )
 )
+
+# =========================================================
+# BLOCKLIST (comma-separated base symbols)
+# Example: SYMBOL_BLOCKLIST=SQQQ,UVXY,NG,MRNA,AAPL
+# =========================================================
+
+BLOCKLIST = {
+    s.strip().upper()
+    for s in os.getenv("SYMBOL_BLOCKLIST", "").split(",")
+    if s.strip()
+}
 
 # =========================================================
 # STRUCTURE SETTINGS
@@ -103,15 +114,15 @@ BTC_INST_ID = "BTC-USDT-SWAP"
 RS_BARS = 24
 RS_MIN = 3.0
 
-# BTC adjustment is soft only.
-# It can change strength but cannot block a signal.
-BTC_BULLISH_BONUS_3 = 4
+# V25: BTC only adjusts strength, never blocks
+BTC_BULLISH_BONUS_3 = 5
 BTC_BULLISH_BONUS_2 = 2
 BTC_NEUTRAL_BONUS_1 = 0
-BTC_BEARISH_PENALTY = -7
+BTC_BEARISH_PENALTY = -10
 
-RS_BONUS = 4
-RS_BEARISH_BTC_EXTRA_BONUS = 2
+# V25: Bigger reward for alts outperforming BTC
+RS_BONUS = 6
+RS_BEARISH_BTC_EXTRA_BONUS = 3  # extra bonus if outperforming while BTC is weak
 
 # =========================================================
 # RISK SETTINGS
@@ -136,8 +147,9 @@ else:
     EARLY_MIN_ADX = 12
     EARLY_MIN_HTF = 2
     STRONG_MIN_HTF = 2
+    # V25: strength threshold raised from 40 to 45
     MIN_STRENGTH_TO_SEND = int(
-        os.getenv("MIN_STRENGTH_TO_SEND", "40")
+        os.getenv("MIN_STRENGTH_TO_SEND", "45")
     )
 
 # =========================================================
@@ -184,7 +196,7 @@ TELEGRAM_CHAT_ID = os.getenv(
 
 SESSION = requests.Session()
 SESSION.headers.update({
-    "User-Agent": "PumpHunterOKX/24.0",
+    "User-Agent": "PumpHunterOKX/25.0",
     "Accept": "application/json"
 })
 
@@ -263,6 +275,13 @@ def make_key(symbol, candle_ts, signals):
     return f"{symbol}|{int(candle_ts)}|{signals}"
 
 
+def is_blocked(symbol):
+    if not BLOCKLIST:
+        return False
+    base = symbol.replace("-USDT-SWAP", "").upper()
+    return base in BLOCKLIST
+
+
 # =========================================================
 # OKX MARKET DATA
 # =========================================================
@@ -321,7 +340,13 @@ def get_okx_tickers():
 def select_top_symbols(symbols, tickers):
     candidates = []
 
+    blocked_count = 0
+
     for symbol in symbols:
+        if is_blocked(symbol):
+            blocked_count += 1
+            continue
+
         ticker = tickers.get(symbol)
 
         if not ticker:
@@ -333,6 +358,9 @@ def select_top_symbols(symbols, tickers):
             continue
 
         candidates.append((symbol, volume))
+
+    if blocked_count:
+        logger.info("BLOCKLIST SKIPPED: %s symbols", blocked_count)
 
     candidates.sort(key=lambda x: x[1], reverse=True)
 
@@ -1056,10 +1084,9 @@ def analyze_signal(df_1h, df_4h, df_1d, btc):
         )
     )
 
-    # -----------------------------------------------------
-    # BTC SOFT CONTEXT
-    # -----------------------------------------------------
-
+    # =====================================================
+    # V25: BTC IS CONTEXT ONLY - NEVER BLOCKS
+    # =====================================================
     btc_score = int(btc.get("score", 0))
 
     rs = relative_strength(
@@ -1072,8 +1099,7 @@ def analyze_signal(df_1h, df_4h, df_1d, btc):
         np.isfinite(rs) and rs >= RS_MIN
     )
 
-    # V24: BTC NEVER BLOCKS AN ALT SIGNAL.
-    # These flags remain True for diagnostic compatibility.
+    # BTC never blocks a signal in V25.
     early_btc_ok = True
     strong_btc_ok = True
 
@@ -1451,7 +1477,9 @@ def calculate_signal_strength(result):
 
     score += int(result["htf_score"]) * 3
 
-    # V24: BTC adjusts strength, never blocks the signal.
+    # =====================================================
+    # V25: BTC ADJUSTS STRENGTH ONLY (NEVER BLOCKS)
+    # =====================================================
     btc_score = int(result["btc_score"])
     btc_regime = result["btc_regime"]
 
@@ -1468,14 +1496,15 @@ def calculate_signal_strength(result):
 
     score += btc_adjustment
 
-    if result["early_score"] >= 3:
-        score += 4
-
+    # RS bonus for alts outperforming BTC
     if result["rs_strong"]:
         score += RS_BONUS
 
         if btc_score <= 1 and btc_regime != "UNAVAILABLE":
             score += RS_BEARISH_BTC_EXTRA_BONUS
+
+    if result["early_score"] >= 3:
+        score += 4
 
     if result["di_bullish"]:
         score += 4
@@ -1611,7 +1640,7 @@ def build_telegram_message(symbol, result):
     lines.extend([
         "",
         "━━━━━━━━━━━━━━━━━━",
-        "<i>PUMP HUNTER V24 | BTC SOFT FILTER</i>"
+        "<i>PUMP HUNTER V25 | BTC ADJUSTS ONLY</i>"
     ])
 
     return "\n".join(lines)
@@ -1692,7 +1721,7 @@ def send_scan_status(
 ):
     lines = [
         "━━━━━━━━━━━━━━━━━━",
-        "🤖 <b>PUMP HUNTER V24 STATUS</b>",
+        "🤖 <b>PUMP HUNTER V25 STATUS</b>",
         "━━━━━━━━━━━━━━━━━━",
         f"🪙 Selected: <b>{selected}</b>",
         f"🔍 Analyzed: <b>{analyzed}</b>",
@@ -2039,7 +2068,12 @@ def main():
     logger.info("=" * 65)
     logger.info(VERSION)
     logger.info("MATCH_INDICATOR_MODE = %s", MATCH_INDICATOR_MODE)
-    logger.info("BTC FILTER = SOFT ONLY / NEVER BLOCKS")
+    logger.info("BTC = ADJUSTS STRENGTH ONLY / NEVER BLOCKS")
+    logger.info("BTC PENALTY (0/3) = %s", BTC_BEARISH_PENALTY)
+    logger.info("BTC BONUS (3/3) = %s", BTC_BULLISH_BONUS_3)
+    logger.info("RS BONUS = %s", RS_BONUS)
+    logger.info("MIN STRENGTH TO SEND = %s", MIN_STRENGTH_TO_SEND)
+    logger.info("BLOCKLIST = %s", BLOCKLIST or "EMPTY")
     logger.info("MIN VOLUME 24H = %s USDT", MIN_VOLUME_24H_USDT)
     logger.info("SCAN TOP = %s", SCAN_TOP)
     logger.info("=" * 65)
@@ -2078,7 +2112,7 @@ def main():
         logger.error("NO SYMBOLS OR TICKERS")
 
         send_telegram(
-            "⚠️ <b>PUMP HUNTER V24</b>\n"
+            "⚠️ <b>PUMP HUNTER V25</b>\n"
             "Scan could not start: no symbols or tickers returned."
         )
         return
@@ -2089,7 +2123,7 @@ def main():
         logger.error("NO SYMBOLS SELECTED")
 
         send_telegram(
-            "⚠️ <b>PUMP HUNTER V24</b>\n"
+            "⚠️ <b>PUMP HUNTER V25</b>\n"
             "Scan could not start: no symbols passed volume selection."
         )
         return
@@ -2149,11 +2183,8 @@ def main():
                 if not signals:
                     continue
 
-                # EARLY bypasses the strength threshold.
-                if (
-                    result["strength"] < MIN_STRENGTH_TO_SEND and
-                    "EARLY" not in signals
-                ):
+                # V25: ALL signals (including EARLY) must pass strength.
+                if result["strength"] < MIN_STRENGTH_TO_SEND:
                     below_strength += 1
                     continue
 
