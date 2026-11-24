@@ -9,22 +9,18 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 # =========================================================
-# PUMP HUNTER OKX PRO V25
+# PUMP HUNTER OKX PRO V25.1
 # OKX USDT PERPETUAL | LONG ONLY
 # CLOSED 1H + 4H + 1D
 #
-# V25 CHANGES (vs V24):
-# - BTC NEVER BLOCKS. It only adjusts Strength (penalty/bonus).
-# - BTC 3/3: +5 | 2/3: +2 | 1/3: 0 | 0/3: -10
-# - RS vs BTC >= 3%: +6 bonus (rewards alts going against BTC)
-# - MIN_STRENGTH_TO_SEND default 45 (was 40)
-# - EARLY signals NO LONGER bypass strength filter
-#   (they must pass the strength threshold like everyone else)
-# - Configurable SYMBOL_BLOCKLIST (comma-separated)
-# - Configurable via environment variables for tuning
+# V25.1 CHANGES (vs V25):
+# - Added DEFAULT_BLOCKLIST to exclude stocks/commodities
+# - Added strict Volume Zero filter (Golden Rule #7)
+# - Kept BTC ADJUSTS ONLY (never blocks)
+# - Kept RS_MIN = 3.0 (so PIPPIN with 4.9% still passes)
 # =========================================================
 
-VERSION = "PUMP HUNTER OKX PRO V25"
+VERSION = "PUMP HUNTER OKX PRO V25.1"
 OKX_BASE = "https://www.okx.com"
 
 MATCH_INDICATOR_MODE = (
@@ -59,13 +55,17 @@ MIN_VOLUME_24H_USDT = float(
 )
 
 # =========================================================
-# BLOCKLIST (comma-separated base symbols)
-# Example: SYMBOL_BLOCKLIST=SQQQ,UVXY,NG,MRNA,AAPL
+# BLOCKLIST (Stocks & Commodities out of crypto scanner)
 # =========================================================
+
+DEFAULT_BLOCKLIST = (
+    "NG,AAPL,MRNA,SQQQ,UVXY,SOXL,SOXS,"
+    "SPY,QQQ,FLNC,ANTHROPIC,INTW,SKUU,MUU"
+)
 
 BLOCKLIST = {
     s.strip().upper()
-    for s in os.getenv("SYMBOL_BLOCKLIST", "").split(",")
+    for s in os.getenv("SYMBOL_BLOCKLIST", DEFAULT_BLOCKLIST).split(",")
     if s.strip()
 }
 
@@ -114,15 +114,15 @@ BTC_INST_ID = "BTC-USDT-SWAP"
 RS_BARS = 24
 RS_MIN = 3.0
 
-# V25: BTC only adjusts strength, never blocks
+# BTC only adjusts strength, never blocks
 BTC_BULLISH_BONUS_3 = 5
 BTC_BULLISH_BONUS_2 = 2
 BTC_NEUTRAL_BONUS_1 = 0
 BTC_BEARISH_PENALTY = -10
 
-# V25: Bigger reward for alts outperforming BTC
+# Bigger reward for alts outperforming BTC
 RS_BONUS = 6
-RS_BEARISH_BTC_EXTRA_BONUS = 3  # extra bonus if outperforming while BTC is weak
+RS_BEARISH_BTC_EXTRA_BONUS = 3
 
 # =========================================================
 # RISK SETTINGS
@@ -147,7 +147,6 @@ else:
     EARLY_MIN_ADX = 12
     EARLY_MIN_HTF = 2
     STRONG_MIN_HTF = 2
-    # V25: strength threshold raised from 40 to 45
     MIN_STRENGTH_TO_SEND = int(
         os.getenv("MIN_STRENGTH_TO_SEND", "45")
     )
@@ -196,7 +195,7 @@ TELEGRAM_CHAT_ID = os.getenv(
 
 SESSION = requests.Session()
 SESSION.headers.update({
-    "User-Agent": "PumpHunterOKX/25.0",
+    "User-Agent": "PumpHunterOKX/25.1",
     "Accept": "application/json"
 })
 
@@ -339,7 +338,6 @@ def get_okx_tickers():
 
 def select_top_symbols(symbols, tickers):
     candidates = []
-
     blocked_count = 0
 
     for symbol in symbols:
@@ -1056,6 +1054,11 @@ def analyze_signal(df_1h, df_4h, df_1d, btc):
 
     rsi_value = safe_float(last["rsi"])
     rvol = safe_float(last["rvol"])
+    
+    # V25.1: Volume zero = trap (Golden Rule #7)
+    if safe_float(last["volume"]) <= 0 or rvol <= 0.05:
+        return None
+
     adx_value = safe_float(last["adx"])
 
     plus_di = safe_float(last["plus_di"])
@@ -1085,7 +1088,7 @@ def analyze_signal(df_1h, df_4h, df_1d, btc):
     )
 
     # =====================================================
-    # V25: BTC IS CONTEXT ONLY - NEVER BLOCKS
+    # BTC IS CONTEXT ONLY - NEVER BLOCKS
     # =====================================================
     btc_score = int(btc.get("score", 0))
 
@@ -1099,7 +1102,7 @@ def analyze_signal(df_1h, df_4h, df_1d, btc):
         np.isfinite(rs) and rs >= RS_MIN
     )
 
-    # BTC never blocks a signal in V25.
+    # BTC never blocks a signal
     early_btc_ok = True
     strong_btc_ok = True
 
@@ -1478,7 +1481,7 @@ def calculate_signal_strength(result):
     score += int(result["htf_score"]) * 3
 
     # =====================================================
-    # V25: BTC ADJUSTS STRENGTH ONLY (NEVER BLOCKS)
+    # BTC ADJUSTS STRENGTH ONLY (NEVER BLOCKS)
     # =====================================================
     btc_score = int(result["btc_score"])
     btc_regime = result["btc_regime"]
@@ -1640,7 +1643,7 @@ def build_telegram_message(symbol, result):
     lines.extend([
         "",
         "━━━━━━━━━━━━━━━━━━",
-        "<i>PUMP HUNTER V25 | BTC ADJUSTS ONLY</i>"
+        "<i>PUMP HUNTER V25.1 | BTC ADJUSTS ONLY</i>"
     ])
 
     return "\n".join(lines)
@@ -1721,7 +1724,7 @@ def send_scan_status(
 ):
     lines = [
         "━━━━━━━━━━━━━━━━━━",
-        "🤖 <b>PUMP HUNTER V25 STATUS</b>",
+        "🤖 <b>PUMP HUNTER V25.1 STATUS</b>",
         "━━━━━━━━━━━━━━━━━━",
         f"🪙 Selected: <b>{selected}</b>",
         f"🔍 Analyzed: <b>{analyzed}</b>",
@@ -2112,7 +2115,7 @@ def main():
         logger.error("NO SYMBOLS OR TICKERS")
 
         send_telegram(
-            "⚠️ <b>PUMP HUNTER V25</b>\n"
+            "⚠️ <b>PUMP HUNTER V25.1</b>\n"
             "Scan could not start: no symbols or tickers returned."
         )
         return
@@ -2123,7 +2126,7 @@ def main():
         logger.error("NO SYMBOLS SELECTED")
 
         send_telegram(
-            "⚠️ <b>PUMP HUNTER V25</b>\n"
+            "⚠️ <b>PUMP HUNTER V25.1</b>\n"
             "Scan could not start: no symbols passed volume selection."
         )
         return
@@ -2183,7 +2186,7 @@ def main():
                 if not signals:
                     continue
 
-                # V25: ALL signals (including EARLY) must pass strength.
+                # V25.1: ALL signals must pass strength.
                 if result["strength"] < MIN_STRENGTH_TO_SEND:
                     below_strength += 1
                     continue
