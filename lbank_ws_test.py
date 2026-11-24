@@ -1,38 +1,43 @@
 
 import websocket
-import time
 
 URL = "wss://lbkperpws.lbank.com/ws"
 
-messages = []
+print("LBANK FUTURES WEBSOCKET DIAGNOSTIC", flush=True)
+print("Connecting...", flush=True)
 
-def on_open(ws):
-    print("CONNECTED TO LBANK FUTURES")
-    print("Waiting for messages...")
+ws = None
 
-def on_message(ws, message):
-    print("MESSAGE:", message[:2000])
-    messages.append(message)
+try:
+    ws = websocket.create_connection(
+        URL,
+        timeout=10,
+        enable_multithread=True
+    )
 
-def on_error(ws, error):
-    print("WEBSOCKET ERROR:", error)
+    print("CONNECTION: SUCCESS", flush=True)
+    print("CONNECTED:", ws.connected, flush=True)
 
-def on_close(ws, code, reason):
-    print("CLOSED:", code, reason)
+    print("\nWaiting for server response...", flush=True)
 
-print("LBANK FUTURES WEBSOCKET TEST")
+    ws.settimeout(5)
 
-ws = websocket.WebSocketApp(
-    URL,
-    on_open=on_open,
-    on_message=on_message,
-    on_error=on_error,
-    on_close=on_close
-)
+    try:
+        message = ws.recv()
+        print("SERVER MESSAGE:", flush=True)
+        print(message[:3000], flush=True)
 
-ws.run_forever(
-    ping_interval=10,
-    ping_timeout=5
-)
+    except websocket.WebSocketTimeoutException:
+        print("NO AUTOMATIC MESSAGE", flush=True)
+        print("CONNECTION IS STILL OPEN:", ws.connected, flush=True)
 
-print("TOTAL MESSAGES:", len(messages))
+except Exception as e:
+    print("CONNECTION FAILED:", flush=True)
+    print(type(e).__name__, str(e), flush=True)
+
+finally:
+    if ws:
+        ws.close()
+        print("\nCONNECTION CLOSED", flush=True)
+
+print("\nTEST COMPLETED", flush=True)
