@@ -26,5 +26,8 @@ jobs:
       - name: Test Futures WebSocket
         run: timeout 20s python lbank_ws_test.py || true
 
+      - name: Test Futures Kline
+        run: python lbank_kline_test.py
+
       - name: Finished
         run: echo "LBANK TEST COMPLETED"
