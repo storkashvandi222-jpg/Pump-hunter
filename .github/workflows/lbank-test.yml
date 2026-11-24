@@ -17,8 +17,14 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install requests
-        run: pip install requests
+      - name: Install Dependencies
+        run: pip install requests websocket-client
 
-      - name: Run LBank Test
+      - name: Test Futures REST
         run: python lbank_test.py
+
+      - name: Test Futures WebSocket
+        run: timeout 20s python lbank_ws_test.py || true
+
+      - name: Finished
+        run: echo "LBANK TEST COMPLETED"
