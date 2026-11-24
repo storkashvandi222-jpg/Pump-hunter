@@ -2,48 +2,38 @@
 import websocket
 import json
 import time
-import uuid
 
 URL = "wss://lbkperpws.lbank.com/ws"
 
-print("LBANK FUTURES WS HEARTBEAT TEST", flush=True)
+print("LBANK FUTURES KLINE PROBE", flush=True)
 
 ws = None
 
 try:
     ws = websocket.create_connection(URL, timeout=10)
-
     print("CONNECTED:", ws.connected, flush=True)
 
-    ping_id = str(uuid.uuid4())
-
-    payload = {
-        "action": "ping",
-        "ping": ping_id
+    request = {
+        "action": "subscribe",
+        "subscribe": "kbar",
+        "kbar": "1hr",
+        "pair": "BTCUSDT",
+        "productGroup": "SwapU"
     }
 
-    print("SENDING:", json.dumps(payload), flush=True)
-    ws.send(json.dumps(payload))
+    print("REQUEST:", json.dumps(request), flush=True)
+    ws.send(json.dumps(request))
 
-    ws.settimeout(8)
+    ws.settimeout(5)
 
-    try:
-        response = ws.recv()
-        print("SERVER RESPONSE:", response, flush=True)
-
+    for i in range(5):
         try:
-            data = json.loads(response)
+            response = ws.recv()
+            print("RESPONSE:", response[:3000], flush=True)
 
-            if data.get("pong") == ping_id:
-                print("PING PONG: SUCCESS", flush=True)
-            else:
-                print("PING PONG: RESPONSE RECEIVED", flush=True)
-
-        except Exception:
-            print("RESPONSE IS NOT JSON", flush=True)
-
-    except websocket.WebSocketTimeoutException:
-        print("NO PONG RESPONSE", flush=True)
+        except websocket.WebSocketTimeoutException:
+            print("NO RESPONSE AFTER 5 SECONDS", flush=True)
+            break
 
 except Exception as e:
     print("ERROR:", type(e).__name__, str(e), flush=True)
