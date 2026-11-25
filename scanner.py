@@ -1,3 +1,4 @@
+
 import os
 import time
 import logging
@@ -11,8 +12,9 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 # =========================================================
 # PUMP HUNTER OKX PRO V25.4 (HUNT MODE: PUMP & EARLY)
 # OKX USDT PERPETUAL | LONG ONLY
-# CLOSED 1H + 4H + 1D
-# DISPLAY: 1D + 4H + 1W
+# SIGNAL DATA: CLOSED 1H + 4H + 1D
+# DISPLAY ONLY: 1D + 4H + 1W
+# WEEKLY STATUS: CALCULATED FROM DAILY CANDLES
 # =========================================================
 
 VERSION = "PUMP HUNTER OKX PRO V25.4 (HUNT)"
@@ -39,7 +41,6 @@ SCAN_TOP = int(os.getenv("SCAN_TOP", "200"))
 
 OHLC_LIMIT = 300
 DAILY_LIMIT = 120
-WEEKLY_LIMIT = 120
 
 MIN_CANDLES_1H = 220
 MIN_CANDLES_4H = 220
@@ -68,14 +69,10 @@ MIN_VOLUME_24H_USDT = float(
 # =========================================================
 
 EXCLUDED_NON_CRYPTO_BASES = {
-    # Oil
     "WTI", "BRENT", "OIL", "CRUDE",
     "USOIL", "UKOIL", "XTI", "XBR",
-
-    # Natural gas
     "NATGAS", "NG", "GAS", "LNG",
 
-    # Common stock / equity symbols
     "AAPL", "TSLA", "NVDA", "MSFT", "AMZN",
     "META", "GOOGL", "GOOG", "NFLX", "COIN",
     "MSTR", "AMD", "INTC", "ORCL", "IBM",
@@ -90,7 +87,6 @@ EXCLUDED_NON_CRYPTO_BASES = {
     "SNOW", "PANW", "CRWD", "ARM", "SMCI",
     "DELL",
 
-    # Common equity indices / index products
     "SPX", "SP500", "NDX", "NASDAQ",
     "DJI", "DJIA", "US30", "US500",
     "US100", "DAX", "FTSE", "NIKKEI", "HSI"
@@ -270,8 +266,7 @@ SESSION.headers.update({
 TF_MS = {
     "1H": 3_600_000,
     "4H": 14_400_000,
-    "1D": 86_400_000,
-    "1W": 604_800_000
+    "1D": 86_400_000
 }
 
 
@@ -514,8 +509,7 @@ def fetch_okx_candles(
     minimums = {
         "1H": MIN_CANDLES_1H,
         "4H": MIN_CANDLES_4H,
-        "1D": MIN_AGE_DAYS,
-        "1W": 50
+        "1D": MIN_AGE_DAYS
     }
 
     if enforce_minimum:
@@ -766,6 +760,76 @@ def add_indicators(df):
         [np.inf, -np.inf],
         np.nan
     )
+
+
+# =========================================================
+# WEEKLY DISPLAY STATUS FROM DAILY CANDLES
+# DISPLAY ONLY - NO WEEKLY API REQUEST
+# =========================================================
+
+def calculate_weekly_display_status(df_1d):
+    try:
+        if df_1d is None or len(df_1d) < 60:
+            return False
+
+        work = df_1d.copy()
+
+        work.index = pd.to_datetime(
+            work["timestamp"],
+            unit="ms",
+            utc=True
+        )
+
+        weekly = work.resample("W-SUN").agg({
+            "open": "first",
+            "high": "max",
+            "low": "min",
+            "close": "last",
+            "volume": "sum"
+        }).dropna()
+
+        now = pd.Timestamp.now(tz="UTC")
+
+        current_week_label = (
+            pd.Series([0], index=[now])
+            .resample("W-SUN")
+            .max()
+            .index[-1]
+        )
+
+        weekly = weekly[
+            weekly.index < current_week_label
+        ]
+
+        if len(weekly) < 10:
+            return False
+
+        weekly["ema10"] = ema(
+            weekly["close"],
+            10
+        )
+
+        last_close = safe_float(
+            weekly["close"].iloc[-1]
+        )
+
+        last_ema = safe_float(
+            weekly["ema10"].iloc[-1]
+        )
+
+        return bool(
+            last_close > 0 and
+            last_ema > 0 and
+            last_close > last_ema
+        )
+
+    except Exception as exc:
+        logger.warning(
+            "WEEKLY DISPLAY ERROR: %s",
+            exc
+        )
+
+        return False
 
 
 # =========================================================
@@ -1320,7 +1384,7 @@ def print_diagnostic_report(diag_counts, analyzed):
 # SIGNAL ANALYSIS
 # =========================================================
 
-def analyze_signal(df_1h, df_4h, df_1d, df_1w, btc):
+def analyze_signal(df_1h, df_4h, df_1d, btc):
     df_1h = add_order_block(
         add_structure(
             add_indicators(df_1h)
@@ -1329,13 +1393,11 @@ def analyze_signal(df_1h, df_4h, df_1d, df_1w, btc):
 
     df_4h = add_indicators(df_4h)
     df_1d = add_indicators(df_1d)
-    df_1w = add_indicators(df_1w)
 
     if (
         len(df_1h) < 205 or
         len(df_4h) < 205 or
-        len(df_1d) < MIN_AGE_DAYS or
-        len(df_1w) < 50
+        len(df_1d) < MIN_AGE_DAYS
     ):
         return None
 
@@ -1392,10 +1454,11 @@ def analyze_signal(df_1h, df_4h, df_1d, df_1w, btc):
     )
 
     # Weekly status is display-only.
-    # It does not participate in signal conditions.
-    bull_1w = bool(
-        safe_float(df_1w["close"].iloc[-1]) >
-        safe_float(df_1w["ema50"].iloc[-1])
+    # It is calculated from completed daily candles.
+    # It does not affect signals or strength.
+
+    bull_1w = calculate_weekly_display_status(
+        df_1d
     )
 
     htf_score = (
@@ -1895,8 +1958,6 @@ def analyze_signal(df_1h, df_4h, df_1d, df_1w, btc):
 
     # =====================================================
     # TRADE LEVELS
-    # Kept internally for existing CSV/outcome tracking.
-    # Not displayed in Telegram.
     # =====================================================
 
     max_risk = price * MAX_SL_PCT
@@ -2123,6 +2184,40 @@ def build_telegram_message(symbol, result):
         for signal in signals
     )
 
+    repeat_price_info = result.get(
+        "repeat_price_info",
+        {}
+    )
+
+    repeat_price_lines = []
+
+    for signal in signals:
+        info = repeat_price_info.get(signal, {})
+
+        previous_price = info.get("previous_price")
+        change_pct = info.get("change_pct")
+
+        if previous_price is None or change_pct is None:
+            repeat_price_lines.append(
+                f"{signal}: اولین سیگنال"
+            )
+            continue
+
+        emoji = (
+            "🟢" if change_pct > 0
+            else "🔴" if change_pct < 0
+            else "⚪"
+        )
+
+        repeat_price_lines.append(
+            f"{signal}: {emoji} {change_pct:+.2f}% "
+            f"(قبلی: {format_price(previous_price)})"
+        )
+
+    repeat_price_text = "\n".join(
+        repeat_price_lines
+    )
+
     change = safe_float(
         result.get("change_24h")
     )
@@ -2134,13 +2229,6 @@ def build_telegram_message(symbol, result):
     volume = safe_float(
         result.get("volume_24h")
     )
-
-    def timeframe_status(value):
-        return (
-            "BULLISH 🟢"
-            if value
-            else "BEARISH 🔴"
-        )
 
     lines = [
         "━━━━━━━━━━━━━━━━━━",
@@ -2159,12 +2247,15 @@ def build_telegram_message(symbol, result):
         "",
         "━━━━━━━━━━━━━━━━━━",
         "📅 <b>TIMEFRAME STATUS</b>",
-        f"1D: <b>{timeframe_status(result['bull_1d'])}</b>",
-        f"4H: <b>{timeframe_status(result['bull_4h'])}</b>",
-        f"1W: <b>{timeframe_status(result['bull_1w'])}</b>",
+        f"1D: <b>{'🟢' if result['bull_1d'] else '🔴'}</b>",
+        f"4H: <b>{'🟢' if result['bull_4h'] else '🔴'}</b>",
+        f"1W: <b>{'🟢' if result['bull_1w'] else '🔴'}</b>",
         "",
         "🔁 <b>24H SIGNAL REPEATS</b>",
         f"<code>{repeat_text or 'None'}</code>",
+        "",
+        "📊 <b>PRICE CHANGE VS PREVIOUS SIGNAL</b>",
+        f"<code>{repeat_price_text}</code>",
         "",
         f"<i>{VERSION}</i>",
         "━━━━━━━━━━━━━━━━━━"
@@ -2527,6 +2618,121 @@ def count_signal_repeats_24h(symbol, signals):
 
 
 # =========================================================
+# PREVIOUS SIGNAL PRICE COMPARISON
+# Same symbol + same signal type
+# Uses the latest previously sent record
+# =========================================================
+
+def get_signal_previous_prices(symbol, signals):
+    df = load_log()
+
+    result = {
+        signal: {
+            "previous_price": None,
+            "change_pct": None
+        }
+        for signal in signals
+    }
+
+    if df.empty:
+        return result
+
+    try:
+        prices = pd.to_numeric(
+            df["price"],
+            errors="coerce"
+        )
+
+        logged_times = pd.to_datetime(
+            df["logged_at"],
+            errors="coerce",
+            utc=True
+        )
+
+        recent = df[
+            (df["symbol"].astype(str) == symbol) &
+            (
+                df["delivery"].astype(str).str.lower()
+                == "sent"
+            )
+        ].copy()
+
+        recent["_price"] = prices.loc[
+            recent.index
+        ]
+
+        recent["_logged_time"] = logged_times.loc[
+            recent.index
+        ]
+
+        recent = recent[
+            (recent["_price"] > 0) &
+            recent["_logged_time"].notna()
+        ].sort_values("_logged_time")
+
+        for signal in signals:
+            previous_rows = recent[
+                recent["signals"].apply(
+                    lambda value: signal in set(
+                        str(value).split("+")
+                    )
+                )
+            ]
+
+            if previous_rows.empty:
+                continue
+
+            previous_price = safe_float(
+                previous_rows["_price"].iloc[-1]
+            )
+
+            result[signal]["previous_price"] = (
+                previous_price
+            )
+
+        return result
+
+    except Exception as exc:
+        logger.warning(
+            "PREVIOUS SIGNAL PRICE ERROR | %s | %s",
+            symbol,
+            exc
+        )
+
+        return result
+
+
+def calculate_repeat_price_changes(symbol, result):
+    signals = result["signals"]
+
+    previous_info = get_signal_previous_prices(
+        symbol,
+        signals
+    )
+
+    current_price = safe_float(
+        result["price"]
+    )
+
+    for signal in signals:
+        previous_price = previous_info[signal][
+            "previous_price"
+        ]
+
+        if (
+            previous_price is not None and
+            previous_price > 0 and
+            current_price > 0
+        ):
+            previous_info[signal]["change_pct"] = (
+                (current_price - previous_price) /
+                previous_price
+            ) * 100.0
+
+    return previous_info
+
+
+# =========================================================
 # OUTCOME TRACKING
 # =========================================================
 
@@ -2690,17 +2896,11 @@ def analyze_symbol(symbol, ticker, btc):
             DAILY_LIMIT
         )
 
-        df_1w = fetch_okx_candles(
-            symbol,
-            "1W",
-            WEEKLY_LIMIT
-        )
-
+        # No 1W API request.
         if (
             df_1h is None or
             df_4h is None or
-            df_1d is None or
-            df_1w is None
+            df_1d is None
         ):
             return None
 
@@ -2708,7 +2908,6 @@ def analyze_symbol(symbol, ticker, btc):
             df_1h,
             df_4h,
             df_1d,
-            df_1w,
             btc
         )
 
@@ -2740,7 +2939,6 @@ def analyze_symbol(symbol, ticker, btc):
 
             return None
 
-        # Market data for Telegram
         result["change_24h"] = safe_float(
             ticker.get("change_24h")
         )
@@ -2800,6 +2998,9 @@ def main():
     logger.info(
         "EXCLUDED NON-CRYPTO BASES = %s",
         len(EXCLUDED_NON_CRYPTO_BASES)
+    )
+    logger.info(
+        "WEEKLY CANDLES = DISABLED (DISPLAY FROM DAILY)"
     )
     logger.info("=" * 65)
 
@@ -2937,11 +3138,22 @@ def main():
                     result["btc_regime"]
                 )
 
-                # Count previous successful signals
-                # before current Telegram delivery and log update.
+                # Count previous successful signals before
+                # current Telegram delivery and log update.
+
                 result["repeat_24h"] = count_signal_repeats_24h(
                     symbol,
                     signals
+                )
+
+                # Compare each signal type against its latest
+                # previously sent signal for this same symbol.
+
+                result["repeat_price_info"] = (
+                    calculate_repeat_price_changes(
+                        symbol,
+                        result
+                    )
                 )
 
                 message = build_telegram_message(
