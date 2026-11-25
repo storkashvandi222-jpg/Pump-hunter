@@ -57,22 +57,6 @@ MIN_VOLUME_24H_USDT = float(
 )
 
 # =========================================================
-# BLOCKLIST (Stocks & Commodities out of crypto scanner)
-# =========================================================
-
-DEFAULT_BLOCKLIST = (
-    "NG,AAPL,MRNA,SQQQ,UVXY,SOXL,SOXS,"
-    "SPY,QQQ,FLNC,ANTHROPIC,INTW,SKUU,MUU,"
-    "PLTR,CL,BZ,TSLA,NVDA,AMZN,GOOGL,META,MSFT,AMD,COIN,MSTR,GOLD,SILVER,OIL,BRENT,WTI"
-)
-
-BLOCKLIST = {
-    s.strip().upper()
-    for s in os.getenv("SYMBOL_BLOCKLIST", DEFAULT_BLOCKLIST).split(",")
-    if s.strip()
-}
-
-# =========================================================
 # STRUCTURE SETTINGS (MATCHING PINE SCRIPT)
 # =========================================================
 
@@ -282,13 +266,6 @@ def make_key(symbol, candle_ts, signals):
     return f"{symbol}|{int(candle_ts)}|{signals}"
 
 
-def is_blocked(symbol):
-    if not BLOCKLIST:
-        return False
-    base = symbol.replace("-USDT-SWAP", "").upper()
-    return base in BLOCKLIST
-
-
 # =========================================================
 # OKX MARKET DATA
 # =========================================================
@@ -346,13 +323,8 @@ def get_okx_tickers():
 
 def select_top_symbols(symbols, tickers):
     candidates = []
-    blocked_count = 0
 
     for symbol in symbols:
-        if is_blocked(symbol):
-            blocked_count += 1
-            continue
-
         ticker = tickers.get(symbol)
 
         if not ticker:
@@ -364,9 +336,6 @@ def select_top_symbols(symbols, tickers):
             continue
 
         candidates.append((symbol, volume))
-
-    if blocked_count:
-        logger.info("BLOCKLIST SKIPPED: %s symbols", blocked_count)
 
     candidates.sort(key=lambda x: x[1], reverse=True)
 
@@ -1656,7 +1625,6 @@ def build_telegram_message(symbol, result):
     res_code = result.get("res_code", "")
 
     formatted_signals = []
-    seen_labels = set()
     for signal in signals:
         if signal == "EARLY":
             label = (result.get("early_grade") or "EARLY E") + res_code
@@ -1664,9 +1632,7 @@ def build_telegram_message(symbol, result):
             label = "EARLY ⚡" + res_code
         else:
             label = signal + res_code
-        if label not in seen_labels:
-            seen_labels.add(label)
-            formatted_signals.append(f"{SIGNAL_EMOJI.get(signal, '🟢')} <b>{label}</b>")
+        formatted_signals.append(f"{SIGNAL_EMOJI.get(signal, '🟢')} <b>{label}</b>")
 
     def tf_icon(is_bull):
         return "🟢" if is_bull else "🔴"
@@ -1675,15 +1641,13 @@ def build_telegram_message(symbol, result):
     tf_4h = tf_icon(result.get("bull_4h", False))
     tf_1d = tf_icon(result.get("bull_1d", False))
 
-    coin_name = symbol.replace("-USDT-SWAP", "")
-
     lines = [
-        "━━━━━━━━━━━━━━━━━━",
-        f"💎 <b>{coin_name}</b> <i>({symbol})</i>",
-        "━━━━━━━━━━━━━━━━━━",
+        "➖➖➖➖➖➖",
+        f"🪙 <b><code>{symbol}</code></b>",
+        "➖➖➖➖➖➖",
         " | ".join(formatted_signals),
         f"💰 Price: <code>{format_price(result['price'])}</code>",
-        f"📦 Vol: <b>{result['rvol']:.2f}x</b> | 📈 ADX: <b>{result['adx']:.1f}</b>",
+        f"📦 Vol: <code>{result['rvol']:.2f}x</code> | 📈 ADX: <code>{result['adx']:.1f}</code>",
         f"💪 Strength: <b>{strength}/100</b>",
         f"⏱ TF: 1H {tf_1h} | 4H {tf_4h} | 1D {tf_1d}"
     ]
@@ -2103,7 +2067,6 @@ def main():
     logger.info("MATCH_INDICATOR_MODE = %s", MATCH_INDICATOR_MODE)
     logger.info("PRICE_GAP_LIMIT = %.2f%%", PRICE_GAP_LIMIT * 100)
     logger.info("MIN STRENGTH TO SEND = %s", MIN_STRENGTH_TO_SEND)
-    logger.info("BLOCKLIST = %s", BLOCKLIST or "EMPTY")
     logger.info("MIN VOLUME 24H = %s USDT", MIN_VOLUME_24H_USDT)
     logger.info("SCAN TOP = %s", SCAN_TOP)
     logger.info("=" * 65)
