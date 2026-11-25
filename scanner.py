@@ -1,3 +1,4 @@
+
 import os
 import time
 import logging
@@ -9,12 +10,12 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 # =========================================================
-# PUMP HUNTER OKX PRO V25.3 (HUNT MODE: PUMP & EARLY)
+# PUMP HUNTER OKX PRO V25.4 (HUNT MODE: PUMP & EARLY)
 # OKX USDT PERPETUAL | LONG ONLY
 # CLOSED 1H + 4H + 1D
 # =========================================================
 
-VERSION = "PUMP HUNTER OKX PRO V25.3 (HUNT)"
+VERSION = "PUMP HUNTER OKX PRO V25.4 (HUNT)"
 OKX_BASE = "https://www.okx.com"
 
 HUNT_MODE = (
@@ -55,6 +56,135 @@ MIN_VOLUME_24H_USDT = float(
         "0" if MATCH_INDICATOR_MODE else "3000000"
     )
 )
+
+# =========================================================
+# SYMBOL EXCLUSIONS
+# =========================================================
+
+# حذف نمادهای مشخص‌شده سهام، شاخص‌ها، نفت و گاز
+# مقایسه دقیق Base Asset انجام می‌شود؛ نه جست‌وجوی substring.
+
+EXCLUDED_NON_CRYPTO_BASES = {
+    # Oil
+    "WTI",
+    "BRENT",
+    "OIL",
+    "CRUDE",
+    "USOIL",
+    "UKOIL",
+    "XTI",
+    "XBR",
+
+    # Natural gas
+    "NATGAS",
+    "NG",
+    "GAS",
+    "LNG",
+
+    # Common stock / equity symbols
+    "AAPL",
+    "TSLA",
+    "NVDA",
+    "MSFT",
+    "AMZN",
+    "META",
+    "GOOGL",
+    "GOOG",
+    "NFLX",
+    "COIN",
+    "MSTR",
+    "AMD",
+    "INTC",
+    "ORCL",
+    "IBM",
+    "CRM",
+    "AVGO",
+    "QCOM",
+    "MU",
+    "ADBE",
+    "CSCO",
+    "PYPL",
+    "SHOP",
+    "UBER",
+    "ABNB",
+    "DIS",
+    "NKE",
+    "BA",
+    "JPM",
+    "BAC",
+    "WFC",
+    "C",
+    "GS",
+    "MS",
+    "V",
+    "MA",
+    "XOM",
+    "CVX",
+    "PFE",
+    "MRNA",
+    "JNJ",
+    "LLY",
+    "UNH",
+    "COST",
+    "WMT",
+    "KO",
+    "PEP",
+    "MCD",
+    "SBUX",
+    "T",
+    "VZ",
+    "F",
+    "GM",
+    "CAT",
+    "GE",
+    "PLTR",
+    "SNOW",
+    "PANW",
+    "CRWD",
+    "ARM",
+    "SMCI",
+    "DELL",
+
+    # Common equity indices / index products
+    "SPX",
+    "SP500",
+    "NDX",
+    "NASDAQ",
+    "DJI",
+    "DJIA",
+    "US30",
+    "US500",
+    "US100",
+    "DAX",
+    "FTSE",
+    "NIKKEI",
+    "HSI"
+}
+
+
+def is_allowed_crypto_swap(inst_id):
+    """
+    فقط قراردادهای USDT-SWAP مجاز هستند.
+    نمادهای مشخص‌شده سهام، شاخص، نفت و گاز حذف می‌شوند.
+    """
+    if not isinstance(inst_id, str):
+        return False
+
+    parts = inst_id.upper().split("-")
+
+    if len(parts) != 3:
+        return False
+
+    base, quote, contract_type = parts
+
+    if quote != "USDT" or contract_type != "SWAP":
+        return False
+
+    if base in EXCLUDED_NON_CRYPTO_BASES:
+        return False
+
+    return True
+
 
 # =========================================================
 # STRUCTURE SETTINGS (MATCHING PINE SCRIPT)
@@ -187,7 +317,7 @@ TELEGRAM_CHAT_ID = os.getenv(
 
 SESSION = requests.Session()
 SESSION.headers.update({
-    "User-Agent": "PumpHunterOKX/25.3",
+    "User-Agent": "PumpHunterOKX/25.4",
     "Accept": "application/json"
 })
 
@@ -284,11 +414,12 @@ def get_okx_usdt_swaps():
         if (
             inst_id.endswith("-USDT-SWAP") and
             item.get("settleCcy") == "USDT" and
-            item.get("state") == "live"
+            item.get("state") == "live" and
+            is_allowed_crypto_swap(inst_id)
         ):
             symbols.append(inst_id)
 
-    logger.info("ACTIVE USDT SWAPS: %s", len(symbols))
+    logger.info("ACTIVE CRYPTO USDT SWAPS: %s", len(symbols))
     return symbols
 
 
@@ -303,7 +434,7 @@ def get_okx_tickers():
     for item in rows_from_response(data):
         inst_id = item.get("instId", "")
 
-        if not inst_id.endswith("-USDT-SWAP"):
+        if not is_allowed_crypto_swap(inst_id):
             continue
 
         price = safe_float(item.get("last"))
@@ -317,7 +448,7 @@ def get_okx_tickers():
             "volume_24h": volume_base * price
         }
 
-    logger.info("OKX TICKERS: %s", len(result))
+    logger.info("CRYPTO OKX TICKERS: %s", len(result))
     return result
 
 
@@ -1590,7 +1721,7 @@ def calculate_signal_strength(result):
 
 
 # =========================================================
-# TELEGRAM FORMAT (COMPACT ENGLISH)
+# TELEGRAM FORMAT (PERSIAN COMPACT)
 # =========================================================
 
 def format_price(value):
@@ -1622,34 +1753,45 @@ SIGNAL_EMOJI = {
 def build_telegram_message(symbol, result):
     signals = result["signals"]
     strength = int(result["strength"])
-    res_code = result.get("res_code", "")
 
-    formatted_signals = []
+    repeat_counts = result.get("repeat_24h", {})
+
+    signal_lines = []
+
     for signal in signals:
         if signal == "EARLY":
-            label = (result.get("early_grade") or "EARLY E") + res_code
+            label = result.get("early_grade") or "EARLY E"
         elif signal == "EARLY_2":
-            label = "EARLY ⚡" + res_code
+            label = "EARLY ⚡"
         else:
-            label = signal + res_code
-        formatted_signals.append(f"{SIGNAL_EMOJI.get(signal, '🟢')} <b>{label}</b>")
+            label = signal
 
-    def tf_icon(is_bull):
-        return "🟢" if is_bull else "🔴"
+        signal_lines.append(
+            f"{SIGNAL_EMOJI.get(signal, '🟢')} <b>{label}</b>"
+        )
 
-    tf_1h = tf_icon(result.get("bull_1h", False))
-    tf_4h = tf_icon(result.get("bull_4h", False))
-    tf_1d = tf_icon(result.get("bull_1d", False))
+    repeat_text = " | ".join(
+        f"{signal}: {repeat_counts.get(signal, 0)} بار"
+        for signal in signals
+    )
 
     lines = [
-        "➖➖➖➖➖➖",
-        f"🪙 <b><code>{symbol}</code></b>",
-        "➖➖➖➖➖➖",
-        " | ".join(formatted_signals),
-        f"💰 Price: <code>{format_price(result['price'])}</code>",
-        f"📦 Vol: <code>{result['rvol']:.2f}x</code> | 📈 ADX: <code>{result['adx']:.1f}</code>",
-        f"💪 Strength: <b>{strength}/100</b>",
-        f"⏱ TF: 1H {tf_1h} | 4H {tf_4h} | 1D {tf_1d}"
+        "━━━━━━━━━━━━━━━━━━",
+        f"🪙 <b>{symbol}</b>",
+        "━━━━━━━━━━━━━━━━━━",
+        "\n".join(signal_lines),
+        "",
+        f"💰 قیمت: <code>{format_price(result['price'])}</code>",
+        f"📊 RSI: <b>{result['rsi']:.1f}</b>",
+        f"📦 RVOL: <b>{result['rvol']:.2f}x</b>",
+        f"💪 قدرت: <b>{strength}/100</b>",
+        f"🔁 تکرار ۲۴ ساعت اخیر: <b>{repeat_text}</b>",
+        "",
+        f"🛑 SL: <code>{format_price(result['stop_loss'])}</code>",
+        f"🎯 TP1: <code>{format_price(result['target_1'])}</code>",
+        f"🚀 TP2: <code>{format_price(result['target_2'])}</code>",
+        "",
+        f"<i>{VERSION}</i>"
     ]
 
     return "\n".join(lines)
@@ -1893,6 +2035,53 @@ def upsert_log(symbol, result, delivery="sent"):
 
 
 # =========================================================
+# 24H SIGNAL REPEAT COUNT
+# =========================================================
+
+def count_signal_repeats_24h(symbol, signals):
+    df = load_log()
+
+    if df.empty:
+        return {}
+
+    try:
+        now = pd.Timestamp.now(tz="UTC")
+        cutoff = now - pd.Timedelta(hours=24)
+
+        logged_times = pd.to_datetime(
+            df["logged_at"],
+            errors="coerce",
+            utc=True
+        )
+
+        recent = df[
+            (df["symbol"].astype(str) == symbol) &
+            (logged_times >= cutoff) &
+            (logged_times <= now) &
+            (df["delivery"].astype(str).str.lower() == "sent")
+        ].copy()
+
+        counts = {signal: 0 for signal in signals}
+
+        for saved_signals in recent["signals"].dropna():
+            saved_set = set(str(saved_signals).split("+"))
+
+            for signal in signals:
+                if signal in saved_set:
+                    counts[signal] += 1
+
+        return counts
+
+    except Exception as exc:
+        logger.warning(
+            "24H REPEAT COUNT ERROR | %s | %s",
+            symbol,
+            exc
+        )
+        return {signal: 0 for signal in signals}
+
+
+# =========================================================
 # OUTCOME TRACKING
 # =========================================================
 
@@ -2069,6 +2258,10 @@ def main():
     logger.info("MIN STRENGTH TO SEND = %s", MIN_STRENGTH_TO_SEND)
     logger.info("MIN VOLUME 24H = %s USDT", MIN_VOLUME_24H_USDT)
     logger.info("SCAN TOP = %s", SCAN_TOP)
+    logger.info(
+        "EXCLUDED NON-CRYPTO BASES = %s",
+        len(EXCLUDED_NON_CRYPTO_BASES)
+    )
     logger.info("=" * 65)
 
     try:
@@ -2092,7 +2285,7 @@ def main():
         logger.error("NO SYMBOLS OR TICKERS")
         send_telegram(
             f"⚠️ <b>{VERSION}</b>\n"
-            "Scan could not start: no symbols or tickers returned."
+            "شروع اسکن ناموفق بود: نماد یا تیکری دریافت نشد."
         )
         return
 
@@ -2102,7 +2295,7 @@ def main():
         logger.error("NO SYMBOLS SELECTED")
         send_telegram(
             f"⚠️ <b>{VERSION}</b>\n"
-            "Scan could not start: no symbols passed volume selection."
+            "شروع اسکن ناموفق بود: هیچ نمادی از فیلتر حجم عبور نکرد."
         )
         return
 
@@ -2182,6 +2375,13 @@ def main():
                         if np.isfinite(result["rs"]) else "NA"
                     ),
                     result["btc_regime"]
+                )
+
+                # شمارش ارسال‌های قبلی در ۲۴ ساعت
+                # قبل از ارسال و قبل از upsert_log
+                result["repeat_24h"] = count_signal_repeats_24h(
+                    symbol,
+                    signals
                 )
 
                 message = build_telegram_message(symbol, result)
