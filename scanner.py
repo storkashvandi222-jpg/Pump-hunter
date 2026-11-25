@@ -57,21 +57,6 @@ MIN_VOLUME_24H_USDT = float(
 )
 
 # =========================================================
-# BLOCKLIST (Stocks & Commodities out of crypto scanner)
-# =========================================================
-
-DEFAULT_BLOCKLIST = (
-    "NG,AAPL,MRNA,SQQQ,UVXY,SOXL,SOXS,"
-    "SPY,QQQ,FLNC,ANTHROPIC,INTW,SKUU,MUU"
-)
-
-BLOCKLIST = {
-    s.strip().upper()
-    for s in os.getenv("SYMBOL_BLOCKLIST", DEFAULT_BLOCKLIST).split(",")
-    if s.strip()
-}
-
-# =========================================================
 # STRUCTURE SETTINGS (MATCHING PINE SCRIPT)
 # =========================================================
 
@@ -281,13 +266,6 @@ def make_key(symbol, candle_ts, signals):
     return f"{symbol}|{int(candle_ts)}|{signals}"
 
 
-def is_blocked(symbol):
-    if not BLOCKLIST:
-        return False
-    base = symbol.replace("-USDT-SWAP", "").upper()
-    return base in BLOCKLIST
-
-
 # =========================================================
 # OKX MARKET DATA
 # =========================================================
@@ -345,13 +323,8 @@ def get_okx_tickers():
 
 def select_top_symbols(symbols, tickers):
     candidates = []
-    blocked_count = 0
 
     for symbol in symbols:
-        if is_blocked(symbol):
-            blocked_count += 1
-            continue
-
         ticker = tickers.get(symbol)
 
         if not ticker:
@@ -363,9 +336,6 @@ def select_top_symbols(symbols, tickers):
             continue
 
         candidates.append((symbol, volume))
-
-    if blocked_count:
-        logger.info("BLOCKLIST SKIPPED: %s symbols", blocked_count)
 
     candidates.sort(key=lambda x: x[1], reverse=True)
 
@@ -1139,17 +1109,17 @@ def analyze_signal(df_1h, df_4h, df_1d, btc):
     bullish = safe_bool(last["bullish"])
     htf_bull_1h = price > ema200
 
-    htf_score = (
-        int(htf_bull_1h) +
-        int(
-            safe_float(df_4h["close"].iloc[-1]) >
-            safe_float(df_4h["ema50"].iloc[-1])
-        ) +
-        int(
-            safe_float(df_1d["close"].iloc[-1]) >
-            safe_float(df_1d["ema50"].iloc[-1])
-        )
+    bull_1h = bool(htf_bull_1h)
+    bull_4h = bool(
+        safe_float(df_4h["close"].iloc[-1]) >
+        safe_float(df_4h["ema50"].iloc[-1])
     )
+    bull_1d = bool(
+        safe_float(df_1d["close"].iloc[-1]) >
+        safe_float(df_1d["ema50"].iloc[-1])
+    )
+
+    htf_score = int(bull_1h) + int(bull_4h) + int(bull_1d)
 
     btc_score = int(btc.get("score", 0))
     rs = relative_strength(df_1h, btc.get("close_series"), RS_BARS)
@@ -1505,6 +1475,9 @@ def analyze_signal(df_1h, df_4h, df_1d, btc):
         "minus_di": minus_di,
         "di_bullish": di_bullish,
         "htf_bull_1h": htf_bull_1h,
+        "bull_1h": bull_1h,
+        "bull_4h": bull_4h,
+        "bull_1d": bull_1d,
         "htf_score": htf_score,
         "btc_score": btc_score,
         "btc_regime": btc.get("regime", "UNAVAILABLE"),
@@ -1617,7 +1590,7 @@ def calculate_signal_strength(result):
 
 
 # =========================================================
-# TELEGRAM FORMAT (WITH TOOLTIP FIELDS)
+# TELEGRAM FORMAT (COMPACT ENGLISH)
 # =========================================================
 
 def format_price(value):
@@ -1649,19 +1622,9 @@ SIGNAL_EMOJI = {
 def build_telegram_message(symbol, result):
     signals = result["signals"]
     strength = int(result["strength"])
-
-    if strength >= 80:
-        strength_emoji = "🔥"
-    elif strength >= 60:
-        strength_emoji = "🟢"
-    elif strength >= 40:
-        strength_emoji = "🟡"
-    else:
-        strength_emoji = "⚪"
-
     res_code = result.get("res_code", "")
-    signal_lines = []
 
+    formatted_signals = []
     for signal in signals:
         if signal == "EARLY":
             label = (result.get("early_grade") or "EARLY E") + res_code
@@ -1669,108 +1632,25 @@ def build_telegram_message(symbol, result):
             label = "EARLY ⚡" + res_code
         else:
             label = signal + res_code
+        formatted_signals.append(f"{SIGNAL_EMOJI.get(signal, '🟢')} <b>{label}</b>")
 
-        signal_lines.append(
-            f"{SIGNAL_EMOJI.get(signal, '🟢')} <b>{label}</b>"
-        )
+    def tf_icon(is_bull):
+        return "🟢" if is_bull else "🔴"
 
-    rs = result["rs"]
-
-    if np.isfinite(rs):
-        rs_text = f"{rs:+.1f}%"
-
-        if rs >= RS_MIN:
-            rs_state = "OUTPERFORMING BTC 🟢"
-        elif rs <= -RS_MIN:
-            rs_state = "UNDERPERFORMING BTC 🔴"
-        else:
-            rs_state = "IN-LINE WITH BTC ⚪"
-    else:
-        rs_text = "N/A"
-        rs_state = "UNKNOWN"
-
-    dist_sup = result.get("dist_to_support_pct", np.nan)
-    dist_sup_str = f"{dist_sup:.2f}%" if np.isfinite(dist_sup) else "N/A"
-
-    dist_ema200 = result.get("dist_to_ema200_pct", np.nan)
-    dist_ema200_str = f"{dist_ema200:.2f}%" if np.isfinite(dist_ema200) else "N/A"
-
-    sweep_depth = result.get("sweep_depth_pct", np.nan)
-    sweep_depth_str = f"{sweep_depth:.2f}%" if np.isfinite(sweep_depth) else "N/A"
-
-    htf_1h_label = "BULL" if result.get("htf_bull_1h") else "BEAR"
-
-    def dot(flag):
-        return "🟢" if flag else "🔴"
+    tf_1h = tf_icon(result.get("bull_1h", False))
+    tf_4h = tf_icon(result.get("bull_4h", False))
+    tf_1d = tf_icon(result.get("bull_1d", False))
 
     lines = [
-        "━━━━━━━━━━━━━━━━━━",
-        f"🪙 <b>{symbol}</b>",
-        "━━━━━━━━━━━━━━━━━━",
-        "",
-        "\n".join(signal_lines),
-        "",
+        "➖➖➖➖➖➖",
+        f"🪙 <b><code>{symbol}</code></b>",
+        "➖➖➖➖➖➖",
+        " | ".join(formatted_signals),
         f"💰 Price: <code>{format_price(result['price'])}</code>",
-        f"📊 RSI: <b>{result['rsi']:.1f}</b>",
-        f"📦 Vol: <b>{result['rvol']:.2f}x</b>",
-        f"💪 ADX: <b>{result['adx']:.1f}</b>",
-        f"🧱 Resistance: <b>{result.get('res_status', 'NO')}</b>",
-        f"📉 Dist to Support: <b>{dist_sup_str}</b>",
-        f"📐 Dist to EMA200: <b>{dist_ema200_str}</b>",
-        f"📈 HTF (1H EMA200): <b>{htf_1h_label}</b> ({result['htf_score']}/3)",
-        f"🧹 Sweep Age: <b>{result.get('sweep_age_str', 'None')}</b>",
-        f"🕳 Sweep Depth: <b>{sweep_depth_str}</b>",
-        f"{strength_emoji} Strength: <b>{strength}/100</b>",
-        "",
-        (
-            f"₿ BTC Regime: <b>{result['btc_regime']}</b> "
-            f"({result['btc_score']}/3)"
-        ),
-        (
-            "BTC 1H / 4H / 1D: "
-            f"{dot(result['btc_1h'])} / "
-            f"{dot(result['btc_4h'])} / "
-            f"{dot(result['btc_1d'])}"
-        ),
-        f"⚔️ RS vs BTC ({RS_BARS}h): <b>{rs_text}</b>",
-        f"🧭 Relative Strength: <b>{rs_state}</b>",
+        f"📦 Vol: <code>{result['rvol']:.2f}x</code> | 📈 ADX: <code>{result['adx']:.1f}</code>",
+        f"💪 Strength: <b>{strength}/100</b>",
+        f"⏱ TF: 1H {tf_1h} | 4H {tf_4h} | 1D {tf_1d}"
     ]
-
-    if "HUNTER" in signals:
-        sqz_age = result.get("bars_since_squeeze", -1)
-        sqz_str = f"{sqz_age} bars" if sqz_age >= 0 else "N/A"
-        lines.extend([
-            "",
-            "🏹 <b>HUNTER DETAILS:</b>",
-            f"• Body: <b>{result.get('body_atr_mult', 0):.2f} ATR</b>",
-            f"• Rise before: <b>{result.get('rise_before', 0):.2f}%</b>",
-            f"• Squeeze age: <b>{sqz_str}</b>",
-            f"• BOS: <b>{'YES' if result.get('bos_now') else 'NO'}</b> | Range BO: <b>{'YES' if result.get('range_break') else 'NO'}</b>"
-        ])
-
-    lines.extend([
-        "",
-        "━━━━━━━━━━━━━━━━━━",
-        f"🛑 SL: <code>{format_price(result['stop_loss'])}</code>",
-        f"🎯 TP1: <code>{format_price(result['target_1'])}</code>",
-        f"🚀 TP2: <code>{format_price(result['target_2'])}</code>"
-    ])
-
-    if np.isfinite(result["weekly_high"]):
-        lines.append(
-            f"📅 Weekly High: <code>{format_price(result['weekly_high'])}</code>"
-        )
-
-    if np.isfinite(result["monthly_high"]):
-        lines.append(
-            f"🗓 Monthly High: <code>{format_price(result['monthly_high'])}</code>"
-        )
-
-    lines.extend([
-        "",
-        "━━━━━━━━━━━━━━━━━━",
-        f"<i>{VERSION}</i>"
-    ])
 
     return "\n".join(lines)
 
@@ -1848,31 +1728,17 @@ def send_scan_status(
     btc,
     elapsed
 ):
-    lines = [
-        "━━━━━━━━━━━━━━━━━━",
-        f"🤖 <b>{VERSION} STATUS</b>",
-        "━━━━━━━━━━━━━━━━━━",
-        f"🪙 Selected: <b>{selected}</b>",
-        f"🔍 Analyzed: <b>{analyzed}</b>",
-        f"⚠️ Rejected: <b>{rejected}</b>",
-        f"📨 Alerts sent: <b>{sent}</b>",
-        f"❌ Delivery failed: <b>{failed_delivery}</b>",
-        f"⏭ Below strength: <b>{below_strength}</b>",
-        f"♻️ Duplicates: <b>{duplicates}</b>",
-        (
-            f"₿ BTC: <b>{btc.get('regime', 'N/A')} "
-            f"({btc.get('score', 0)}/3)</b>"
-        ),
-        f"⏱ Runtime: <b>{elapsed:.1f}s</b>",
-        "",
-        "<b>Signal summary</b>"
-    ]
+    summary_text = (
+        ", ".join(f"{k}: <b>{v}</b>" for k, v in sorted(signal_summary.items()))
+        if signal_summary else "No new signals"
+    )
 
-    if signal_summary:
-        for name, count in sorted(signal_summary.items()):
-            lines.append(f"• {name}: <b>{count}</b>")
-    else:
-        lines.append("No new signals")
+    lines = [
+        f"🤖 <b>{VERSION}</b> (<code>{elapsed:.1f}s</code>)",
+        f"🔍 Sel/Anz/Rej: <b>{selected}/{analyzed}/{rejected}</b> | 📨 Sent: <b>{sent}</b>",
+        f"₿ BTC: <b>{btc.get('regime', 'N/A')} ({btc.get('score', 0)}/3)</b>",
+        f"📌 {summary_text}"
+    ]
 
     ok = send_telegram("\n".join(lines))
 
@@ -2201,7 +2067,6 @@ def main():
     logger.info("MATCH_INDICATOR_MODE = %s", MATCH_INDICATOR_MODE)
     logger.info("PRICE_GAP_LIMIT = %.2f%%", PRICE_GAP_LIMIT * 100)
     logger.info("MIN STRENGTH TO SEND = %s", MIN_STRENGTH_TO_SEND)
-    logger.info("BLOCKLIST = %s", BLOCKLIST or "EMPTY")
     logger.info("MIN VOLUME 24H = %s USDT", MIN_VOLUME_24H_USDT)
     logger.info("SCAN TOP = %s", SCAN_TOP)
     logger.info("=" * 65)
