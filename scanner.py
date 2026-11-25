@@ -57,6 +57,22 @@ MIN_VOLUME_24H_USDT = float(
 )
 
 # =========================================================
+# BLOCKLIST (Stocks & Commodities out of crypto scanner)
+# =========================================================
+
+DEFAULT_BLOCKLIST = (
+    "NG,AAPL,MRNA,SQQQ,UVXY,SOXL,SOXS,"
+    "SPY,QQQ,FLNC,ANTHROPIC,INTW,SKUU,MUU,"
+    "PLTR,CL,BZ,TSLA,NVDA,AMZN,GOOGL,META,MSFT,AMD,COIN,MSTR,GOLD,SILVER,OIL,BRENT,WTI"
+)
+
+BLOCKLIST = {
+    s.strip().upper()
+    for s in os.getenv("SYMBOL_BLOCKLIST", DEFAULT_BLOCKLIST).split(",")
+    if s.strip()
+}
+
+# =========================================================
 # STRUCTURE SETTINGS (MATCHING PINE SCRIPT)
 # =========================================================
 
@@ -266,6 +282,13 @@ def make_key(symbol, candle_ts, signals):
     return f"{symbol}|{int(candle_ts)}|{signals}"
 
 
+def is_blocked(symbol):
+    if not BLOCKLIST:
+        return False
+    base = symbol.replace("-USDT-SWAP", "").upper()
+    return base in BLOCKLIST
+
+
 # =========================================================
 # OKX MARKET DATA
 # =========================================================
@@ -323,8 +346,13 @@ def get_okx_tickers():
 
 def select_top_symbols(symbols, tickers):
     candidates = []
+    blocked_count = 0
 
     for symbol in symbols:
+        if is_blocked(symbol):
+            blocked_count += 1
+            continue
+
         ticker = tickers.get(symbol)
 
         if not ticker:
@@ -336,6 +364,9 @@ def select_top_symbols(symbols, tickers):
             continue
 
         candidates.append((symbol, volume))
+
+    if blocked_count:
+        logger.info("BLOCKLIST SKIPPED: %s symbols", blocked_count)
 
     candidates.sort(key=lambda x: x[1], reverse=True)
 
@@ -1625,6 +1656,7 @@ def build_telegram_message(symbol, result):
     res_code = result.get("res_code", "")
 
     formatted_signals = []
+    seen_labels = set()
     for signal in signals:
         if signal == "EARLY":
             label = (result.get("early_grade") or "EARLY E") + res_code
@@ -1632,7 +1664,9 @@ def build_telegram_message(symbol, result):
             label = "EARLY ⚡" + res_code
         else:
             label = signal + res_code
-        formatted_signals.append(f"{SIGNAL_EMOJI.get(signal, '🟢')} <b>{label}</b>")
+        if label not in seen_labels:
+            seen_labels.add(label)
+            formatted_signals.append(f"{SIGNAL_EMOJI.get(signal, '🟢')} <b>{label}</b>")
 
     def tf_icon(is_bull):
         return "🟢" if is_bull else "🔴"
@@ -1641,13 +1675,15 @@ def build_telegram_message(symbol, result):
     tf_4h = tf_icon(result.get("bull_4h", False))
     tf_1d = tf_icon(result.get("bull_1d", False))
 
+    coin_name = symbol.replace("-USDT-SWAP", "")
+
     lines = [
-        "➖➖➖➖➖➖",
-        f"🪙 <b><code>{symbol}</code></b>",
-        "➖➖➖➖➖➖",
+        "━━━━━━━━━━━━━━━━━━",
+        f"💎 <b>{coin_name}</b> <i>({symbol})</i>",
+        "━━━━━━━━━━━━━━━━━━",
         " | ".join(formatted_signals),
         f"💰 Price: <code>{format_price(result['price'])}</code>",
-        f"📦 Vol: <code>{result['rvol']:.2f}x</code> | 📈 ADX: <code>{result['adx']:.1f}</code>",
+        f"📦 Vol: <b>{result['rvol']:.2f}x</b> | 📈 ADX: <b>{result['adx']:.1f}</b>",
         f"💪 Strength: <b>{strength}/100</b>",
         f"⏱ TF: 1H {tf_1h} | 4H {tf_4h} | 1D {tf_1d}"
     ]
@@ -2053,203 +2089,4 @@ def analyze_symbol(symbol, ticker, btc):
         return None
 
 
-# =========================================================
-# MAIN
-# =========================================================
-
-def main():
-    started = time.time()
-
-    logger.info("=" * 65)
-    logger.info(VERSION)
-    logger.info("HUNT_MODE = %s", HUNT_MODE)
-    logger.info("TV_PARITY_MODE = %s", TV_PARITY_MODE)
-    logger.info("MATCH_INDICATOR_MODE = %s", MATCH_INDICATOR_MODE)
-    logger.info("PRICE_GAP_LIMIT = %.2f%%", PRICE_GAP_LIMIT * 100)
-    logger.info("MIN STRENGTH TO SEND = %s", MIN_STRENGTH_TO_SEND)
-    logger.info("MIN VOLUME 24H = %s USDT", MIN_VOLUME_24H_USDT)
-    logger.info("SCAN TOP = %s", SCAN_TOP)
-    logger.info("=" * 65)
-
-    try:
-        btc = calculate_btc_regime()
-    except Exception as exc:
-        logger.warning(
-            "BTC DATA UNAVAILABLE | CONTINUING WITHOUT BTC: %s",
-            exc
-        )
-        btc = unavailable_btc_context()
-
-    try:
-        update_outcomes()
-    except Exception as exc:
-        logger.warning("OUTCOME UPDATE ERROR: %s", exc)
-
-    symbols = get_okx_usdt_swaps()
-    tickers = get_okx_tickers()
-
-    if not symbols or not tickers:
-        logger.error("NO SYMBOLS OR TICKERS")
-        send_telegram(
-            f"⚠️ <b>{VERSION}</b>\n"
-            "Scan could not start: no symbols or tickers returned."
-        )
-        return
-
-    selected = select_top_symbols(symbols, tickers)
-
-    if not selected:
-        logger.error("NO SYMBOLS SELECTED")
-        send_telegram(
-            f"⚠️ <b>{VERSION}</b>\n"
-            "Scan could not start: no symbols passed volume selection."
-        )
-        return
-
-    logged_keys = (
-        load_logged_keys()
-        if DEDUPE_BY_CANDLE else set()
-    )
-
-    diag_counts = Counter()
-    signal_summary = Counter()
-
-    analyzed = 0
-    rejected = 0
-    sent = 0
-    failed_delivery = 0
-    below_strength = 0
-    duplicates = 0
-
-    with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
-        futures = {
-            executor.submit(
-                analyze_symbol,
-                symbol,
-                tickers[symbol],
-                btc
-            ): symbol
-            for symbol in selected
-            if symbol in tickers
-        }
-
-        for future in as_completed(futures):
-            symbol = futures[future]
-
-            try:
-                item = future.result()
-
-                if item is None:
-                    rejected += 1
-                    continue
-
-                result = item["result"]
-                analyzed += 1
-
-                diag_counts.update(result["diag"])
-
-                signals = result["signals"]
-
-                if not signals:
-                    continue
-
-                if result["strength"] < MIN_STRENGTH_TO_SEND:
-                    below_strength += 1
-                    continue
-
-                signal_string = "+".join(signals)
-
-                key = make_key(
-                    symbol,
-                    result["candle_ts"],
-                    signal_string
-                )
-
-                if DEDUPE_BY_CANDLE and key in logged_keys:
-                    duplicates += 1
-                    continue
-
-                for signal in signals:
-                    signal_summary[signal] += 1
-
-                logger.info(
-                    "SIGNAL | %s | %s | STRENGTH=%s | RS=%s | BTC=%s",
-                    symbol,
-                    ",".join(signals),
-                    result["strength"],
-                    (
-                        f"{result['rs']:.1f}%"
-                        if np.isfinite(result["rs"]) else "NA"
-                    ),
-                    result["btc_regime"]
-                )
-
-                message = build_telegram_message(symbol, result)
-                delivery_ok = send_telegram(message)
-
-                if delivery_ok:
-                    upsert_log(symbol, result, delivery="sent")
-                    logged_keys.add(key)
-                    sent += 1
-                else:
-                    upsert_log(symbol, result, delivery="failed")
-                    failed_delivery += 1
-
-                time.sleep(0.15)
-
-            except Exception as exc:
-                rejected += 1
-                logger.warning("FUTURE ERROR | %s | %s", symbol, exc)
-
-    elapsed = time.time() - started
-
-    logger.info("")
-    logger.info("=" * 65)
-    logger.info("SCAN COMPLETED")
-    logger.info("=" * 65)
-
-    logger.info(
-        "SELECTED: %s | ANALYZED: %s | REJECTED: %s",
-        len(selected), analyzed, rejected
-    )
-
-    logger.info(
-        "SENT: %s | FAILED DELIVERY: %s",
-        sent, failed_delivery
-    )
-
-    logger.info(
-        "BELOW STRENGTH: %s | DUPLICATES: %s",
-        below_strength, duplicates
-    )
-
-    logger.info(
-        "BTC: %s (%s/3)",
-        btc["regime"], btc["score"]
-    )
-
-    logger.info("SIGNAL SUMMARY:")
-
-    for name, count in signal_summary.items():
-        logger.info("%-15s : %s", name, count)
-
-    print_diagnostic_report(diag_counts, analyzed)
-
-    send_scan_status(
-        selected=len(selected),
-        analyzed=analyzed,
-        rejected=rejected,
-        sent=sent,
-        failed_delivery=failed_delivery,
-        below_strength=below_strength,
-        duplicates=duplicates,
-        signal_summary=signal_summary,
-        btc=btc,
-        elapsed=elapsed
-    )
-
-    logger.info("TOTAL TIME: %.1f seconds", elapsed)
-
-
-if __name__ == "__main__":
-    main()
+#
