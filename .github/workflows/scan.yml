@@ -38,15 +38,15 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
           if [ -n "$TELEGRAM_BOT_TOKEN" ]; then
-            echo "GITHUB TOKEN: PRESENT"
+            echo "TELEGRAM TOKEN: PRESENT"
           else
-            echo "GITHUB TOKEN: MISSING"
+            echo "TELEGRAM TOKEN: MISSING"
           fi
 
           if [ -n "$TELEGRAM_CHAT_ID" ]; then
-            echo "GITHUB CHAT ID: PRESENT"
+            echo "TELEGRAM CHAT ID: PRESENT"
           else
-            echo "GITHUB CHAT ID: MISSING"
+            echo "TELEGRAM CHAT ID: MISSING"
           fi
 
       # =========================================
@@ -57,6 +57,18 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: python scanner.py
+
+      # =========================================
+      # UPLOAD DIAGNOSTICS
+      # =========================================
+      - name: Upload diagnostics CSV
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pump-hunter-diagnostics
+          path: diagnostics.csv
+          if-no-files-found: warn
+          retention-days: 14
 
       # =========================================
       # SAVE SIGNAL STATE
