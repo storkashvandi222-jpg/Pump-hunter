@@ -2293,7 +2293,7 @@ def build_telegram_message(symbol, result):
         (
             f"📊 <b>RSI:</b> {result['rsi']:.1f}  |  "
             f"<b>ADX:</b> {result['adx']:.1f}  |  "
-            f"<b>Vol:</b> {format_volume(volume)}"
+            f"<b>Vol:</b> {safe_float(result.get('rvol')):.2f}x"
         ),
         f"💪 <b>Strength:</b> {strength}/100",
         candle_line,
