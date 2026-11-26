@@ -1,0 +1,2 @@
+logged_at,symbol,candle_ts,signals,price,strength,btc_score,rs,rvol,adx,rsi,htf,stop,tp1,tp2,r1h,r4h,r24h,mfe,mae,status,delivery,candle_time,scan_lag_s
+2026-11-26 02:03:43,BABY-USDT-SWAP,1795654800000,BOS BUY,0.009003,45,1,5.16,0.54,34.5,62.4,2,0.00867970103655574,0.009487948445166391,0.009972896890332782,,,,,,pending,sent,2026-11-26 02:00,181.9
