@@ -1,5 +1,6 @@
 import os
 import time
+import threading
 import logging
 import requests
 import numpy as np
@@ -16,7 +17,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 # WEEKLY STATUS: CALCULATED FROM DAILY CANDLES
 # =========================================================
 
-VERSION = "PUMP HUNTER OKX PRO V25.4 (HUNT)"
+VERSION = "PUMP HUNTER OKX PRO V25.5 (HUNT)"
 OKX_BASE = "https://www.okx.com"
 
 HUNT_MODE = os.getenv("HUNT_MODE", "1").strip() == "1"
@@ -225,7 +226,8 @@ LOG_COLUMNS = [
     "rvol", "adx", "rsi", "htf",
     "stop", "tp1", "tp2",
     "r1h", "r4h", "r24h", "mfe", "mae",
-    "status", "delivery"
+    "status", "delivery",
+    "candle_time", "scan_lag_s"
 ]
 
 # =========================================================
@@ -258,9 +260,51 @@ TELEGRAM_CHAT_ID = os.getenv(
 SESSION = requests.Session()
 
 SESSION.headers.update({
-    "User-Agent": "PumpHunterOKX/25.4",
+    "User-Agent": "PumpHunterOKX/25.5",
     "Accept": "application/json"
 })
+
+# Max seconds to wait for OKX to confirm the latest closed 1H candle
+WAIT_FOR_CANDLE_SEC = int(os.getenv("WAIT_FOR_CANDLE_SEC", "150"))
+
+# ---------------------------------------------------------
+# SHARED REFERENCE TIME
+# SCAN_REF_MS = close time (ms) of the latest fully closed 1H
+# candle. 1H, 4H and 1D data are all cut at this same moment,
+# so no timeframe can contain a candle newer than the others.
+# SCAN_LAG_SEC = seconds between that close and scan start.
+# ---------------------------------------------------------
+SCAN_REF_MS = None
+SCAN_LAG_SEC = None
+
+# OKX "1D" opens at 00:00 UTC+8. "1Dutc" opens at 00:00 UTC
+# (same as TradingView), so daily/weekly/monthly levels match.
+DAILY_BAR = os.getenv("DAILY_BAR", "1Dutc").strip() or "1Dutc"
+
+OKX_BAR = {
+    "1H": "1H",
+    "4H": "4H",
+    "1D": DAILY_BAR
+}
+
+LOG_RETENTION_DAYS = int(os.getenv("LOG_RETENTION_DAYS", "30"))
+DIAG_FILE = os.getenv("DIAG_FILE", "diagnostics.csv")
+
+# Rejection / event counters (thread safe)
+STATS = Counter()
+STATS_LOCK = threading.Lock()
+
+
+def bump(reason, n=1):
+    with STATS_LOCK:
+        STATS[reason] += n
+
+
+def scan_now_ts():
+    if SCAN_REF_MS:
+        return pd.Timestamp(int(SCAN_REF_MS), unit="ms", tz="UTC")
+
+    return pd.Timestamp.now(tz="UTC")
 
 TF_MS = {
     "1H": 3_600_000,
@@ -283,6 +327,7 @@ def get_json(url, params=None, timeout=REQUEST_TIMEOUT, retries=3):
             )
 
             if response.status_code == 429:
+                bump("rate_limited")
                 time.sleep(1.5 * (attempt + 1))
                 continue
 
@@ -456,7 +501,7 @@ def fetch_okx_candles(
         f"{OKX_BASE}/api/v5/market/candles",
         {
             "instId": inst_id,
-            "bar": timeframe,
+            "bar": OKX_BAR.get(timeframe, timeframe),
             "limit": str(limit)
         }
     )
@@ -466,7 +511,8 @@ def fetch_okx_candles(
     if not rows:
         return None
 
-    now = utc_now_ms()
+    # Cut every timeframe at the shared reference time.
+    now = SCAN_REF_MS if SCAN_REF_MS else utc_now_ms()
     duration = TF_MS[timeframe]
 
     parsed = []
@@ -519,6 +565,22 @@ def fetch_okx_candles(
         return None
 
     return df
+
+
+def candles_fresh(df, timeframe, ref_ms):
+    """True only if the newest candle is the latest one that should
+    be closed at the reference time (not stale / not missing)."""
+    if df is None or df.empty:
+        return False
+
+    if not ref_ms:
+        return True
+
+    duration = TF_MS[timeframe]
+    last_close = int(df["timestamp"].iloc[-1]) + duration
+    age = int(ref_ms) - last_close
+
+    return 0 <= age < duration
 
 
 # =========================================================
@@ -787,7 +849,7 @@ def calculate_weekly_display_status(df_1d):
             "volume": "sum"
         }).dropna()
 
-        now = pd.Timestamp.now(tz="UTC")
+        now = scan_now_ts()
 
         current_week_label = (
             pd.Series([0], index=[now])
@@ -1069,7 +1131,7 @@ def previous_period_high(df_1d, rule="W"):
             .dropna()
         )
 
-        now = pd.Timestamp.now(tz="UTC")
+        now = scan_now_ts()
 
         current_label = (
             pd.Series([0], index=[now])
@@ -1398,6 +1460,7 @@ def analyze_signal(df_1h, df_4h, df_1d, btc):
         len(df_4h) < 205 or
         len(df_1d) < MIN_AGE_DAYS
     ):
+        bump("short_history")
         return None
 
     last = df_1h.iloc[-1]
@@ -1408,6 +1471,7 @@ def analyze_signal(df_1h, df_4h, df_1d, btc):
     low_now = safe_float(last["low"])
 
     if price <= 0:
+        bump("bad_price")
         return None
 
     rsi_value = safe_float(last["rsi"])
@@ -1417,6 +1481,7 @@ def analyze_signal(df_1h, df_4h, df_1d, btc):
         safe_float(last["volume"]) <= 0 or
         rvol <= 0.05
     ):
+        bump("volume_zero")
         return None
 
     adx_value = safe_float(last["adx"])
@@ -2151,6 +2216,20 @@ SIGNAL_EMOJI = {
 }
 
 
+def format_candle_line(result):
+    close_ms = result.get("candle_close_ms")
+
+    if not close_ms:
+        return None
+
+    lag_min = (utc_now_ms() - int(close_ms)) / 60000.0
+
+    return (
+        f"🕒 <b>Candle close:</b> {format_ref_time(close_ms)}"
+        f"  (lag {lag_min:.1f}m)"
+    )
+
+
 def build_telegram_message(symbol, result):
     signals = result["signals"]
     strength = int(result["strength"])
@@ -2200,6 +2279,8 @@ def build_telegram_message(symbol, result):
     change_emoji = "🟢" if change >= 0 else "🔴"
     volume = safe_float(result.get("volume_24h"))
 
+    candle_line = format_candle_line(result) or ""
+
     lines = [
         f"🪙 <b>{symbol}</b>",
         "━━━━━━━━━━━━━━━━━━",
@@ -2215,6 +2296,7 @@ def build_telegram_message(symbol, result):
             f"<b>Vol:</b> {format_volume(volume)}"
         ),
         f"💪 <b>Strength:</b> {strength}/100",
+        candle_line,
         "",
         (
             f"📅 <b>TF:</b> 1D {'🟢' if result['bull_1d'] else '🔴'} | "
@@ -2322,6 +2404,18 @@ def send_scan_status(
         else "No new signals"
     )
 
+    with STATS_LOCK:
+        reject_items = sorted(
+            STATS.items(),
+            key=lambda kv: kv[1],
+            reverse=True
+        )
+
+    reject_text = (
+        ", ".join(f"{k}: <b>{v}</b>" for k, v in reject_items)
+        if reject_items else "none"
+    )
+
     lines = [
         f"🤖 <b>{VERSION}</b> (<code>{elapsed:.1f}s</code>)",
         (
@@ -2329,6 +2423,20 @@ def send_scan_status(
             f"<b>{selected}/{analyzed}/{rejected}</b>"
         ),
         f"📨 Sent: <b>{sent}</b>",
+        (
+            f"🕒 Candle: <b>{format_ref_time(SCAN_REF_MS)}</b>"
+            if SCAN_REF_MS else "🕒 Candle: N/A"
+        ),
+        (
+            f"⏱ Scan lag: <b>{SCAN_LAG_SEC / 60:.1f} min</b>"
+            if SCAN_LAG_SEC is not None else "⏱ Scan lag: N/A"
+        ),
+        (
+            f"♻️ Dup: <b>{duplicates}</b> | "
+            f"⏭ Below: <b>{below_strength}</b> | "
+            f"❌ Failed: <b>{failed_delivery}</b>"
+        ),
+        f"🚫 Rejected by: {reject_text}",
         f"₿ BTC: <b>{btc.get('regime', 'N/A')} ({btc.get('score', 0)}/3)</b>",
         f"📌 {summary_text}"
     ]
@@ -2386,7 +2494,32 @@ def load_log():
         return pd.DataFrame(columns=LOG_COLUMNS)
 
 
+def prune_log(df):
+    if df.empty:
+        return df
+
+    logged = pd.to_datetime(
+        df["logged_at"],
+        errors="coerce",
+        utc=True
+    )
+
+    cutoff = (
+        pd.Timestamp.now(tz="UTC") -
+        pd.Timedelta(days=LOG_RETENTION_DAYS)
+    )
+
+    keep = (
+        logged.isna() |
+        (logged >= cutoff) |
+        (df["status"].astype(str) == "pending")
+    )
+
+    return df[keep]
+
+
 def save_log(df):
+    df = prune_log(df)
     temp_file = LOG_FILE + ".tmp"
 
     df[LOG_COLUMNS].to_csv(
@@ -2401,6 +2534,9 @@ def save_log(df):
 
 
 def load_logged_keys():
+    """Keys are per SIGNAL: symbol|candle_ts|signal.
+    A signal already sent for the same candle is never sent again,
+    while a genuinely new signal on that candle still is."""
     df = load_log()
 
     if df.empty:
@@ -2412,23 +2548,18 @@ def load_logged_keys():
         if pd.isna(row.candle_ts):
             continue
 
-        delivery = getattr(
-            row,
-            "delivery",
-            "sent"
-        )
-
-        if str(delivery).lower() != "sent":
+        if str(getattr(row, "delivery", "sent")).lower() != "sent":
             continue
 
         try:
-            keys.add(
-                make_key(
-                    row.symbol,
-                    row.candle_ts,
-                    row.signals
+            for signal in str(row.signals).split("+"):
+                keys.add(
+                    make_key(
+                        row.symbol,
+                        row.candle_ts,
+                        signal
+                    )
                 )
-            )
 
         except Exception:
             continue
@@ -2466,7 +2597,16 @@ def build_log_row(symbol, result, delivery):
         "mfe": "",
         "mae": "",
         "status": "pending",
-        "delivery": delivery
+        "delivery": delivery,
+        "candle_time": pd.Timestamp(
+            int(result["candle_ts"]) + TF_MS["1H"],
+            unit="ms",
+            tz="UTC"
+        ).strftime("%Y-%m-%d %H:%M"),
+        "scan_lag_s": (
+            round(SCAN_LAG_SEC, 1)
+            if SCAN_LAG_SEC is not None else ""
+        )
     }
 
 
@@ -2869,6 +3009,21 @@ def analyze_symbol(symbol, ticker, btc):
             df_4h is None or
             df_1d is None
         ):
+            bump("no_data_or_short")
+            return None
+
+        # Every timeframe must end at the shared reference time.
+        # A stale or incomplete series never produces a signal.
+        if not candles_fresh(df_1h, "1H", SCAN_REF_MS):
+            bump("stale_1h")
+            return None
+
+        if not candles_fresh(df_4h, "4H", SCAN_REF_MS):
+            bump("stale_4h")
+            return None
+
+        if not candles_fresh(df_1d, "1D", SCAN_REF_MS):
+            bump("stale_1d")
             return None
 
         result = analyze_signal(
@@ -2890,6 +3045,7 @@ def analyze_symbol(symbol, ticker, btc):
         )
 
         if ticker_price <= 0 or candle_price <= 0:
+            bump("bad_ticker_price")
             return None
 
         gap = (
@@ -2898,6 +3054,7 @@ def analyze_symbol(symbol, ticker, btc):
         )
 
         if gap > PRICE_GAP_LIMIT:
+            bump("price_gap")
             logger.warning(
                 "PRICE GAP REJECTED | %s | %.2f%%",
                 symbol,
@@ -2914,6 +3071,10 @@ def analyze_symbol(symbol, ticker, btc):
             ticker.get("volume_24h")
         )
 
+        result["candle_close_ms"] = (
+            int(result["candle_ts"]) + TF_MS["1H"]
+        )
+
         if result["signals"]:
             result["strength"] = calculate_signal_strength(
                 result
@@ -2925,6 +3086,7 @@ def analyze_symbol(symbol, ticker, btc):
         }
 
     except Exception as exc:
+        bump("exception")
         logger.warning(
             "ANALYZE ERROR | %s | %s",
             symbol,
@@ -2932,6 +3094,152 @@ def analyze_symbol(symbol, ticker, btc):
         )
 
         return None
+
+
+# =========================================================
+# CANDLE CLOSE SYNC
+# =========================================================
+
+def wait_for_candle_close(max_wait=WAIT_FOR_CANDLE_SEC):
+    """Return the shared reference time (close of the latest 1H candle).
+
+    - Started a little BEFORE the hour: wait for the boundary, then for
+      OKX to confirm the candle.
+    - Started just AFTER the hour: poll until it is confirmed.
+    - Started late (> 10 min after the hour): no waiting.
+    - Not confirmed in time: fall back to the PREVIOUS closed candle,
+      so a half-confirmed candle is never used.
+    """
+    hour = TF_MS["1H"]
+    now = utc_now_ms()
+
+    to_boundary_ms = hour - (now % hour)
+
+    if to_boundary_ms <= 180_000:
+        expected_close = (now // hour) * hour + hour
+        extra_wait = to_boundary_ms / 1000.0
+    else:
+        expected_close = (now // hour) * hour
+        extra_wait = 0.0
+
+    expected_ts = expected_close - hour
+    since_close = (now - expected_close) / 1000.0
+
+    if since_close > 600:
+        logger.info(
+            "CANDLE SYNC | late start: %.1f min after candle close",
+            since_close / 60
+        )
+        return expected_close
+
+    deadline = time.time() + extra_wait + max_wait
+    confirmed = False
+
+    while True:
+        data = get_json(
+            f"{OKX_BASE}/api/v5/market/candles",
+            {
+                "instId": BTC_INST_ID,
+                "bar": "1H",
+                "limit": "3"
+            },
+            retries=2
+        )
+
+        for row in rows_from_response(data):
+            if (
+                len(row) >= 9 and
+                str(row[8]) == "1" and
+                int(safe_float(row[0])) == expected_ts
+            ):
+                confirmed = True
+                break
+
+        if confirmed:
+            break
+
+        if time.time() >= deadline:
+            break
+
+        time.sleep(3)
+
+    if not confirmed:
+        bump("candle_not_confirmed")
+        logger.warning(
+            "CANDLE SYNC | candle not confirmed in time, "
+            "falling back to the previous closed candle"
+        )
+        return expected_close - hour
+
+    logger.info(
+        "CANDLE SYNC | confirmed | %.1f sec after candle close",
+        (utc_now_ms() - expected_close) / 1000.0
+    )
+
+    return expected_close
+
+
+def format_ref_time(ms):
+    utc = pd.Timestamp(int(ms), unit="ms", tz="UTC")
+    tehran = utc + pd.Timedelta(hours=3, minutes=30)
+
+    return f"{tehran:%H:%M} Tehran | {utc:%H:%M} UTC"
+
+
+def write_diagnostics_csv(diag_counts, analyzed):
+    try:
+        run_utc = time.strftime(
+            "%Y-%m-%d %H:%M:%S",
+            time.gmtime()
+        )
+
+        rows = [
+            {
+                "run_utc": run_utc,
+                "section": "RUN",
+                "key": "analyzed",
+                "count": analyzed
+            }
+        ]
+
+        if SCAN_REF_MS:
+            rows.append({
+                "run_utc": run_utc,
+                "section": "RUN",
+                "key": "candle_close_ms",
+                "count": int(SCAN_REF_MS)
+            })
+
+        if SCAN_LAG_SEC is not None:
+            rows.append({
+                "run_utc": run_utc,
+                "section": "RUN",
+                "key": "scan_lag_s",
+                "count": round(SCAN_LAG_SEC, 1)
+            })
+
+        for key, value in sorted(STATS.items()):
+            rows.append({
+                "run_utc": run_utc,
+                "section": "REJECT",
+                "key": key,
+                "count": value
+            })
+
+        for key, value in sorted(diag_counts.items()):
+            rows.append({
+                "run_utc": run_utc,
+                "section": key.split(".")[0],
+                "key": key,
+                "count": value
+            })
+
+        pd.DataFrame(rows, dtype=object).to_csv(DIAG_FILE, index=False)
+
+        logger.info("DIAGNOSTICS CSV WRITTEN: %s", DIAG_FILE)
+
+    except Exception as exc:
+        logger.warning("DIAGNOSTICS CSV ERROR: %s", exc)
 
 
 # =========================================================
@@ -2970,6 +3278,25 @@ def main():
         "WEEKLY CANDLES = DISABLED (DISPLAY FROM DAILY)"
     )
     logger.info("=" * 65)
+
+    global SCAN_LAG_SEC, SCAN_REF_MS
+
+    try:
+        SCAN_REF_MS = wait_for_candle_close()
+    except Exception as exc:
+        logger.warning("CANDLE SYNC ERROR: %s", exc)
+
+        SCAN_REF_MS = (
+            (utc_now_ms() // TF_MS["1H"]) * TF_MS["1H"]
+        )
+
+    SCAN_LAG_SEC = (utc_now_ms() - SCAN_REF_MS) / 1000.0
+
+    logger.info(
+        "REFERENCE TIME | candle close = %s | scan lag = %.1f s",
+        format_ref_time(SCAN_REF_MS),
+        SCAN_LAG_SEC
+    )
 
     try:
         btc = calculate_btc_regime()
@@ -3077,17 +3404,24 @@ def main():
                     below_strength += 1
                     continue
 
-                signal_string = "+".join(signals)
+                # Only signals not already sent for this candle.
+                if DEDUPE_BY_CANDLE:
+                    new_signals = [
+                        signal for signal in signals
+                        if make_key(
+                            symbol,
+                            result["candle_ts"],
+                            signal
+                        ) not in logged_keys
+                    ]
 
-                key = make_key(
-                    symbol,
-                    result["candle_ts"],
-                    signal_string
-                )
+                    if not new_signals:
+                        duplicates += 1
+                        continue
 
-                if DEDUPE_BY_CANDLE and key in logged_keys:
-                    duplicates += 1
-                    continue
+                    result["all_signals"] = list(signals)
+                    result["signals"] = new_signals
+                    signals = new_signals
 
                 for signal in signals:
                     signal_summary[signal] += 1
@@ -3137,7 +3471,15 @@ def main():
                         delivery="sent"
                     )
 
-                    logged_keys.add(key)
+                    for signal in signals:
+                        logged_keys.add(
+                            make_key(
+                                symbol,
+                                result["candle_ts"],
+                                signal
+                            )
+                        )
+
                     sent += 1
 
                 else:
@@ -3201,7 +3543,14 @@ def main():
             count
         )
 
+    logger.info("REJECTION REASONS: %s", dict(STATS))
+
     print_diagnostic_report(
+        diag_counts,
+        analyzed
+    )
+
+    write_diagnostics_csv(
         diag_counts,
         analyzed
     )
