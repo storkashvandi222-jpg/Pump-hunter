@@ -2281,6 +2281,37 @@ def build_telegram_message(symbol, result):
 
     candle_line = format_candle_line(result) or ""
 
+    # --- سیگنال‌های ۲۴ ساعت گذشته‌ی همین ارز ---
+    history = result.get("history_24h") or []
+
+    if history:
+        history_lines = []
+
+        for item in history[:HISTORY_24H_MAX_LINES]:
+            pct = item.get("change_pct")
+            pct_text = ""
+
+            if pct is not None:
+                pct_emoji = (
+                    "🟢" if pct > 0 else "🔴" if pct < 0 else "⚪"
+                )
+                pct_text = f"  → اکنون {pct_emoji} {pct:+.2f}%"
+
+            history_lines.append(
+                f"• {item['time_tehran']} | {item['signals']} | "
+                f"<code>{format_price(item['price'])}</code>{pct_text}"
+            )
+
+        extra = len(history) - HISTORY_24H_MAX_LINES
+
+        if extra > 0:
+            history_lines.append(f"… و {extra} سیگنال دیگر")
+
+        history_text = "\n".join(history_lines)
+
+    else:
+        history_text = "🆕 سیگنالی در ۲۴ ساعت گذشته نبوده"
+
     lines = [
         f"🪙 <b>{symbol}</b>",
         "━━━━━━━━━━━━━━━━━━",
@@ -2306,6 +2337,9 @@ def build_telegram_message(symbol, result):
         "",
         "🔄 <b>Price Change:</b>",
         price_change_text,
+        "",
+        "🕓 <b>۲۴ ساعت گذشته:</b>",
+        history_text,
         "",
         f"<i>{VERSION}</i>"
     ]
@@ -2837,6 +2871,87 @@ def calculate_repeat_price_changes(symbol, result):
             ) * 100.0
 
     return previous_info
+
+
+HISTORY_24H_MAX_LINES = 8
+
+
+def get_symbol_history_24h(symbol, currenth_price):
+    """Signals already SENT for this symbol in the last 24h
+    (read from signals_log.csv, before the current one is logged).
+    Returns a list, newest first:
+    {time_tehran, signals, price, change_pct}"""
+    df = load_log()
+
+    if df.empty:
+        return []
+
+    try:
+        rows = df[
+            (df["symbol"].astype(str) == symbol) &
+            (df["delivery"].astype(str).str.lower() == "sent")
+        ].copy()
+
+        if rows.empty:
+            return []
+
+        rows["h_logged"] = pd.to_datetime(
+            rows["logged_at"], errors="coerce", utc=True
+        )
+        rows["h_price"] = pd.to_numeric(
+            rows["price"], errors="coerce"
+        )
+        rows["h_cts"] = pd.to_numeric(
+            rows["candle_ts"], errors="coerce"
+        )
+
+        cutoff = (
+            pd.Timestamp.now(tz="UTC") - pd.Timedelta(hours=24)
+        )
+
+        rows = rows[
+            rows["h_logged"].notna() &
+            (rows["h_logged"] >= cutoff) &
+            (rows["h_price"] > 0)
+        ].sort_values("h_logged", ascending=False)
+
+        history = []
+
+        for row in rows.itertuples():
+            if pd.notna(row.h_cts):
+                when = pd.Timestamp(
+                    int(row.h_cts) + TF_MS["1H"],
+                    unit="ms",
+                    tz="UTC"
+                )
+            else:
+                when = row.h_logged
+
+            tehran = when + pd.Timedelta(hours=3, minutes=30)
+
+            change_pct = None
+            if currenth_price and currenth_price > 0:
+                change_pct = (
+                    (currenth_price - row.h_price) / row.h_price
+                ) * 100.0
+
+            history.append({
+                "time_tehran": f"{tehran:%H:%M}",
+                "signals": str(row.signals).replace("+", " + "),
+                "price": float(row.h_price),
+                "change_pct": change_pct
+            })
+
+        return history
+
+    except Exception as exc:
+        logger.warning(
+            "HISTORY 24H ERROR | %s | %s",
+            symbol,
+            exc
+        )
+
+        return []
 
 
 # =========================================================
@@ -3455,6 +3570,11 @@ def main():
                         symbol,
                         result
                     )
+                )
+
+                result["history_24h"] = get_symbol_history_24h(
+                    symbol,
+                    safe_float(result["price"])
                 )
 
                 message = build_telegram_message(
