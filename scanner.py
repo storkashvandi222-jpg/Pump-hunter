@@ -2155,51 +2155,30 @@ def build_telegram_message(symbol, result):
     signals = result["signals"]
     strength = int(result["strength"])
 
-    repeat_counts = result.get(
-        "repeat_24h",
-        {}
-    )
-
+    # --- بخش سیگنال‌ها ---
     signal_lines = []
-
     for signal in signals:
         if signal == "EARLY":
-            label = (
-                result.get("early_grade") or
-                "EARLY E"
-            )
+            label = result.get("early_grade") or "EARLY E"
         elif signal == "EARLY_2":
             label = "EARLY ⚡"
         else:
             label = signal
-
         signal_lines.append(
-            f"{SIGNAL_EMOJI.get(signal, '🟢')} "
-            f"<b>{label}</b>"
+            f"{SIGNAL_EMOJI.get(signal, '🟢')} <b>{label}</b>"
         )
+    signal_text = " | ".join(signal_lines)
 
-    repeat_text = " | ".join(
-        f"{signal}: {repeat_counts.get(signal, 0)}"
-        for signal in signals
-    )
-
-    repeat_price_info = result.get(
-        "repeat_price_info",
-        {}
-    )
-
-    repeat_price_lines = []
+    # --- بخش تغییر قیمت نسبت به سیگنال قبلی ---
+    repeat_price_info = result.get("repeat_price_info", {})
+    price_change_lines = []
 
     for signal in signals:
         info = repeat_price_info.get(signal, {})
-
-        previous_price = info.get("previous_price")
         change_pct = info.get("change_pct")
+        previous_price = info.get("previous_price")
 
         if previous_price is None or change_pct is None:
-            repeat_price_lines.append(
-                f"{signal}: اولین سیگنال"
-            )
             continue
 
         emoji = (
@@ -2207,57 +2186,46 @@ def build_telegram_message(symbol, result):
             else "🔴" if change_pct < 0
             else "⚪"
         )
-
-        repeat_price_lines.append(
-            f"{signal}: {emoji} {change_pct:+.2f}% "
+        price_change_lines.append(
+            f"{signal}: {emoji} <b>{change_pct:+.2f}%</b> "
             f"(قبلی: {format_price(previous_price)})"
         )
 
-    repeat_price_text = "\n".join(
-        repeat_price_lines
-    )
+    price_change_text = "\n".join(price_change_lines)
+    if not price_change_text:
+        price_change_text = "🆕 اولین سیگنال این کندل"
 
-    change = safe_float(
-        result.get("change_24h")
-    )
-
-    change_emoji = (
-        "🟢" if change >= 0 else "🔴"
-    )
-
-    volume = safe_float(
-        result.get("volume_24h")
-    )
+    # --- اطلاعات حجم و تغییر ۲۴ ساعته ---
+    change = safe_float(result.get("change_24h"))
+    change_emoji = "🟢" if change >= 0 else "🔴"
+    volume = safe_float(result.get("volume_24h"))
 
     lines = [
-        "━━━━━━━━━━━━━━━━━━",
         f"🪙 <b>{symbol}</b>",
         "━━━━━━━━━━━━━━━━━━",
+        signal_text,
         "",
-        "🚀 <b>SIGNAL TYPE</b>",
-        "\n".join(signal_lines),
+        (
+            f"💰 <b>Price:</b> <code>{format_price(result['price'])}</code>"
+            f"  ({change_emoji} {change:+.2f}%)"
+        ),
+        (
+            f"📊 <b>RSI:</b> {result['rsi']:.1f}  |  "
+            f"<b>ADX:</b> {result['adx']:.1f}  |  "
+            f"<b>Vol:</b> {format_volume(volume)}"
+        ),
+        f"💪 <b>Strength:</b> {strength}/100",
         "",
-        f"💰 Price: <code>{format_price(result['price'])}</code>",
-        f"{change_emoji} 24H Change: <b>{change:+.2f}%</b>",
-        f"📦 24H Volume: <b>{format_volume(volume)}</b>",
-        f"📊 RSI: <b>{result['rsi']:.1f}</b>",
-        f"📈 ADX: <b>{result['adx']:.1f}</b>",
-        f"💪 Strength: <b>{strength}/100</b>",
+        (
+            f"📅 <b>TF:</b> 1D {'🟢' if result['bull_1d'] else '🔴'} | "
+            f"4H {'🟢' if result['bull_4h'] else '🔴'} | "
+            f"1W {'🟢' if result['bull_1w'] else '🔴'}"
+        ),
         "",
-        "━━━━━━━━━━━━━━━━━━",
-        "📅 <b>TIMEFRAME STATUS</b>",
-        f"1D: <b>{'🟢' if result['bull_1d'] else '🔴'}</b>",
-        f"4H: <b>{'🟢' if result['bull_4h'] else '🔴'}</b>",
-        f"1W: <b>{'🟢' if result['bull_1w'] else '🔴'}</b>",
+        "🔄 <b>Price Change:</b>",
+        price_change_text,
         "",
-        "🔁 <b>24H SIGNAL REPEATS</b>",
-        f"<code>{repeat_text or 'None'}</code>",
-        "",
-        "📊 <b>PRICE CHANGE VS PREVIOUS SIGNAL</b>",
-        f"<code>{repeat_price_text}</code>",
-        "",
-        f"<i>{VERSION}</i>",
-        "━━━━━━━━━━━━━━━━━━"
+        f"<i>{VERSION}</i>"
     ]
 
     return "\n".join(lines)
