@@ -1,4 +1,3 @@
-
 name: PUMP HUNTER AUTO SCAN
 
 on:
@@ -23,80 +22,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
         with:
+          ref: main
           fetch-depth: 0
 
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-
-      - name: Install requirements
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
-
-      # TELEGRAM SECRETS CHECK
-      - name: Check Telegram Secrets
-        env:
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-        run: |
-          if [ -n "$TELEGRAM_BOT_TOKEN" ]; then
-            echo "TELEGRAM TOKEN: PRESENT"
-          else
-            echo "TELEGRAM TOKEN: MISSING"
-          fi
-
-          if [ -n "$TELEGRAM_CHAT_ID" ]; then
-            echo "TELEGRAM CHAT ID: PRESENT"
-          else
-            echo "TELEGRAM CHAT ID: MISSING"
-          fi
-
-      # RUN SCANNER
-      - name: Run PUMP HUNTER scanner
-        env:
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-        run: python scanner.py
-
-      # UPLOAD DIAGNOSTICS
-      - name: Upload diagnostics CSV
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: pump-hunter-diagnostics
-          path: diagnostics.csv
-          if-no-files-found: ignore
-          retention-days: 14
-
-      # SAVE SIGNAL HISTORY AND STATE
-      - name: Save scanner data
-        if: always()
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-
-          if [ -f signals_log.csv ]; then
-            git add signals_log.csv
-            echo "signals_log.csv found."
-          else
-            echo "signals_log.csv not found."
-          fi
-
-          if [ -f signal_state.json ]; then
-            git add signal_state.json
-            echo "signal_state.json found."
-          fi
-
-          if ! git diff --cached --quiet; then
-            git commit -m "Update pump hunter scanner data"
-
-            for i in 1 2 3; do
-              git pull --rebase --autostash origin main && git push origin HEAD:main && break
-              echo "push retry $i"
-              sleep 3
-            done
-          else
-            echo "No scanner data changes."
-          fi
