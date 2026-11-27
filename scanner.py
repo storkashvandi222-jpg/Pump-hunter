@@ -2267,8 +2267,14 @@ TAG_HIGH_QUALITY = "HQ"
 TAG_RSI_HIGH = "RSI75"
 TAG_WEAK_EARLY = "WEAK_EARLY"
 TAG_LOW_VOL = "LOWVOL"
+TAG_STAR2 = "STAR2"
+TAG_FIRST = "FIRST"
+
+STRONG_SIGNALS = {"PUMP", "HUNTER", "BOS BUY", "RANGE BREAK", "BO"}
 
 TAG_LABELS = {
+    TAG_STAR2: "⭐⭐ ستارهٔ ویژه (حجم ≥ 2x، RSI ≤ 75، سیگنال قوی، قدرت ≥ 60)",
+    TAG_FIRST: "🆕 اولین سیگنال این ارز در ۲۴ ساعت",
     TAG_HIGH_QUALITY: "⭐ کیفیت بالا (حجم ≥ 2x و RSI ≤ 75)",
     TAG_RSI_HIGH: "⚠️ RSI بالای ۷۵",
     TAG_WEAK_EARLY: "🔸 EARLY ضعیف (فقط EARLY، حجم کم)",
@@ -2284,8 +2290,20 @@ def compute_tags(result):
 
     tags = []
 
-    if rvol >= 2.0 and 0 < rsi <= 75:
+    is_hq = rvol >= 2.0 and 0 < rsi <= 75
+
+    if is_hq:
         tags.append(TAG_HIGH_QUALITY)
+
+    if (
+        is_hq
+        and signals & STRONG_SIGNALS
+        and strength >= 60
+    ):
+        tags.append(TAG_STAR2)
+
+    if "history_24h" in result and not result.get("history_24h"):
+        tags.append(TAG_FIRST)
 
     if rsi > 75:
         tags.append(TAG_RSI_HIGH)
@@ -2325,6 +2343,9 @@ def build_telegram_message(symbol, result):
     repeat_price_info = result.get("repeat_price_info", {})
     price_change_lines = []
 
+    merged = {}
+    order = []
+
     for signal in signals:
         info = repeat_price_info.get(signal, {})
         change_pct = info.get("change_pct")
@@ -2333,13 +2354,23 @@ def build_telegram_message(symbol, result):
         if previous_price is None or change_pct is None:
             continue
 
+        key = (round(change_pct, 4), previous_price)
+
+        if key not in merged:
+            merged[key] = []
+            order.append(key)
+
+        merged[key].append(signal)
+
+    for key in order:
+        change_pct, previous_price = key
         emoji = (
             "🟢" if change_pct > 0
             else "🔴" if change_pct < 0
             else "⚪"
         )
         price_change_lines.append(
-            f"{signal}: {emoji} <b>{change_pct:+.2f}%</b> "
+            f"{' + '.join(merged[key])}: {emoji} <b>{change_pct:+.2f}%</b> "
             f"(قبلی: {format_price(previous_price)})"
         )
 
@@ -2354,9 +2385,10 @@ def build_telegram_message(symbol, result):
 
     candle_line = format_candle_line(result) or ""
 
-    tag_text = "\n".join(
-        TAG_LABELS[t] for t in compute_tags(result)
-    )
+    _tags = compute_tags(result)
+    if TAG_STAR2 in _tags and TAG_HIGH_QUALITY in _tags:
+        _tags.remove(TAG_HIGH_QUALITY)  # فقط ستارهٔ بالاتر نمایش داده شود
+    tag_text = "\n".join(TAG_LABELS[t] for t in _tags)
 
     # --- سیگنال‌های ۲۴ ساعت گذشته‌ی همین ارز ---
     history = result.get("history_24h") or []
