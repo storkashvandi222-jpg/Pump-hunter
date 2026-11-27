@@ -1788,9 +1788,9 @@ def main():
 
 if __name__ == "__main__":
     main()
-```
 
-```pine
+
+pine
 //@version=5
 indicator("1+2+BP (Combined Final + Hunter)", shorttitle="1+2+BP+H", overlay=true, max_labels_count=500, max_lines_count=500, max_boxes_count=100, max_bars_back=5000)
 grpGeneral = "GENERAL"
