@@ -227,7 +227,7 @@ LOG_COLUMNS = [
     "stop", "tp1", "tp2",
     "r1h", "r4h", "r24h", "mfe", "mae",
     "status", "delivery",
-    "candle_time", "scan_lag_s", "tag"
+    "candle_time", "scan_lag_s", "tag", "inst_category"
 ]
 
 # =========================================================
@@ -390,6 +390,30 @@ def make_key(symbol, candle_ts, signals):
 # OKX MARKET DATA
 # =========================================================
 
+# OKX instCategory: 1 crypto, 3 stocks, 4 commodities, 5 forex, 6 bonds
+INST_CATEGORY = {}
+
+INST_CATEGORY_NAMES = {
+    "1": "crypto",
+    "3": "stock/ETF",
+    "4": "commodity",
+    "5": "forex",
+    "6": "bond",
+}
+
+INST_CATEGORY_LABELS_FA = {
+    "3": "📈 سهام/ETF",
+    "4": "🛢 کامودیتی",
+    "5": "💱 فارکس",
+    "6": "🏦 اوراق",
+}
+
+
+def inst_category_name(symbol):
+    raw = str(INST_CATEGORY.get(symbol, "") or "")
+    return INST_CATEGORY_NAMES.get(raw, raw)
+
+
 def get_okx_usdt_swaps():
     data = get_json(
         f"{OKX_BASE}/api/v5/public/instruments",
@@ -408,6 +432,14 @@ def get_okx_usdt_swaps():
             is_allowed_crypto_swap(inst_id)
         ):
             symbols.append(inst_id)
+            INST_CATEGORY[inst_id] = str(
+                item.get("instCategory", "") or ""
+            )
+
+    logger.info(
+        "INSTRUMENT CATEGORIES: %s",
+        dict(Counter(INST_CATEGORY.values()))
+    )
 
     logger.info(
         "ACTIVE CRYPTO USDT SWAPS: %s",
@@ -2234,11 +2266,13 @@ def format_candle_line(result):
 TAG_HIGH_QUALITY = "HQ"
 TAG_RSI_HIGH = "RSI75"
 TAG_WEAK_EARLY = "WEAK_EARLY"
+TAG_LOW_VOL = "LOWVOL"
 
 TAG_LABELS = {
     TAG_HIGH_QUALITY: "⭐ کیفیت بالا (حجم ≥ 2x و RSI ≤ 75)",
     TAG_RSI_HIGH: "⚠️ RSI بالای ۷۵",
     TAG_WEAK_EARLY: "🔸 EARLY ضعیف (فقط EARLY، حجم کم)",
+    TAG_LOW_VOL: "🔻 حجم خیلی کم (زیر 0.8x)",
 }
 
 
@@ -2262,6 +2296,9 @@ def compute_tags(result):
 
     if only_early and rvol < 1.5 and strength < 80:
         tags.append(TAG_WEAK_EARLY)
+
+    if 0 < rvol < 0.8:
+        tags.append(TAG_LOW_VOL)
 
     return tags
 
@@ -2352,8 +2389,13 @@ def build_telegram_message(symbol, result):
     else:
         history_text = "🆕 سیگنالی در ۲۴ ساعت گذشته نبوده"
 
+    cat_label = INST_CATEGORY_LABELS_FA.get(
+        str(INST_CATEGORY.get(symbol, "") or ""), ""
+    )
+    title = f"🪙 <b>{symbol}</b>" + (f"  {cat_label}" if cat_label else "")
+
     lines = [
-        f"🪙 <b>{symbol}</b>",
+        title,
         "━━━━━━━━━━━━━━━━━━",
         signal_text,
         "",
@@ -2682,7 +2724,8 @@ def build_log_row(symbol, result, delivery):
             round(SCAN_LAG_SEC, 1)
             if SCAN_LAG_SEC is not None else ""
         ),
-        "tag": ",".join(compute_tags(result))
+        "tag": ",".join(compute_tags(result)),
+        "inst_category": inst_category_name(symbol)
     }
 
 
