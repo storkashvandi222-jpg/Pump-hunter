@@ -2,6 +2,7 @@
 name: PUMP HUNTER AUTO SCAN
 
 on:
+  workflow_dispatch:
   schedule:
     - cron: "5 * * * *"
 
