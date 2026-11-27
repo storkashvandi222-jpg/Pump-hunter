@@ -227,7 +227,7 @@ LOG_COLUMNS = [
     "stop", "tp1", "tp2",
     "r1h", "r4h", "r24h", "mfe", "mae",
     "status", "delivery",
-    "candle_time", "scan_lag_s"
+    "candle_time", "scan_lag_s", "tag"
 ]
 
 # =========================================================
@@ -2230,6 +2230,42 @@ def format_candle_line(result):
     )
 
 
+# --- برچسب‌های کیفیت (فقط نمایش و ثبت؛ هیچ سیگنالی حذف نمی‌شود) ---
+TAG_HIGH_QUALITY = "HQ"
+TAG_RSI_HIGH = "RSI75"
+TAG_WEAK_EARLY = "WEAK_EARLY"
+
+TAG_LABELS = {
+    TAG_HIGH_QUALITY: "⭐ کیفیت بالا (حجم ≥ 2x و RSI ≤ 75)",
+    TAG_RSI_HIGH: "⚠️ RSI بالای ۷۵",
+    TAG_WEAK_EARLY: "🔸 EARLY ضعیف (فقط EARLY، حجم کم)",
+}
+
+
+def compute_tags(result):
+    signals = set(result.get("signals") or [])
+    rvol = safe_float(result.get("rvol"))
+    rsi = safe_float(result.get("rsi"))
+    strength = safe_float(result.get("strength"))
+
+    tags = []
+
+    if rvol >= 2.0 and 0 < rsi <= 75:
+        tags.append(TAG_HIGH_QUALITY)
+
+    if rsi > 75:
+        tags.append(TAG_RSI_HIGH)
+
+    only_early = bool(signals) and signals.issubset(
+        {"EARLY", "EARLY_2"}
+    )
+
+    if only_early and rvol < 1.5 and strength < 80:
+        tags.append(TAG_WEAK_EARLY)
+
+    return tags
+
+
 def build_telegram_message(symbol, result):
     signals = result["signals"]
     strength = int(result["strength"])
@@ -2281,6 +2317,10 @@ def build_telegram_message(symbol, result):
 
     candle_line = format_candle_line(result) or ""
 
+    tag_text = "\n".join(
+        TAG_LABELS[t] for t in compute_tags(result)
+    )
+
     # --- سیگنال‌های ۲۴ ساعت گذشته‌ی همین ارز ---
     history = result.get("history_24h") or []
 
@@ -2327,6 +2367,7 @@ def build_telegram_message(symbol, result):
             f"<b>Vol:</b> {safe_float(result.get('rvol')):.2f}x"
         ),
         f"💪 <b>Strength:</b> {strength}/100",
+        *([tag_text] if tag_text else []),
         candle_line,
         "",
         (
@@ -2640,7 +2681,8 @@ def build_log_row(symbol, result, delivery):
         "scan_lag_s": (
             round(SCAN_LAG_SEC, 1)
             if SCAN_LAG_SEC is not None else ""
-        )
+        ),
+        "tag": ",".join(compute_tags(result))
     }
 
 
