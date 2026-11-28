@@ -2262,7 +2262,7 @@ def format_candle_line(result):
     )
 
 
-# --- برچسب‌های کیفیت (فقط نمایش و ثبت؛ هیچ سیگنالی حذف نمی‌شود) ---
+# --- برچسب‌های کیفیت و نمایش ستاره/خطر در تلگرام (فقط نمایش و ثبت؛ هیچ سیگنالی حذف نمی‌شود) ---
 TAG_HIGH_QUALITY = "HQ"
 TAG_RSI_HIGH = "RSI75"
 TAG_WEAK_EARLY = "WEAK_EARLY"
@@ -2319,6 +2319,61 @@ def compute_tags(result):
         tags.append(TAG_LOW_VOL)
 
     return tags
+
+
+def build_telegram_stars_and_risk_lines(result):
+    """فقط برای نمایش بصری ستاره و هشدار خطر در پیام تلگرام؛ هیچ سیگنالی را حذف نمی‌کند."""
+    signals = set(result.get("signals") or [])
+    strength = int(safe_float(result.get("strength")))
+    rsi = safe_float(result.get("rsi"))
+    rvol = safe_float(result.get("rvol"))
+    adx = safe_float(result.get("adx"))
+    htf_score = int(safe_float(result.get("htf_score")))
+    dist_support = safe_float(result.get("dist_to_support_pct"), np.nan)
+    res_status = str(result.get("res_status") or "NO")
+
+    risk_reasons = []
+
+    if rsi > 75:
+        risk_reasons.append(f"RSI بالا ({rsi:.1f})")
+
+    if 0 < rvol < 0.8:
+        risk_reasons.append(f"حجم پایین ({rvol:.2f}x)")
+
+    if res_status in ("Week", "Month", "Year"):
+        res_fa = {"Week": "هفتگی", "Month": "ماهانه", "Year": "سالانه"}.get(res_status, res_status)
+        risk_reasons.append(f"مقاومت {res_fa}")
+
+    if np.isfinite(dist_support) and dist_support >= 18.0:
+        risk_reasons.append(f"فاصله زیاد تا حمایت ({dist_support:.1f}%)")
+
+    if htf_score == 0 and adx < 20 and not (signals & {"HUNTER", "PUMP"}):
+        risk_reasons.append(f"روند بالاتر ضعیف و ADX پایین ({adx:.1f})")
+
+    has_strong_signal = bool(signals & STRONG_SIGNALS)
+
+    if (
+        strength >= 70
+        and has_strong_signal
+        and rvol >= 1.5
+        and rsi <= 72
+        and len(risk_reasons) == 0
+    ):
+        star_line = "⭐⭐⭐ <b>وضعیت: سیگنال خیلی قوی</b>"
+    elif (
+        strength >= 50
+        and (has_strong_signal or rvol >= 1.2)
+        and rsi <= 75
+    ):
+        star_line = "⭐⭐ <b>وضعیت: سیگنال قوی</b>"
+    else:
+        star_line = "⭐ <b>وضعیت: سیگنال معمولی</b>"
+
+    if risk_reasons:
+        risk_line = f"⚠️ <b>وضعیت پرریسک:</b> {' | '.join(risk_reasons)}"
+        return [star_line, risk_line]
+
+    return [star_line]
 
 
 def build_telegram_message(symbol, result):
@@ -2385,6 +2440,8 @@ def build_telegram_message(symbol, result):
 
     candle_line = format_candle_line(result) or ""
 
+    rating_lines = build_telegram_stars_and_risk_lines(result)
+
     _tags = compute_tags(result)
     if TAG_STAR2 in _tags and TAG_HIGH_QUALITY in _tags:
         _tags.remove(TAG_HIGH_QUALITY)  # فقط ستارهٔ بالاتر نمایش داده شود
@@ -2429,6 +2486,7 @@ def build_telegram_message(symbol, result):
     lines = [
         title,
         "━━━━━━━━━━━━━━━━━━",
+        *rating_lines,
         signal_text,
         "",
         (
