@@ -1,4 +1,4 @@
-name: BACKTEST HUNTER
+name: BACKTEST SIGNALS
 
 on:
   workflow_dispatch:
@@ -9,7 +9,7 @@ permissions:
 jobs:
   backtest:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -26,15 +26,15 @@ jobs:
           python -m pip install --upgrade pip
           pip install requests pandas numpy
 
-      - name: Run HUNTER backtest
-        run: python backtest_hunter.py --top 100 --candles 1500 --inst BOTH
+      - name: Run signals backtest
+        run: python backtest_signals.py --top 100 --candles 1500 --inst BOTH
 
       - name: Upload report
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: backtest-hunter-report
+          name: backtest-signals-report
           path: |
-            backtest_hunter.md
-            hunter_events.csv
+            backtest_signals.md
+            signal_events.csv
           if-no-files-found: ignore
