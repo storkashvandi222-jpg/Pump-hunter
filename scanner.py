@@ -25,7 +25,7 @@ MATCH_INDICATOR_MODE = os.getenv("MATCH_INDICATOR_MODE", "1" if TV_PARITY_MODE e
 # DATA SETTINGS
 # =========================================================
 
-SCAN_TOP = int(os.getenv("SCAN_TOP", "200"))
+SCAN_TOP = int(os.getenv("SCAN_TOP", "400"))
 OHLC_LIMIT = 300
 DAILY_LIMIT = 120
 MIN_CANDLES_1H = 220
