@@ -250,6 +250,9 @@ def get_okx_usdt_swaps():
     symbols = []
     for item in rows_from_response(data):
         inst_id = item.get("instId", "")
+        cat = str(item.get("instCategory", "") or "")
+        if cat in ("3", "4", "5", "6"):  # skip stocks/ETF, commodities, forex, bonds
+            continue
         if (inst_id.endswith("-USDT-SWAP") and item.get("settleCcy") == "USDT" and item.get("state") == "live" and is_allowed_crypto_swap(inst_id)):
             symbols.append(inst_id)
             INST_CATEGORY[inst_id] = str(item.get("instCategory", "") or "")
