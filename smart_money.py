@@ -66,6 +66,15 @@ MIN_CLOSE_POSITION = 0.60
 
 BREAKOUT_MIN_RVOL = 1.35
 
+# تنظیمات موتور شروع مومنتوم صعودی (EARLY_MOMENTUM)
+EARLY_MOM_MIN_RVOL = float(os.getenv("EARLY_MOM_MIN_RVOL", "1.15"))
+EARLY_MOM_MAX_RVOL = float(os.getenv("EARLY_MOM_MAX_RVOL", "3.50"))
+EARLY_MOM_MIN_CLOSE_POS = float(os.getenv("EARLY_MOM_MIN_CLOSE_POS", "0.65"))
+EARLY_MOM_RSI_MIN = float(os.getenv("EARLY_MOM_RSI_MIN", "50.0"))
+EARLY_MOM_RSI_MAX = float(os.getenv("EARLY_MOM_RSI_MAX", "72.0"))
+EARLY_MOM_MAX_GAIN_5B_PCT = float(os.getenv("EARLY_MOM_MAX_GAIN_5B_PCT", "12.0"))
+EARLY_MOM_REQUIRE_4H_BULL = os.getenv("EARLY_MOM_REQUIRE_4H_BULL", "1").strip() == "1"
+
 # =========================================================
 # RISK SETTINGS
 # =========================================================
@@ -1020,7 +1029,7 @@ def analyze_resistance_context(df_1h, df_1d):
 
 
 # =========================================================
-# THREE INDEPENDENT ENGINES (REVERSAL, CONTINUATION, BREAKOUT)
+# ENGINES (REVERSAL, CONTINUATION, BREAKOUT, EARLY_MOMENTUM)
 # =========================================================
 
 def reversal_engine(df):
@@ -1094,11 +1103,87 @@ def breakout_engine(df):
     }
 
 
-def run_engines(df):
+def early_momentum_engine(df, htf=None):
+    """
+    موتور تشخیص شروع مومنتوم صعودی روی آخرین کندل بسته‌شده 1H:
+    - کندل سبز با close_position قوی
+    - RVOL در بازه سالم و کنترل‌شده
+    - RSI در محدوده سالم (جلوگیری از خرید در اوج کشیدگی)
+    - جلوگیری از ورود پس از رشد تند ۵ کندل اخیر
+    - ساختار HL یا شکست سقف قبلی / BOS
+    - هم‌راستایی 4H (در صورت فعال بودن EARLY_MOM_REQUIRE_4H_BULL)
+    """
+    if df is None or len(df) < 10:
+        return {"active": False, "trigger": None, "gain_5b_pct": 0.0, "name": "EARLY_MOMENTUM"}
+
+    current = df.iloc[-1]
+    previous = df.iloc[-2]
+    ref_5 = df.iloc[-6] if len(df) >= 6 else df.iloc[0]
+
+    o_now = safe_float(current["open"])
+    c_now = safe_float(current["close"])
+    h_prev = safe_float(previous["high"])
+    c_5 = safe_float(ref_5["close"])
+
+    if o_now <= 0 or c_now <= 0 or c_5 <= 0:
+        return {"active": False, "trigger": None, "gain_5b_pct": 0.0, "name": "EARLY_MOMENTUM"}
+
+    rvol_val = safe_float(current["rvol"])
+    rsi_val = safe_float(current["rsi"])
+    close_pos_val = safe_float(current["close_position"], 0.5)
+
+    is_green = c_now > o_now
+    close_pos_ok = close_pos_val >= EARLY_MOM_MIN_CLOSE_POS
+    rvol_ok = (EARLY_MOM_MIN_RVOL <= rvol_val <= EARLY_MOM_MAX_RVOL)
+    rsi_ok = (EARLY_MOM_RSI_MIN <= rsi_val <= EARLY_MOM_RSI_MAX)
+
+    gain_5b_pct = ((c_now - c_5) / c_5) * 100.0
+    not_overextended = gain_5b_pct <= EARLY_MOM_MAX_GAIN_5B_PCT
+
+    has_hl = detect_higher_low(df)
+    has_bos = bool(detect_bos(df).get("active"))
+    broke_prev_high = c_now > h_prev
+    struct_ok = bool(has_hl or has_bos or broke_prev_high)
+
+    h4_bull = bool(htf.get("h4_bull", True)) if isinstance(htf, dict) else True
+    htf_ok = h4_bull if EARLY_MOM_REQUIRE_4H_BULL else (int(htf.get("htf_score", 1)) >= 1 if isinstance(htf, dict) else True)
+
+    active = bool(
+        is_green
+        and close_pos_ok
+        and rvol_ok
+        and rsi_ok
+        and not_overextended
+        and struct_ok
+        and htf_ok
+    )
+
+    trigger = None
+    if active:
+        if has_bos or broke_prev_high:
+            trigger = "BREAK_INIT"
+        elif has_hl:
+            trigger = "HL_MOMENTUM"
+        else:
+            trigger = "MOMENTUM"
+
+    return {
+        "active": active,
+        "trigger": trigger,
+        "gain_5b_pct": round(gain_5b_pct, 2),
+        "has_hl": has_hl,
+        "has_bos": has_bos,
+        "broke_prev_high": broke_prev_high,
+        "name": "EARLY_MOMENTUM"
+    }
+
+
+def run_engines(df, htf=None):
     return {
         "REVERSAL": reversal_engine(df),
         "CONTINUATION": continuation_engine(df),
-        "BREAKOUT": breakout_engine(df)
+        "BREAKOUT": breakout_engine(df),
+        "EARLY_MOMENTUM": early_momentum_engine(df, htf=htf),
     }
 
 
@@ -1695,7 +1780,16 @@ def calculate_technical_score(df, engine_results, htf, res_ctx):
     close_pos = safe_float(current["close_position"])
 
     active_engines = [name for name, res in engine_results.items() if res.get("active")]
-    engine_pts = min(len(active_engines) * 12, 24)
+    base_engine_pts = min(len(active_engines) * 12, 24)
+
+    early_mom_res = engine_results.get("EARLY_MOMENTUM") or {}
+    early_mom_pts = 0
+    if early_mom_res.get("active"):
+        trigger = early_mom_res.get("trigger")
+        early_mom_pts = 15 if trigger == "BREAK_INIT" else 12
+        reasons.append(f"[+{early_mom_pts}] شروع مومنتوم صعودی ({trigger or 'EARLY_MOMENTUM'})")
+
+    engine_pts = min(base_engine_pts + early_mom_pts, 32)
     score += engine_pts
     reasons.append(f"[+{engine_pts}] موتورهای فعال: {', '.join(active_engines)}")
 
@@ -2287,13 +2381,13 @@ def analyze_symbol(
             _inc_stat(stats, stats_lock, "dropped_max_rsi")
             return None
 
-        engines = run_engines(df_1h)
+        htf = analyze_higher_timeframes(df_4h, df_1d)
+        engines = run_engines(df_1h, htf=htf)
         active = [name for name, value in engines.items() if value.get("active")]
         if not active:
             _inc_stat(stats, stats_lock, "dropped_no_active_engine")
             return None
 
-        htf = analyze_higher_timeframes(df_4h, df_1d)
         res_ctx = analyze_resistance_context(df_1h, df_1d)
         smc_snap = get_smc_snapshot(df_1h, idx=-1)
 
