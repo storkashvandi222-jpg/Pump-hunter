@@ -1,8 +1,8 @@
 {
   "oi": {
     "LIT-USDT-SWAP": {
-      "value": 9599596.0,
-      "timestamp": 1796065303510,
+      "value": 9594426.0,
+      "timestamp": 1796068667991,
       "unit": "oiCcy"
     },
     "USELESS-USDT-SWAP": {
@@ -291,8 +291,8 @@
       "unit": "oiCcy"
     },
     "NES-USDT-SWAP": {
-      "value": 7869950.0,
-      "timestamp": 1796065315748,
+      "value": 8054930.0,
+      "timestamp": 1796068679662,
       "unit": "oiCcy"
     }
   },
@@ -319,7 +319,8 @@
     "TQQQ-USDT-SWAP:1796058000000": true,
     "PUMP-USDT-SWAP:1796058000000": true,
     "MRVL-USDT-SWAP:1796058000000": true,
-    "NES-USDT-SWAP:1796061600000": true
+    "NES-USDT-SWAP:1796061600000": true,
+    "LIT-USDT-SWAP:1796061600000": true
   },
   "tracked_signals": [
     {
@@ -858,6 +859,30 @@
       "stop": 0.26487282046600746,
       "tp1": 0.3201907693009887,
       "tp2": 0.35338153860197746,
+      "rr_ratio": 3.0,
+      "mfe_pct": 0.0,
+      "mae_pct": 0.0,
+      "ret_1h_pct": null,
+      "ret_4h_pct": null,
+      "ret_12h_pct": null,
+      "ret_24h_pct": null,
+      "tp1_hit": false,
+      "tp2_hit": false,
+      "sl_hit": false,
+      "status": "OPEN",
+      "outcome": "PENDING",
+      "exit_price": null,
+      "exit_ts": null,
+      "bars_elapsed": 0
+    },
+    {
+      "signal_id": "LIT-USDT-SWAP:1796061600000",
+      "symbol": "LIT-USDT-SWAP",
+      "entry_candle_ts": 1796061600000,
+      "entry_price": 2.8608,
+      "stop": 2.7617220337725543,
+      "tp1": 3.009416949341168,
+      "tp2": 3.1580338986823366,
       "rr_ratio": 3.0,
       "mfe_pct": 0.0,
       "mae_pct": 0.0,
