@@ -61,8 +61,8 @@
       "unit": "oiCcy"
     },
     "SKY-USDT-SWAP": {
-      "value": 37928800.0,
-      "timestamp": 1796047328763,
+      "value": 37867600.0,
+      "timestamp": 1796048490012,
       "unit": "oiCcy"
     },
     "GRAM-USDT-SWAP": {
@@ -76,8 +76,8 @@
       "unit": "oiCcy"
     },
     "CAP-USDT-SWAP": {
-      "value": 50486500.0,
-      "timestamp": 1796047321052,
+      "value": 50242100.0,
+      "timestamp": 1796048482414,
       "unit": "oiCcy"
     }
   },

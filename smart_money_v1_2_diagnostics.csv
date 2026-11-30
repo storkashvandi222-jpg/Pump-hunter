@@ -3,3 +3,4 @@
 2026-11-30T12:59:14.012679+00:00,1796036400000,486,124,0,0,0,1,120,0,3,0,no_candles_or_htf=0 | max_rsi=1 | no_engine=120 | low_tech=0 | min_score=3 | errors=0
 2026-11-30T13:02:14.101893+00:00,1796040000000,486,124,3,3,0,2,109,0,10,0,no_candles_or_htf=0 | max_rsi=2 | no_engine=109 | low_tech=0 | min_score=10 | errors=0
 2026-11-30T14:02:11.993915+00:00,1796043600000,486,120,2,2,0,1,117,0,0,0,no_candles_or_htf=0 | max_rsi=1 | no_engine=117 | low_tech=0 | min_score=0 | errors=0
+2026-11-30T14:21:32.614770+00:00,1796043600000,486,120,2,0,0,1,117,0,0,0,no_candles_or_htf=0 | max_rsi=1 | no_engine=117 | low_tech=0 | min_score=0 | errors=0
