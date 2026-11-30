@@ -81,8 +81,8 @@
       "unit": "oiCcy"
     },
     "SKHYNIX-USDT-SWAP": {
-      "value": 48079.36600000002,
-      "timestamp": 1796064233240,
+      "value": 48164.175000000025,
+      "timestamp": 1796064850922,
       "unit": "oiCcy"
     },
     "XAU-USDT-SWAP": {
@@ -146,8 +146,8 @@
       "unit": "oiCcy"
     },
     "CRWV-USDT-SWAP": {
-      "value": 39083.35,
-      "timestamp": 1796064253432,
+      "value": 38950.34,
+      "timestamp": 1796064870471,
       "unit": "oiCcy"
     },
     "KAITO-USDT-SWAP": {
@@ -236,58 +236,58 @@
       "unit": "oiCcy"
     },
     "FARTCOIN-USDT-SWAP": {
-      "value": 19616840.0,
-      "timestamp": 1796064272714,
+      "value": 19640146.0,
+      "timestamp": 1796064888329,
       "unit": "oiCcy"
     },
     "DOGE-USDT-SWAP": {
-      "value": 981327089.9999999,
-      "timestamp": 1796064235767,
+      "value": 982476549.9999996,
+      "timestamp": 1796064853275,
       "unit": "oiCcy"
     },
     "AKE-USDT-SWAP": {
-      "value": 3626378500.0,
-      "timestamp": 1796064241658,
+      "value": 3611064500.0,
+      "timestamp": 1796064859012,
       "unit": "oiCcy"
     },
     "PUMP-USDT-SWAP": {
-      "value": 5919022000.0,
-      "timestamp": 1796064241903,
+      "value": 5940799000.0,
+      "timestamp": 1796064859158,
       "unit": "oiCcy"
     },
     "TQQQ-USDT-SWAP": {
-      "value": 94967.8,
-      "timestamp": 1796064246903,
+      "value": 94964.1,
+      "timestamp": 1796064864039,
       "unit": "oiCcy"
     },
     "ARB-USDT-SWAP": {
-      "value": 91925586.99999999,
-      "timestamp": 1796064249055,
+      "value": 91897960.99999999,
+      "timestamp": 1796064866317,
       "unit": "oiCcy"
     },
     "MRVL-USDT-SWAP": {
-      "value": 36697.670000000006,
-      "timestamp": 1796064257361,
+      "value": 36708.75000000001,
+      "timestamp": 1796064874250,
       "unit": "oiCcy"
     },
     "PENGU-USDT-SWAP": {
-      "value": 1054061700.0,
-      "timestamp": 1796064262493,
+      "value": 1052716500.0,
+      "timestamp": 1796064878494,
       "unit": "oiCcy"
     },
     "CSOPSKHYNIX2L-USDT-SWAP": {
-      "value": 177340.0,
-      "timestamp": 1796064270295,
+      "value": 177051.0,
+      "timestamp": 1796064885857,
       "unit": "oiCcy"
     },
     "DNA-USDT-SWAP": {
-      "value": 7922030.0,
-      "timestamp": 1796064270650,
+      "value": 7914810.0,
+      "timestamp": 1796064887254,
       "unit": "oiCcy"
     },
     "WDC-USDT-SWAP": {
-      "value": 4575.509999999999,
-      "timestamp": 1796064273446,
+      "value": 4575.299999999999,
+      "timestamp": 1796064889368,
       "unit": "oiCcy"
     }
   },
