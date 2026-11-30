@@ -11,8 +11,8 @@
       "unit": "oiCcy"
     },
     "VANA-USDT-SWAP": {
-      "value": 705897.0,
-      "timestamp": 1796043549976,
+      "value": 1172780.4,
+      "timestamp": 1796072506879,
       "unit": "oiCcy"
     },
     "SNXX-USDT-SWAP": {
@@ -51,8 +51,8 @@
       "unit": "oiCcy"
     },
     "LITE-USDT-SWAP": {
-      "value": 6974.580000000001,
-      "timestamp": 1796054010791,
+      "value": 6847.759999999999,
+      "timestamp": 1796072516976,
       "unit": "oiCcy"
     },
     "WIF-USDT-SWAP": {
@@ -101,8 +101,8 @@
       "unit": "oiCcy"
     },
     "SPCX-USDT-SWAP": {
-      "value": 452121.98999999993,
-      "timestamp": 1796053991342,
+      "value": 441963.61000000004,
+      "timestamp": 1796072501093,
       "unit": "oiCcy"
     },
     "KORU-USDT-SWAP": {
@@ -146,8 +146,8 @@
       "unit": "oiCcy"
     },
     "CRWV-USDT-SWAP": {
-      "value": 38950.34,
-      "timestamp": 1796064870471,
+      "value": 44450.6,
+      "timestamp": 1796072514416,
       "unit": "oiCcy"
     },
     "KAITO-USDT-SWAP": {
@@ -186,8 +186,8 @@
       "unit": "oiCcy"
     },
     "BE-USDT-SWAP": {
-      "value": 6907.87,
-      "timestamp": 1796054028914,
+      "value": 7724.179999999999,
+      "timestamp": 1796072526950,
       "unit": "oiCcy"
     },
     "UVXY-USDT-SWAP": {
@@ -251,8 +251,8 @@
       "unit": "oiCcy"
     },
     "PUMP-USDT-SWAP": {
-      "value": 5940799000.0,
-      "timestamp": 1796064859158,
+      "value": 5982879000.0,
+      "timestamp": 1796072506305,
       "unit": "oiCcy"
     },
     "TQQQ-USDT-SWAP": {
@@ -294,6 +294,16 @@
       "value": 8121170.0,
       "timestamp": 1796071059219,
       "unit": "oiCcy"
+    },
+    "STRK-USDT-SWAP": {
+      "value": 113018988.0,
+      "timestamp": 1796072520601,
+      "unit": "oiCcy"
+    },
+    "CRV-USDT-SWAP": {
+      "value": 26014082.0,
+      "timestamp": 1796072528713,
+      "unit": "oiCcy"
     }
   },
   "sent": {
@@ -320,7 +330,10 @@
     "PUMP-USDT-SWAP:1796058000000": true,
     "MRVL-USDT-SWAP:1796058000000": true,
     "NES-USDT-SWAP:1796061600000": true,
-    "LIT-USDT-SWAP:1796061600000": true
+    "LIT-USDT-SWAP:1796061600000": true,
+    "PUMP-USDT-SWAP:1796068800000": true,
+    "BE-USDT-SWAP:1796068800000": true,
+    "CRWV-USDT-SWAP:1796068800000": true
   },
   "tracked_signals": [
     {
@@ -345,7 +358,7 @@
       "outcome": "PENDING",
       "exit_price": null,
       "exit_ts": null,
-      "bars_elapsed": 7
+      "bars_elapsed": 8
     },
     {
       "signal_id": "VVV-USDT-SWAP:1796040000000",
@@ -452,7 +465,7 @@
       "tp1": 139.3265847713222,
       "tp2": 142.49316954264438,
       "rr_ratio": 3.0,
-      "mfe_pct": 0.8887,
+      "mfe_pct": 1.4321,
       "mae_pct": -0.7932,
       "ret_1h_pct": 0.0073,
       "ret_4h_pct": -0.0073,
@@ -465,7 +478,7 @@
       "outcome": "PENDING",
       "exit_price": null,
       "exit_ts": null,
-      "bars_elapsed": 5
+      "bars_elapsed": 6
     },
     {
       "signal_id": "NBIS-USDT-SWAP:1796047200000",
@@ -489,7 +502,7 @@
       "outcome": "PENDING",
       "exit_price": null,
       "exit_ts": null,
-      "bars_elapsed": 5
+      "bars_elapsed": 6
     },
     {
       "signal_id": "MUU-USDT-SWAP:1796047200000",
@@ -513,7 +526,7 @@
       "outcome": "PENDING",
       "exit_price": null,
       "exit_ts": null,
-      "bars_elapsed": 5
+      "bars_elapsed": 6
     },
     {
       "signal_id": "CRWV-USDT-SWAP:1796047200000",
@@ -537,7 +550,7 @@
       "outcome": "PENDING",
       "exit_price": null,
       "exit_ts": null,
-      "bars_elapsed": 5
+      "bars_elapsed": 6
     },
     {
       "signal_id": "KAITO-USDT-SWAP:1796047200000",
@@ -561,7 +574,7 @@
       "outcome": "PENDING",
       "exit_price": null,
       "exit_ts": null,
-      "bars_elapsed": 5
+      "bars_elapsed": 6
     },
     {
       "signal_id": "BE-USDT-SWAP:1796047200000",
@@ -609,7 +622,7 @@
       "outcome": "PENDING",
       "exit_price": null,
       "exit_ts": null,
-      "bars_elapsed": 5
+      "bars_elapsed": 6
     },
     {
       "signal_id": "LITE-USDT-SWAP:1796047200000",
@@ -633,7 +646,7 @@
       "outcome": "PENDING",
       "exit_price": null,
       "exit_ts": null,
-      "bars_elapsed": 5
+      "bars_elapsed": 6
     },
     {
       "signal_id": "SPACE-USDT-SWAP:1796050800000",
@@ -657,7 +670,7 @@
       "outcome": "PENDING",
       "exit_price": null,
       "exit_ts": null,
-      "bars_elapsed": 4
+      "bars_elapsed": 5
     },
     {
       "signal_id": "WIF-USDT-SWAP:1796054400000",
@@ -671,7 +684,7 @@
       "mfe_pct": 1.2319,
       "mae_pct": -1.7391,
       "ret_1h_pct": -0.5072,
-      "ret_4h_pct": null,
+      "ret_4h_pct": -0.7246,
       "ret_12h_pct": null,
       "ret_24h_pct": null,
       "tp1_hit": false,
@@ -681,7 +694,7 @@
       "outcome": "PENDING",
       "exit_price": null,
       "exit_ts": null,
-      "bars_elapsed": 3
+      "bars_elapsed": 4
     },
     {
       "signal_id": "WLD-USDT-SWAP:1796054400000",
@@ -693,9 +706,9 @@
       "tp2": 0.25687178958971457,
       "rr_ratio": 3.0,
       "mfe_pct": 1.0744,
-      "mae_pct": -1.3636,
+      "mae_pct": -1.4463,
       "ret_1h_pct": 0.2893,
-      "ret_4h_pct": null,
+      "ret_4h_pct": -0.5372,
       "ret_12h_pct": null,
       "ret_24h_pct": null,
       "tp1_hit": false,
@@ -705,7 +718,7 @@
       "outcome": "PENDING",
       "exit_price": null,
       "exit_ts": null,
-      "bars_elapsed": 3
+      "bars_elapsed": 4
     },
     {
       "signal_id": "APT-USDT-SWAP:1796054400000",
@@ -719,7 +732,7 @@
       "mfe_pct": 1.0633,
       "mae_pct": -0.638,
       "ret_1h_pct": 0.3721,
-      "ret_4h_pct": null,
+      "ret_4h_pct": 0.2658,
       "ret_12h_pct": null,
       "ret_24h_pct": null,
       "tp1_hit": false,
@@ -729,7 +742,7 @@
       "outcome": "PENDING",
       "exit_price": null,
       "exit_ts": null,
-      "bars_elapsed": 3
+      "bars_elapsed": 4
     },
     {
       "signal_id": "OKB-USDT-SWAP:1796054400000",
@@ -741,8 +754,32 @@
       "tp2": 89.11745517849702,
       "rr_ratio": 3.0,
       "mfe_pct": 0.4204,
-      "mae_pct": -0.3737,
+      "mae_pct": -0.8991,
       "ret_1h_pct": 0.2802,
+      "ret_4h_pct": -0.8874,
+      "ret_12h_pct": null,
+      "ret_24h_pct": null,
+      "tp1_hit": false,
+      "tp2_hit": false,
+      "sl_hit": false,
+      "status": "OPEN",
+      "outcome": "PENDING",
+      "exit_price": null,
+      "exit_ts": null,
+      "bars_elapsed": 4
+    },
+    {
+      "signal_id": "CSOPSKHYNIX2L-USDT-SWAP:1796058000000",
+      "symbol": "CSOPSKHYNIX2L-USDT-SWAP",
+      "entry_candle_ts": 1796058000000,
+      "entry_price": 2.099,
+      "stop": 2.014706411522304,
+      "tp1": 2.225440382716544,
+      "tp2": 2.351880765433088,
+      "rr_ratio": 3.0,
+      "mfe_pct": 0.0,
+      "mae_pct": -2.9538,
+      "ret_1h_pct": -2.6203,
       "ret_4h_pct": null,
       "ret_12h_pct": null,
       "ret_24h_pct": null,
@@ -756,30 +793,6 @@
       "bars_elapsed": 3
     },
     {
-      "signal_id": "CSOPSKHYNIX2L-USDT-SWAP:1796058000000",
-      "symbol": "CSOPSKHYNIX2L-USDT-SWAP",
-      "entry_candle_ts": 1796058000000,
-      "entry_price": 2.099,
-      "stop": 2.014706411522304,
-      "tp1": 2.225440382716544,
-      "tp2": 2.351880765433088,
-      "rr_ratio": 3.0,
-      "mfe_pct": 0.0,
-      "mae_pct": -2.6203,
-      "ret_1h_pct": -2.6203,
-      "ret_4h_pct": null,
-      "ret_12h_pct": null,
-      "ret_24h_pct": null,
-      "tp1_hit": false,
-      "tp2_hit": false,
-      "sl_hit": false,
-      "status": "OPEN",
-      "outcome": "PENDING",
-      "exit_price": null,
-      "exit_ts": null,
-      "bars_elapsed": 2
-    },
-    {
       "signal_id": "TQQQ-USDT-SWAP:1796058000000",
       "symbol": "TQQQ-USDT-SWAP",
       "entry_candle_ts": 1796058000000,
@@ -788,8 +801,8 @@
       "tp1": 52.67872771461447,
       "tp2": 54.217455429228934,
       "rr_ratio": 3.0,
-      "mfe_pct": 0.4302,
-      "mae_pct": -1.2124,
+      "mfe_pct": 0.4889,
+      "mae_pct": -1.3297,
       "ret_1h_pct": -1.0168,
       "ret_4h_pct": null,
       "ret_12h_pct": null,
@@ -801,7 +814,7 @@
       "outcome": "PENDING",
       "exit_price": null,
       "exit_ts": null,
-      "bars_elapsed": 2
+      "bars_elapsed": 3
     },
     {
       "signal_id": "PUMP-USDT-SWAP:1796058000000",
@@ -812,7 +825,7 @@
       "tp1": 0.0027771107892122656,
       "tp2": 0.0028822215784245317,
       "rr_ratio": 3.0,
-      "mfe_pct": 0.1497,
+      "mfe_pct": 0.6737,
       "mae_pct": -2.1332,
       "ret_1h_pct": -0.9731,
       "ret_4h_pct": null,
@@ -825,7 +838,7 @@
       "outcome": "PENDING",
       "exit_price": null,
       "exit_ts": null,
-      "bars_elapsed": 2
+      "bars_elapsed": 3
     },
     {
       "signal_id": "MRVL-USDT-SWAP:1796058000000",
@@ -837,7 +850,7 @@
       "tp2": 156.7789098409217,
       "rr_ratio": 3.0,
       "mfe_pct": 0.0271,
-      "mae_pct": -0.9835,
+      "mae_pct": -1.6956,
       "ret_1h_pct": -0.9835,
       "ret_4h_pct": null,
       "ret_12h_pct": null,
@@ -849,7 +862,7 @@
       "outcome": "PENDING",
       "exit_price": null,
       "exit_ts": null,
-      "bars_elapsed": 2
+      "bars_elapsed": 3
     },
     {
       "signal_id": "NES-USDT-SWAP:1796061600000",
@@ -860,7 +873,7 @@
       "tp1": 0.3201907693009887,
       "tp2": 0.35338153860197746,
       "rr_ratio": 3.0,
-      "mfe_pct": 6.0976,
+      "mfe_pct": 7.7352,
       "mae_pct": -2.6132,
       "ret_1h_pct": 4.1115,
       "ret_4h_pct": null,
@@ -873,7 +886,7 @@
       "outcome": "PENDING",
       "exit_price": null,
       "exit_ts": null,
-      "bars_elapsed": 1
+      "bars_elapsed": 2
     },
     {
       "signal_id": "LIT-USDT-SWAP:1796061600000",
@@ -885,7 +898,7 @@
       "tp2": 3.1580338986823366,
       "rr_ratio": 3.0,
       "mfe_pct": 2.3665,
-      "mae_pct": -1.8666,
+      "mae_pct": -2.5762,
       "ret_1h_pct": -1.0382,
       "ret_4h_pct": null,
       "ret_12h_pct": null,
@@ -897,7 +910,79 @@
       "outcome": "PENDING",
       "exit_price": null,
       "exit_ts": null,
-      "bars_elapsed": 1
+      "bars_elapsed": 2
+    },
+    {
+      "signal_id": "PUMP-USDT-SWAP:1796068800000",
+      "symbol": "PUMP-USDT-SWAP",
+      "entry_candle_ts": 1796068800000,
+      "entry_price": 0.002667,
+      "stop": 0.002595838645214192,
+      "tp1": 0.0027737420321787124,
+      "tp2": 0.0028804840643574243,
+      "rr_ratio": 3.0,
+      "mfe_pct": 0.0,
+      "mae_pct": 0.0,
+      "ret_1h_pct": null,
+      "ret_4h_pct": null,
+      "ret_12h_pct": null,
+      "ret_24h_pct": null,
+      "tp1_hit": false,
+      "tp2_hit": false,
+      "sl_hit": false,
+      "status": "OPEN",
+      "outcome": "PENDING",
+      "exit_price": null,
+      "exit_ts": null,
+      "bars_elapsed": 0
+    },
+    {
+      "signal_id": "BE-USDT-SWAP:1796068800000",
+      "symbol": "BE-USDT-SWAP",
+      "entry_candle_ts": 1796068800000,
+      "entry_price": 193.62,
+      "stop": 187.1677634561221,
+      "tp1": 203.2983548158169,
+      "tp2": 212.97670963163378,
+      "rr_ratio": 3.0,
+      "mfe_pct": 0.0,
+      "mae_pct": 0.0,
+      "ret_1h_pct": null,
+      "ret_4h_pct": null,
+      "ret_12h_pct": null,
+      "ret_24h_pct": null,
+      "tp1_hit": false,
+      "tp2_hit": false,
+      "sl_hit": false,
+      "status": "OPEN",
+      "outcome": "PENDING",
+      "exit_price": null,
+      "exit_ts": null,
+      "bars_elapsed": 0
+    },
+    {
+      "signal_id": "CRWV-USDT-SWAP:1796068800000",
+      "symbol": "CRWV-USDT-SWAP",
+      "entry_candle_ts": 1796068800000,
+      "entry_price": 48.07,
+      "stop": 46.57075543936924,
+      "tp1": 50.31886684094614,
+      "tp2": 52.56773368189228,
+      "rr_ratio": 3.0,
+      "mfe_pct": 0.0,
+      "mae_pct": 0.0,
+      "ret_1h_pct": null,
+      "ret_4h_pct": null,
+      "ret_12h_pct": null,
+      "ret_24h_pct": null,
+      "tp1_hit": false,
+      "tp2_hit": false,
+      "sl_hit": false,
+      "status": "OPEN",
+      "outcome": "PENDING",
+      "exit_price": null,
+      "exit_ts": null,
+      "bars_elapsed": 0
     }
   ]
 }
