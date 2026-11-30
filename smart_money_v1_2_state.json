@@ -6,16 +6,153 @@
       "unit": "oiCcy"
     },
     "USELESS-USDT-SWAP": {
-      "value": 24597760.0,
-      "timestamp": 1796043541542,
+      "value": 24533640.0,
+      "timestamp": 1796043715282,
       "unit": "oiCcy"
     },
     "VANA-USDT-SWAP": {
       "value": 705897.0,
       "timestamp": 1796043549976,
       "unit": "oiCcy"
+    },
+    "SNXX-USDT-SWAP": {
+      "value": 3979065.9,
+      "timestamp": 1796043698688,
+      "unit": "oiCcy"
+    },
+    "BCH-USDT-SWAP": {
+      "value": 97987.06,
+      "timestamp": 1796043701461,
+      "unit": "oiCcy"
+    },
+    "PONS-USDT-SWAP": {
+      "value": 49024320.0,
+      "timestamp": 1796043702114,
+      "unit": "oiCcy"
+    },
+    "SPACE-USDT-SWAP": {
+      "value": 323078100.0,
+      "timestamp": 1796043706905,
+      "unit": "oiCcy"
+    },
+    "CRCL-USDT-SWAP": {
+      "value": 405780.3,
+      "timestamp": 1796043709098,
+      "unit": "oiCcy"
+    },
+    "VVV-USDT-SWAP": {
+      "value": 393045.8,
+      "timestamp": 1796043710928,
+      "unit": "oiCcy"
+    },
+    "BZ-USDT-SWAP": {
+      "value": 135114.69,
+      "timestamp": 1796043716273,
+      "unit": "oiCcy"
+    },
+    "LITE-USDT-SWAP": {
+      "value": 7115.1900000000005,
+      "timestamp": 1796043718947,
+      "unit": "oiCcy"
+    },
+    "WIF-USDT-SWAP": {
+      "value": 24921390.0,
+      "timestamp": 1796043724026,
+      "unit": "oiCcy"
+    },
+    "SKY-USDT-SWAP": {
+      "value": 37400300.0,
+      "timestamp": 1796043726885,
+      "unit": "oiCcy"
+    },
+    "GRAM-USDT-SWAP": {
+      "value": 6280247.0,
+      "timestamp": 1796043729460,
+      "unit": "oiCcy"
+    },
+    "SSV-USDT-SWAP": {
+      "value": 430673.2,
+      "timestamp": 1796043730726,
+      "unit": "oiCcy"
     }
   },
-  "sent": {},
-  "tracked_signals": []
+  "sent": {
+    "BCH-USDT-SWAP:1796040000000": true,
+    "VVV-USDT-SWAP:1796040000000": true,
+    "PONS-USDT-SWAP:1796040000000": true
+  },
+  "tracked_signals": [
+    {
+      "signal_id": "BCH-USDT-SWAP:1796040000000",
+      "symbol": "BCH-USDT-SWAP",
+      "entry_candle_ts": 1796040000000,
+      "entry_price": 209.56,
+      "stop": 205.82734254428277,
+      "tp1": 215.15898618357585,
+      "tp2": 220.75797236715167,
+      "rr_ratio": 3.0,
+      "mfe_pct": 0.0,
+      "mae_pct": 0.0,
+      "ret_1h_pct": null,
+      "ret_4h_pct": null,
+      "ret_12h_pct": null,
+      "ret_24h_pct": null,
+      "tp1_hit": false,
+      "tp2_hit": false,
+      "sl_hit": false,
+      "status": "OPEN",
+      "outcome": "PENDING",
+      "exit_price": null,
+      "exit_ts": null,
+      "bars_elapsed": 0
+    },
+    {
+      "signal_id": "VVV-USDT-SWAP:1796040000000",
+      "symbol": "VVV-USDT-SWAP",
+      "entry_candle_ts": 1796040000000,
+      "entry_price": 25.445,
+      "stop": 24.642633765425973,
+      "tp1": 26.648549351861043,
+      "tp2": 27.85209870372208,
+      "rr_ratio": 3.0,
+      "mfe_pct": 0.0,
+      "mae_pct": 0.0,
+      "ret_1h_pct": null,
+      "ret_4h_pct": null,
+      "ret_12h_pct": null,
+      "ret_24h_pct": null,
+      "tp1_hit": false,
+      "tp2_hit": false,
+      "sl_hit": false,
+      "status": "OPEN",
+      "outcome": "PENDING",
+      "exit_price": null,
+      "exit_ts": null,
+      "bars_elapsed": 0
+    },
+    {
+      "signal_id": "PONS-USDT-SWAP:1796040000000",
+      "symbol": "PONS-USDT-SWAP",
+      "entry_candle_ts": 1796040000000,
+      "entry_price": 0.1239,
+      "stop": 0.11802806778641782,
+      "tp1": 0.13270789832037327,
+      "tp2": 0.14151579664074654,
+      "rr_ratio": 3.0,
+      "mfe_pct": 0.0,
+      "mae_pct": 0.0,
+      "ret_1h_pct": null,
+      "ret_4h_pct": null,
+      "ret_12h_pct": null,
+      "ret_24h_pct": null,
+      "tp1_hit": false,
+      "tp2_hit": false,
+      "sl_hit": false,
+      "status": "OPEN",
+      "outcome": "PENDING",
+      "exit_price": null,
+      "exit_ts": null,
+      "bars_elapsed": 0
+    }
+  ]
 }
