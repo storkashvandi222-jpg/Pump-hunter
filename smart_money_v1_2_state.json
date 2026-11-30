@@ -1,0 +1,148 @@
+{
+  "oi": {
+    "AAVE-USDT-SWAP": {
+      "value": 109619.5,
+      "timestamp": 1796079486712,
+      "unit": "oiCcy"
+    },
+    "AVAX-USDT-SWAP": {
+      "value": 1474756.3,
+      "timestamp": 1796079489647,
+      "unit": "oiCcy"
+    },
+    "EWY-USDT-SWAP": {
+      "value": 28728.99,
+      "timestamp": 1796079491022,
+      "unit": "oiCcy"
+    },
+    "MRVL-USDT-SWAP": {
+      "value": 37733.25,
+      "timestamp": 1796079493860,
+      "unit": "oiCcy"
+    },
+    "SPY-USDT-SWAP": {
+      "value": 15450.830000000002,
+      "timestamp": 1796079499473,
+      "unit": "oiCcy"
+    },
+    "WDC-USDT-SWAP": {
+      "value": 4384.789999999999,
+      "timestamp": 1796079506915,
+      "unit": "oiCcy"
+    },
+    "GRAM-USDT-SWAP": {
+      "value": 6303082.0,
+      "timestamp": 1796079508936,
+      "unit": "oiCcy"
+    },
+    "MVLL-USDT-SWAP": {
+      "value": 76359.3,
+      "timestamp": 1796079509756,
+      "unit": "oiCcy"
+    }
+  },
+  "sent": {
+    "WDC-USDT-SWAP:1796072400000": true,
+    "EWY-USDT-SWAP:1796072400000": true,
+    "AVAX-USDT-SWAP:1796072400000": true,
+    "MRVL-USDT-SWAP:1796072400000": true
+  },
+  "tracked_signals": [
+    {
+      "signal_id": "WDC-USDT-SWAP:1796072400000",
+      "symbol": "WDC-USDT-SWAP",
+      "entry_candle_ts": 1796072400000,
+      "entry_price": 322.79,
+      "stop": 316.5860914347012,
+      "tp1": 332.09586284794824,
+      "tp2": 341.4017256958965,
+      "rr_ratio": 3.0,
+      "mfe_pct": 0.0,
+      "mae_pct": 0.0,
+      "ret_1h_pct": null,
+      "ret_4h_pct": null,
+      "ret_12h_pct": null,
+      "ret_24h_pct": null,
+      "tp1_hit": false,
+      "tp2_hit": false,
+      "sl_hit": false,
+      "status": "OPEN",
+      "outcome": "PENDING",
+      "exit_price": null,
+      "exit_ts": null,
+      "bars_elapsed": 0
+    },
+    {
+      "signal_id": "EWY-USDT-SWAP:1796072400000",
+      "symbol": "EWY-USDT-SWAP",
+      "entry_candle_ts": 1796072400000,
+      "entry_price": 145.1,
+      "stop": 143.40322760376492,
+      "tp1": 147.64515859435264,
+      "tp2": 150.19031718870525,
+      "rr_ratio": 3.0,
+      "mfe_pct": 0.0,
+      "mae_pct": 0.0,
+      "ret_1h_pct": null,
+      "ret_4h_pct": null,
+      "ret_12h_pct": null,
+      "ret_24h_pct": null,
+      "tp1_hit": false,
+      "tp2_hit": false,
+      "sl_hit": false,
+      "status": "OPEN",
+      "outcome": "PENDING",
+      "exit_price": null,
+      "exit_ts": null,
+      "bars_elapsed": 0
+    },
+    {
+      "signal_id": "AVAX-USDT-SWAP:1796072400000",
+      "symbol": "AVAX-USDT-SWAP",
+      "entry_candle_ts": 1796072400000,
+      "entry_price": 6.463,
+      "stop": 6.355774475183143,
+      "tp1": 6.623838287225286,
+      "tp2": 6.784676574450573,
+      "rr_ratio": 3.0,
+      "mfe_pct": 0.0,
+      "mae_pct": 0.0,
+      "ret_1h_pct": null,
+      "ret_4h_pct": null,
+      "ret_12h_pct": null,
+      "ret_24h_pct": null,
+      "tp1_hit": false,
+      "tp2_hit": false,
+      "sl_hit": false,
+      "status": "OPEN",
+      "outcome": "PENDING",
+      "exit_price": null,
+      "exit_ts": null,
+      "bars_elapsed": 0
+    },
+    {
+      "signal_id": "MRVL-USDT-SWAP:1796072400000",
+      "symbol": "MRVL-USDT-SWAP",
+      "entry_candle_ts": 1796072400000,
+      "entry_price": 146.25,
+      "stop": 143.28533479672802,
+      "tp1": 150.69699780490797,
+      "tp2": 155.14399560981593,
+      "rr_ratio": 3.0,
+      "mfe_pct": 0.0,
+      "mae_pct": 0.0,
+      "ret_1h_pct": null,
+      "ret_4h_pct": null,
+      "ret_12h_pct": null,
+      "ret_24h_pct": null,
+      "tp1_hit": false,
+      "tp2_hit": false,
+      "sl_hit": false,
+      "status": "OPEN",
+      "outcome": "PENDING",
+      "exit_price": null,
+      "exit_ts": null,
+      "bars_elapsed": 0
+    }
+  ]
+}
