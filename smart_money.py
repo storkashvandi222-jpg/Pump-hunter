@@ -213,9 +213,8 @@ EXCLUDED_NON_CRYPTO_BASES = {
     "LLY", "UNH", "COST", "WMT", "KO", "PEP", "MCD", "SBUX", "T", "VZ",
     "F", "GM", "CAT", "GE", "PLTR", "SNOW", "PANW", "CRWD", "ARM", "SMCI",
     "DELL", "SPX", "SP500", "NDX", "NASDAQ", "DJI", "DJIA", "US30", "US500",
-    "US100", "DAX", "FTSE", "NIKKEI", "HSI"
+    "US100", "DAX", "FTSE", "NIKKEI", "HSI","ANTHROPIC", "SNDK", "AAOI"
 }
-
 
 def is_allowed_crypto_swap(inst_id):
 
