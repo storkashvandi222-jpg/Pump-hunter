@@ -1,0 +1,16 @@
+{
+  "oi": {
+    "LIT-USDT-SWAP": {
+      "value": 9580480.0,
+      "timestamp": 1796042641508,
+      "unit": "oiCcy"
+    },
+    "USELESS-USDT-SWAP": {
+      "value": 24204670.0,
+      "timestamp": 1796042653390,
+      "unit": "oiCcy"
+    }
+  },
+  "sent": {},
+  "tracked_signals": []
+}
