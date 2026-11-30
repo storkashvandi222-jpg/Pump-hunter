@@ -11,8 +11,8 @@
       "unit": "oiCcy"
     },
     "VANA-USDT-SWAP": {
-      "value": 1172780.4,
-      "timestamp": 1796072506879,
+      "value": 1032747.3,
+      "timestamp": 1796075133619,
       "unit": "oiCcy"
     },
     "SNXX-USDT-SWAP": {
@@ -51,8 +51,8 @@
       "unit": "oiCcy"
     },
     "LITE-USDT-SWAP": {
-      "value": 6847.759999999999,
-      "timestamp": 1796072516976,
+      "value": 6780.849999999999,
+      "timestamp": 1796075144202,
       "unit": "oiCcy"
     },
     "WIF-USDT-SWAP": {
@@ -101,8 +101,8 @@
       "unit": "oiCcy"
     },
     "SPCX-USDT-SWAP": {
-      "value": 441963.61000000004,
-      "timestamp": 1796072501093,
+      "value": 440588.29,
+      "timestamp": 1796075127519,
       "unit": "oiCcy"
     },
     "KORU-USDT-SWAP": {
@@ -146,8 +146,8 @@
       "unit": "oiCcy"
     },
     "CRWV-USDT-SWAP": {
-      "value": 44450.6,
-      "timestamp": 1796072514416,
+      "value": 42007.38,
+      "timestamp": 1796075140605,
       "unit": "oiCcy"
     },
     "KAITO-USDT-SWAP": {
@@ -186,8 +186,8 @@
       "unit": "oiCcy"
     },
     "BE-USDT-SWAP": {
-      "value": 7724.179999999999,
-      "timestamp": 1796072526950,
+      "value": 9401.970000000001,
+      "timestamp": 1796075148290,
       "unit": "oiCcy"
     },
     "UVXY-USDT-SWAP": {
@@ -251,8 +251,8 @@
       "unit": "oiCcy"
     },
     "PUMP-USDT-SWAP": {
-      "value": 5982879000.0,
-      "timestamp": 1796072506305,
+      "value": 5964653000.0,
+      "timestamp": 1796075133012,
       "unit": "oiCcy"
     },
     "TQQQ-USDT-SWAP": {
@@ -296,13 +296,13 @@
       "unit": "oiCcy"
     },
     "STRK-USDT-SWAP": {
-      "value": 113018988.0,
-      "timestamp": 1796072520601,
+      "value": 112664692.0,
+      "timestamp": 1796075148605,
       "unit": "oiCcy"
     },
     "CRV-USDT-SWAP": {
-      "value": 26014082.0,
-      "timestamp": 1796072528713,
+      "value": 26041996.0,
+      "timestamp": 1796075156794,
       "unit": "oiCcy"
     }
   },
@@ -333,7 +333,8 @@
     "LIT-USDT-SWAP:1796061600000": true,
     "PUMP-USDT-SWAP:1796068800000": true,
     "BE-USDT-SWAP:1796068800000": true,
-    "CRWV-USDT-SWAP:1796068800000": true
+    "CRWV-USDT-SWAP:1796068800000": true,
+    "SPCX-USDT-SWAP:1796068800000": true
   },
   "tracked_signals": [
     {
@@ -968,6 +969,30 @@
       "stop": 46.57075543936924,
       "tp1": 50.31886684094614,
       "tp2": 52.56773368189228,
+      "rr_ratio": 3.0,
+      "mfe_pct": 0.0,
+      "mae_pct": 0.0,
+      "ret_1h_pct": null,
+      "ret_4h_pct": null,
+      "ret_12h_pct": null,
+      "ret_24h_pct": null,
+      "tp1_hit": false,
+      "tp2_hit": false,
+      "sl_hit": false,
+      "status": "OPEN",
+      "outcome": "PENDING",
+      "exit_price": null,
+      "exit_ts": null,
+      "bars_elapsed": 0
+    },
+    {
+      "signal_id": "SPCX-USDT-SWAP:1796068800000",
+      "symbol": "SPCX-USDT-SWAP",
+      "entry_candle_ts": 1796068800000,
+      "entry_price": 138.03,
+      "stop": 135.92858713870655,
+      "tp1": 141.1821192919402,
+      "tp2": 144.3342385838804,
       "rr_ratio": 3.0,
       "mfe_pct": 0.0,
       "mae_pct": 0.0,
