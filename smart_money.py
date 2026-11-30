@@ -202,6 +202,43 @@ def get_json(path, params=None, retries=3):
 # OKX INSTRUMENTS
 # =========================================================
 
+
+EXCLUDED_NON_CRYPTO_BASES = {
+    "WTI", "BRENT", "OIL", "CRUDE", "USOIL", "UKOIL", "XTI", "XBR",
+    "NATGAS", "NG", "GAS", "LNG",
+    "AAPL", "TSLA", "NVDA", "MSFT", "AMZN", "META", "GOOGL", "GOOG", "NFLX", "COIN",
+    "MSTR", "AMD", "INTC", "ORCL", "IBM", "CRM", "AVGO", "QCOM", "MU", "ADBE",
+    "CSCO", "PYPL", "SHOP", "UBER", "ABNB", "DIS", "NKE", "BA", "JPM", "BAC",
+    "WFC", "C", "GS", "MS", "V", "MA", "XOM", "CVX", "PFE", "MRNA", "JNJ",
+    "LLY", "UNH", "COST", "WMT", "KO", "PEP", "MCD", "SBUX", "T", "VZ",
+    "F", "GM", "CAT", "GE", "PLTR", "SNOW", "PANW", "CRWD", "ARM", "SMCI",
+    "DELL", "SPX", "SP500", "NDX", "NASDAQ", "DJI", "DJIA", "US30", "US500",
+    "US100", "DAX", "FTSE", "NIKKEI", "HSI"
+}
+
+
+def is_allowed_crypto_swap(inst_id):
+
+    if not isinstance(inst_id, str):
+        return False
+
+    parts = inst_id.upper().split("-")
+
+    if len(parts) != 3:
+        return False
+
+    base, quote, contract_type = parts
+
+    if quote != "USDT" or contract_type != "SWAP":
+        return False
+
+    if base in EXCLUDED_NON_CRYPTO_BASES:
+        return False
+
+    return True
+
+
+
 def get_okx_symbols():
 
     rows = get_json(
