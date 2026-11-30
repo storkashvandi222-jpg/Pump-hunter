@@ -210,16 +210,18 @@ def get_okx_symbols():
     )
 
     if not rows:
-
         return []
 
     symbols = []
+    excluded_count = 0
 
     for item in rows:
 
         inst = item.get("instId", "")
 
-        if not inst.endswith("-USDT-SWAP"):
+        # فیلتر اختصاصی بازار کریپتو
+        if not is_allowed_crypto_swap(inst):
+            excluded_count += 1
             continue
 
         if item.get("settleCcy") != "USDT":
@@ -234,11 +236,13 @@ def get_okx_symbols():
         symbols.append(inst)
 
     logger.info(
-        "OKX SYMBOLS: %s",
-        len(symbols)
+        "OKX SYMBOLS: %s | EXCLUDED: %s",
+        len(symbols),
+        excluded_count
     )
 
     return symbols
+
 
 
 # =========================================================
