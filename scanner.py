@@ -10,11 +10,11 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 # =========================================================
-# PUMP HUNTER OKX PRO V25.6 (HUNT MODE + STAR RATING)
+# OKX HUNTER + BOS PRO V25.6 (HUNT MODE + STAR RATING)
 # OKX USDT PERPETUAL | LONG ONLY
 # =========================================================
 
-VERSION = "PUMP HUNTER OKX PRO V25.6 (HUNT)"
+VERSION = "OKX HUNTER + BOS PRO V25.6"
 OKX_BASE = "https://www.okx.com"
 
 HUNT_MODE = os.getenv("HUNT_MODE", "1").strip() == "1"
@@ -78,20 +78,9 @@ RECENT_BOS_BARS = 10
 RECENT_COMPRESSION_BARS = 5
 
 # =========================================================
-# SIGNAL THRESHOLDS
+# HUNTER SIGNAL THRESHOLDS
 # =========================================================
 
-EARLY_MIN_RVOL = float(os.getenv("EARLY_MIN_RVOL", "1.00" if HUNT_MODE else "1.20"))
-EARLY_FLOOR_RVOL = float(os.getenv("EARLY_FLOOR_RVOL", "0.75" if HUNT_MODE else "0.85"))
-EARLY_CLOSE_POS = 0.60
-EARLY_MIN_SCORE = int(os.getenv("EARLY_MIN_SCORE", "2"))
-EARLY2_MIN_RVOL = float(os.getenv("EARLY2_MIN_RVOL", "0.75" if HUNT_MODE else "1.00"))
-EARLY2_CLOSE_POS = 0.60
-PUMP_MIN_RVOL = float(os.getenv("PUMP_MIN_RVOL", "1.30"))
-PUMP_RSI_MAX = float(os.getenv("PUMP_RSI_MAX", "85.0" if HUNT_MODE else "75.0"))
-RANGE_LOOKBACK = 20
-RANGE_MIN_RVOL = 1.50
-BO_MIN_RVOL = float(os.getenv("BO_MIN_RVOL", "1.50"))
 HUNTER_VOL_MULT = float(os.getenv("HUNTER_VOL_MULT", "2.5"))
 HUNTER_BODY_ATR = float(os.getenv("HUNTER_BODY_ATR", "1.5"))
 HUNTER_MAX_DIST = float(os.getenv("HUNTER_MAX_DIST", "5.0"))
@@ -129,13 +118,9 @@ TP2_R = float(os.getenv("TP2_R", "3.0"))
 # =========================================================
 
 if MATCH_INDICATOR_MODE or HUNT_MODE:
-    EARLY_MIN_ADX = 0
-    EARLY_MIN_HTF = 1
     STRONG_MIN_HTF = 1
     MIN_STRENGTH_TO_SEND = int(os.getenv("MIN_STRENGTH_TO_SEND", "0"))
 else:
-    EARLY_MIN_ADX = 12
-    EARLY_MIN_HTF = 2
     STRONG_MIN_HTF = 2
     MIN_STRENGTH_TO_SEND = int(os.getenv("MIN_STRENGTH_TO_SEND", "45"))
 
@@ -157,7 +142,7 @@ LOG_COLUMNS = [
 # =========================================================
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
-logger = logging.getLogger("PUMP_HUNTER")
+logger = logging.getLogger("OKX_HUNTER_BOS")
 
 # =========================================================
 # TELEGRAM
@@ -648,7 +633,6 @@ def analyze_signal(df_1h, df_4h, df_1d, btc):
     btc_score = int(btc.get("score", 0))
     rs = relative_strength(df_1h, btc.get("close_series"), RS_BARS)
     rs_strong = bool(np.isfinite(rs) and rs >= RS_MIN)
-    early_btc_ok = True
     strong_btc_ok = True
     recent_sweep = safe_bool(last["recent_sweep"])
     recent_hl = safe_bool(last["recent_higher_low"])
@@ -669,55 +653,11 @@ def analyze_signal(df_1h, df_4h, df_1d, btc):
     dist_to_support_pct = (((price - support) / support) * 100.0) if support > 0 else np.nan
     dist_to_ema200_pct = (((price - ema200) / ema200) * 100.0) if ema200 > 0 else np.nan
     res_status, res_code, prev_day_high, weekly_high, monthly_high = detect_resistance_status(price, high_now, low_now, df_1d)
-    htf_gate_early = (htf_bull_1h if (TV_PARITY_MODE or HUNT_MODE) else htf_score >= EARLY_MIN_HTF)
     htf_gate_strong = (htf_bull_1h if (TV_PARITY_MODE or HUNT_MODE) else htf_score >= STRONG_MIN_HTF)
     diag = Counter()
 
     # =====================================================
-    # 1. EARLY SIGNAL
-    # =====================================================
-    structure_score = int(recent_sweep or recent_hl or bos_now or recent_bos or ob_retest)
-    volume_score = int(rvol >= EARLY_MIN_RVOL and bullish and close_pos >= EARLY_CLOSE_POS)
-    compression_score = int(recent_compression)
-    early_score = structure_score + volume_score + compression_score
-    early_rvol_ok = rvol >= EARLY_MIN_RVOL or (rvol >= EARLY_FLOOR_RVOL and structure_score >= 1 and bullish and close_pos >= EARLY_CLOSE_POS)
-    ema20_reclaim = (price > ema20 and safe_float(prev["close"]) <= safe_float(prev["ema20"]))
-    ema20_hold = price > ema20
-    ema20_context = (ema20_hold or (ema20_reclaim and structure_score >= 1 and bullish))
-    ema50_context = (True if (TV_PARITY_MODE or HUNT_MODE) else (price > ema50 or (ema20_hold and (recent_sweep or recent_hl or recent_bos) and recent_compression)))
-    ema200_context = (True if (TV_PARITY_MODE or HUNT_MODE) else (price > ema200 or (ema20_hold and structure_score >= 1 and volume_score == 1 and bullish and close_pos >= EARLY_CLOSE_POS)))
-    early_signal = run_gates(diag, "EARLY", [
-        ("RVOL", early_rvol_ok),
-        ("ADX", adx_value >= EARLY_MIN_ADX),
-        ("RSI", 40 <= rsi_value <= 78),
-        ("EMA20_CONTEXT", ema20_context),
-        ("EMA50_CONTEXT", ema50_context),
-        ("EMA200_CONTEXT", ema200_context),
-        ("BULLISH", bullish),
-        ("CLOSEPOS", close_pos >= EARLY_CLOSE_POS),
-        ("SCORE", early_score >= EARLY_MIN_SCORE),
-        ("HTF", htf_gate_early),
-        ("BTC_SOFT", early_btc_ok)
-    ])
-
-    # =====================================================
-    # 2. EARLY_2
-    # =====================================================
-    ob_top, ob_bottom = safe_float(last["ob_top"], np.nan), safe_float(last["ob_bottom"], np.nan)
-    ob_zone_hit = bool(np.isfinite(ob_top) and np.isfinite(ob_bottom) and low_now <= ob_top and price >= ob_bottom)
-    early2_struct_ok = bool(recent_sweep or recent_hl or ob_zone_hit or ob_retest)
-    early2_signal = run_gates(diag, "EARLY2", [
-        ("STRUCT", early2_struct_ok),
-        ("RSI", 45 <= rsi_value <= 78),
-        ("RVOL", rvol >= EARLY2_MIN_RVOL),
-        ("BULLISH", bullish),
-        ("CLOSEPOS", close_pos >= EARLY2_CLOSE_POS),
-        ("HTF", htf_gate_early),
-        ("BTC_SOFT", early_btc_ok)
-    ])
-
-    # =====================================================
-    # 3. BOS BUY
+    # 1. BOS BUY
     # =====================================================
     bos_signal = run_gates(diag, "BOS", [
         ("STRUCTURE", recent_sweep or recent_hl),
@@ -729,20 +669,7 @@ def analyze_signal(df_1h, df_4h, df_1d, btc):
     ])
 
     # =====================================================
-    # 4. PUMP SIGNAL
-    # =====================================================
-    pump_signal = run_gates(diag, "PUMP", [
-        ("BOS", bos_now),
-        ("RSI", 45 <= rsi_value <= PUMP_RSI_MAX),
-        ("RVOL", rvol >= PUMP_MIN_RVOL),
-        ("BULLISH", bullish if HUNT_MODE else True),
-        ("DI", True if (TV_PARITY_MODE or HUNT_MODE) else di_bullish),
-        ("HTF", htf_gate_strong),
-        ("BTC_SOFT", strong_btc_ok)
-    ])
-
-    # =====================================================
-    # 5. HUNTER SIGNAL
+    # 2. HUNTER SIGNAL
     # =====================================================
     comp_prev = df_1h["compression"].iloc[:-1].to_numpy(dtype=bool)
     true_indices = np.flatnonzero(comp_prev)
@@ -775,48 +702,9 @@ def analyze_signal(df_1h, df_4h, df_1d, btc):
         ("BTC_SOFT", strong_btc_ok)
     ])
 
-    # =====================================================
-    # 6. RANGE BREAK
-    # =====================================================
-    range_high = safe_float(df_1h["high"].iloc[-RANGE_LOOKBACK - 1:-1].max())
-    range_break_signal_cond = (np.isfinite(range_high) and price > range_high and prev_close <= range_high)
-    range_signal = run_gates(diag, "RANGE", [
-        ("BREAK", range_break_signal_cond),
-        ("RVOL", rvol >= RANGE_MIN_RVOL),
-        ("BULLISH", bullish),
-        ("CLOSEPOS", close_pos >= 0.60),
-        ("RSI", 45 <= rsi_value <= 78),
-        ("DI", di_bullish),
-        ("HTF", htf_gate_strong),
-        ("BTC_SOFT", strong_btc_ok)
-    ])
-
-    # =====================================================
-    # 7. BO - WEEKLY / MONTHLY BREAKOUT
-    # =====================================================
-    weekly_break = (np.isfinite(weekly_high) and price > weekly_high and prev_close <= weekly_high)
-    monthly_break = (np.isfinite(monthly_high) and price > monthly_high and prev_close <= monthly_high)
-    bo_signal = run_gates(diag, "BO", [
-        ("BREAK", weekly_break or monthly_break),
-        ("RVOL", rvol > BO_MIN_RVOL),
-        ("BULLISH", bullish),
-        ("DI", True if (TV_PARITY_MODE or HUNT_MODE) else di_bullish),
-        ("HTF", htf_gate_strong),
-        ("BTC_SOFT", strong_btc_ok)
-    ])
-
     signals = []
-    if early_signal: signals.append("EARLY")
-    if early2_signal: signals.append("EARLY_2")
     if bos_signal: signals.append("BOS BUY")
-    if pump_signal: signals.append("PUMP")
     if hunter_signal: signals.append("HUNTER")
-    if range_signal: signals.append("RANGE BREAK")
-    if bo_signal: signals.append("BO")
-
-    if early_signal and early_score >= 3 and rvol >= 1.20: early_grade = "EARLY ⚡"
-    elif early_signal: early_grade = "EARLY E"
-    else: early_grade = ""
 
     max_risk = price * MAX_SL_PCT
     risk = min(atr_value * SL_ATR_MULT, max_risk) if atr_value > 0 else max_risk
@@ -830,7 +718,7 @@ def analyze_signal(df_1h, df_4h, df_1d, btc):
         "htf_bull_1h": htf_bull_1h, "bull_1h": bull_1h, "bull_4h": bull_4h, "bull_1d": bull_1d,
         "bull_1w": bull_1w, "htf_score": htf_score, "btc_score": btc_score, "btc_regime": btc.get("regime", "UNAVAILABLE"),
         "btc_1h": btc.get("bull_1h", False), "btc_4h": btc.get("bull_4h", False), "btc_1d": btc.get("bull_1d", False),
-        "rs": rs, "rs_strong": rs_strong, "early_score": early_score, "early_grade": early_grade,
+        "rs": rs, "rs_strong": rs_strong,
         "signals": signals, "strength": 0, "stop_loss": stop_loss, "target_1": target_1, "target_2": target_2,
         "prev_day_high": prev_day_high, "weekly_high": weekly_high, "monthly_high": monthly_high,
         "res_status": res_status, "res_code": res_code, "dist_to_support_pct": dist_to_support_pct,
@@ -845,7 +733,7 @@ def analyze_signal(df_1h, df_4h, df_1d, btc):
 # =========================================================
 
 def calculate_signal_strength(result):
-    weights = {"EARLY": 15, "EARLY_2": 15, "BOS BUY": 20, "PUMP": 25, "HUNTER": 25, "RANGE BREAK": 20, "BO": 15}
+    weights = {"BOS BUY": 20, "HUNTER": 25}
     signals = result["signals"]
     score = sum(weights.get(s, 0) for s in signals)
     rvol, adx = safe_float(result["rvol"]), safe_float(result["adx"])
@@ -867,10 +755,8 @@ def calculate_signal_strength(result):
     if result["rs_strong"]:
         score += RS_BONUS
         if btc_score <= 1 and btc_regime != "UNAVAILABLE": score += RS_BEARISH_BTC_EXTRA_BONUS
-    if result["early_score"] >= 3: score += 4
     if result["di_bullish"]: score += 4
     if "HUNTER" in signals: score += 5
-    if "PUMP" in signals: score += 4
     return max(0, min(100, int(score)))
 
 # =========================================================
@@ -895,8 +781,6 @@ def calculate_signal_rating(result):
         risk_reasons.append(f"مقاومت {res_fa}")
     if np.isfinite(dist_support) and dist_support >= 18.0:
         risk_reasons.append(f"فاصله زیاد تا حمایت ({dist_support:.1f}%)")
-
-    has_strong_signal = bool(signals & {"PUMP", "HUNTER", "BOS BUY", "RANGE BREAK", "BO"})
 
     # ⭐⭐⭐ سیگنال طلایی
     if (strength >= 80 and rvol >= 2.0 and rsi <= 75 and htf_score == 3 and len(risk_reasons) == 0):
@@ -940,13 +824,8 @@ def format_volume(value):
 
 
 SIGNAL_EMOJI = {
-    "EARLY": "🟢",
-    "EARLY_2": "⚡",
     "BOS BUY": "🚀",
-    "PUMP": "🔥",
     "HUNTER": "🏹",
-    "RANGE BREAK": "📈",
-    "BO": "💥",
 }
 
 
@@ -964,19 +843,17 @@ def format_candle_line(result):
 # --- برچسب‌های کیفیت و نمایش ستاره/خطر در تلگرام ---
 TAG_HIGH_QUALITY = "HQ"
 TAG_RSI_HIGH = "RSI75"
-TAG_WEAK_EARLY = "WEAK_EARLY"
 TAG_LOW_VOL = "LOWVOL"
 TAG_STAR2 = "STAR2"
 TAG_FIRST = "FIRST"
 
-STRONG_SIGNALS = {"PUMP", "HUNTER", "BOS BUY", "RANGE BREAK", "BO"}
+STRONG_SIGNALS = {"HUNTER", "BOS BUY"}
 
 TAG_LABELS = {
     TAG_STAR2: "⭐⭐ ستارهٔ ویژه (حجم ≥ 2x، RSI ≤ 75، سیگنال قوی، قدرت ≥ 60)",
     TAG_FIRST: "🆕 اولین سیگنال این ارز در ۲۴ ساعت",
     TAG_HIGH_QUALITY: "⭐ کیفیت بالا (حجم ≥ 2x و RSI ≤ 75)",
     TAG_RSI_HIGH: "⚠️ RSI بالای ۷۵",
-    TAG_WEAK_EARLY: "🔸 EARLY ضعیف (فقط EARLY، حجم کم)",
     TAG_LOW_VOL: "🔻 حجم خیلی کم (زیر 0.8x)",
 }
 
@@ -996,9 +873,6 @@ def compute_tags(result):
     tags.append(TAG_FIRST)
   if rsi > 75:
     tags.append(TAG_RSI_HIGH)
-  only_early = bool(signals) and signals.issubset({"EARLY", "EARLY_2"})
-  if only_early and rvol < 1.5 and strength < 80:
-    tags.append(TAG_WEAK_EARLY)
   if 0 < rvol < 0.8:
     tags.append(TAG_LOW_VOL)
   return tags
@@ -1062,12 +936,7 @@ def build_telegram_message(symbol, result):
   # --- بخش سیگنال‌ها ---
   signal_lines = []
   for signal in signals:
-    if signal == "EARLY":
-      label = result.get("early_grade") or "EARLY E"
-    elif signal == "EARLY_2":
-      label = "EARLY ⚡"
-    else:
-      label = signal
+    label = signal
     signal_lines.append(f"{SIGNAL_EMOJI.get(signal, '🟢')} <b>{label}</b>")
   signal_text = " | ".join(signal_lines)
 
