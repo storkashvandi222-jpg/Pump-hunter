@@ -31,8 +31,8 @@
       "unit": "oiCcy"
     },
     "SPACE-USDT-SWAP": {
-      "value": 323078100.0,
-      "timestamp": 1796043706905,
+      "value": 331361000.0,
+      "timestamp": 1796054512183,
       "unit": "oiCcy"
     },
     "CRCL-USDT-SWAP": {
@@ -156,8 +156,8 @@
       "unit": "oiCcy"
     },
     "UP-USDT-SWAP": {
-      "value": 14904990.0,
-      "timestamp": 1796054021965,
+      "value": 14929860.0,
+      "timestamp": 1796054524797,
       "unit": "oiCcy"
     },
     "MET-USDT-SWAP": {
@@ -171,8 +171,8 @@
       "unit": "oiCcy"
     },
     "RIVER-USDT-SWAP": {
-      "value": 2034926.1,
-      "timestamp": 1796054023894,
+      "value": 2044691.7,
+      "timestamp": 1796054526499,
       "unit": "oiCcy"
     },
     "AXTI-USDT-SWAP": {
@@ -204,7 +204,8 @@
     "KAITO-USDT-SWAP:1796047200000": true,
     "BE-USDT-SWAP:1796047200000": true,
     "SKUU-USDT-SWAP:1796047200000": true,
-    "LITE-USDT-SWAP:1796047200000": true
+    "LITE-USDT-SWAP:1796047200000": true,
+    "SPACE-USDT-SWAP:1796050800000": true
   },
   "tracked_signals": [
     {
@@ -229,7 +230,7 @@
       "outcome": "PENDING",
       "exit_price": null,
       "exit_ts": null,
-      "bars_elapsed": 2
+      "bars_elapsed": 3
     },
     {
       "signal_id": "VVV-USDT-SWAP:1796040000000",
@@ -336,9 +337,9 @@
       "tp1": 139.3265847713222,
       "tp2": 142.49316954264438,
       "rr_ratio": 3.0,
-      "mfe_pct": 0.0,
-      "mae_pct": 0.0,
-      "ret_1h_pct": null,
+      "mfe_pct": 0.8593,
+      "mae_pct": -0.7932,
+      "ret_1h_pct": 0.0073,
       "ret_4h_pct": null,
       "ret_12h_pct": null,
       "ret_24h_pct": null,
@@ -349,7 +350,7 @@
       "outcome": "PENDING",
       "exit_price": null,
       "exit_ts": null,
-      "bars_elapsed": 0
+      "bars_elapsed": 1
     },
     {
       "signal_id": "NBIS-USDT-SWAP:1796047200000",
@@ -360,9 +361,9 @@
       "tp1": 100.25897931563696,
       "tp2": 104.73795863127393,
       "rr_ratio": 3.0,
-      "mfe_pct": 0.0,
-      "mae_pct": 0.0,
-      "ret_1h_pct": null,
+      "mfe_pct": 2.2552,
+      "mae_pct": -1.848,
+      "ret_1h_pct": 1.138,
       "ret_4h_pct": null,
       "ret_12h_pct": null,
       "ret_24h_pct": null,
@@ -373,7 +374,7 @@
       "outcome": "PENDING",
       "exit_price": null,
       "exit_ts": null,
-      "bars_elapsed": 0
+      "bars_elapsed": 1
     },
     {
       "signal_id": "MUU-USDT-SWAP:1796047200000",
@@ -384,9 +385,9 @@
       "tp1": 12.940089279428346,
       "tp2": 13.669178558856691,
       "rr_ratio": 3.0,
-      "mfe_pct": 0.0,
-      "mae_pct": 0.0,
-      "ret_1h_pct": null,
+      "mfe_pct": 1.3185,
+      "mae_pct": -2.5469,
+      "ret_1h_pct": -0.2784,
       "ret_4h_pct": null,
       "ret_12h_pct": null,
       "ret_24h_pct": null,
@@ -397,7 +398,7 @@
       "outcome": "PENDING",
       "exit_price": null,
       "exit_ts": null,
-      "bars_elapsed": 0
+      "bars_elapsed": 1
     },
     {
       "signal_id": "CRWV-USDT-SWAP:1796047200000",
@@ -408,9 +409,9 @@
       "tp1": 49.911149288687426,
       "tp2": 52.17229857737485,
       "rr_ratio": 3.0,
-      "mfe_pct": 0.0,
-      "mae_pct": 0.0,
-      "ret_1h_pct": null,
+      "mfe_pct": 0.7135,
+      "mae_pct": -3.106,
+      "ret_1h_pct": -0.9864,
       "ret_4h_pct": null,
       "ret_12h_pct": null,
       "ret_24h_pct": null,
@@ -421,7 +422,7 @@
       "outcome": "PENDING",
       "exit_price": null,
       "exit_ts": null,
-      "bars_elapsed": 0
+      "bars_elapsed": 1
     },
     {
       "signal_id": "KAITO-USDT-SWAP:1796047200000",
@@ -433,8 +434,8 @@
       "tp2": 0.1650715487743195,
       "rr_ratio": 3.0,
       "mfe_pct": 0.0,
-      "mae_pct": 0.0,
-      "ret_1h_pct": null,
+      "mae_pct": -1.8979,
+      "ret_1h_pct": -0.9817,
       "ret_4h_pct": null,
       "ret_12h_pct": null,
       "ret_24h_pct": null,
@@ -445,7 +446,7 @@
       "outcome": "PENDING",
       "exit_price": null,
       "exit_ts": null,
-      "bars_elapsed": 0
+      "bars_elapsed": 1
     },
     {
       "signal_id": "BE-USDT-SWAP:1796047200000",
@@ -456,20 +457,20 @@
       "tp1": 184.4421852552163,
       "tp2": 190.97437051043255,
       "rr_ratio": 3.0,
-      "mfe_pct": 0.0,
-      "mae_pct": 0.0,
-      "ret_1h_pct": null,
+      "mfe_pct": 0.1461,
+      "mae_pct": -2.8554,
+      "ret_1h_pct": -1.1691,
       "ret_4h_pct": null,
       "ret_12h_pct": null,
       "ret_24h_pct": null,
       "tp1_hit": false,
       "tp2_hit": false,
-      "sl_hit": false,
-      "status": "OPEN",
-      "outcome": "PENDING",
-      "exit_price": null,
-      "exit_ts": null,
-      "bars_elapsed": 0
+      "sl_hit": true,
+      "status": "CLOSED",
+      "outcome": "SL_HIT",
+      "exit_price": 173.5552098298558,
+      "exit_ts": 1796050800000,
+      "bars_elapsed": 1
     },
     {
       "signal_id": "SKUU-USDT-SWAP:1796047200000",
@@ -480,9 +481,9 @@
       "tp1": 11.883947557363049,
       "tp2": 12.523895114726098,
       "rr_ratio": 3.0,
-      "mfe_pct": 0.0,
-      "mae_pct": 0.0,
-      "ret_1h_pct": null,
+      "mfe_pct": 1.2985,
+      "mae_pct": -1.8143,
+      "ret_1h_pct": 0.7826,
       "ret_4h_pct": null,
       "ret_12h_pct": null,
       "ret_24h_pct": null,
@@ -493,7 +494,7 @@
       "outcome": "PENDING",
       "exit_price": null,
       "exit_ts": null,
-      "bars_elapsed": 0
+      "bars_elapsed": 1
     },
     {
       "signal_id": "LITE-USDT-SWAP:1796047200000",
@@ -503,6 +504,30 @@
       "stop": 530.7706826798031,
       "tp1": 559.7689759802953,
       "tp2": 577.1679519605906,
+      "rr_ratio": 3.0,
+      "mfe_pct": 0.5955,
+      "mae_pct": -1.9175,
+      "ret_1h_pct": -0.437,
+      "ret_4h_pct": null,
+      "ret_12h_pct": null,
+      "ret_24h_pct": null,
+      "tp1_hit": false,
+      "tp2_hit": false,
+      "sl_hit": false,
+      "status": "OPEN",
+      "outcome": "PENDING",
+      "exit_price": null,
+      "exit_ts": null,
+      "bars_elapsed": 1
+    },
+    {
+      "signal_id": "SPACE-USDT-SWAP:1796050800000",
+      "symbol": "SPACE-USDT-SWAP",
+      "entry_candle_ts": 1796050800000,
+      "entry_price": 0.005783,
+      "stop": 0.005380308118184426,
+      "tp1": 0.006387037822723361,
+      "tp2": 0.0069910756454467215,
       "rr_ratio": 3.0,
       "mfe_pct": 0.0,
       "mae_pct": 0.0,
