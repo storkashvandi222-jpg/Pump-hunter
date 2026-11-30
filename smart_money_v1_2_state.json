@@ -61,8 +61,8 @@
       "unit": "oiCcy"
     },
     "SKY-USDT-SWAP": {
-      "value": 37400300.0,
-      "timestamp": 1796043726885,
+      "value": 37928800.0,
+      "timestamp": 1796047328763,
       "unit": "oiCcy"
     },
     "GRAM-USDT-SWAP": {
@@ -74,12 +74,19 @@
       "value": 430673.2,
       "timestamp": 1796043730726,
       "unit": "oiCcy"
+    },
+    "CAP-USDT-SWAP": {
+      "value": 50486500.0,
+      "timestamp": 1796047321052,
+      "unit": "oiCcy"
     }
   },
   "sent": {
     "BCH-USDT-SWAP:1796040000000": true,
     "VVV-USDT-SWAP:1796040000000": true,
-    "PONS-USDT-SWAP:1796040000000": true
+    "PONS-USDT-SWAP:1796040000000": true,
+    "CAP-USDT-SWAP:1796043600000": true,
+    "SKY-USDT-SWAP:1796043600000": true
   },
   "tracked_signals": [
     {
@@ -91,9 +98,9 @@
       "tp1": 215.15898618357585,
       "tp2": 220.75797236715167,
       "rr_ratio": 3.0,
-      "mfe_pct": 0.0,
-      "mae_pct": 0.0,
-      "ret_1h_pct": null,
+      "mfe_pct": 0.062,
+      "mae_pct": -0.6156,
+      "ret_1h_pct": -0.482,
       "ret_4h_pct": null,
       "ret_12h_pct": null,
       "ret_24h_pct": null,
@@ -104,7 +111,7 @@
       "outcome": "PENDING",
       "exit_price": null,
       "exit_ts": null,
-      "bars_elapsed": 0
+      "bars_elapsed": 1
     },
     {
       "signal_id": "VVV-USDT-SWAP:1796040000000",
@@ -114,6 +121,54 @@
       "stop": 24.642633765425973,
       "tp1": 26.648549351861043,
       "tp2": 27.85209870372208,
+      "rr_ratio": 3.0,
+      "mfe_pct": 0.1651,
+      "mae_pct": -2.9279,
+      "ret_1h_pct": -2.81,
+      "ret_4h_pct": null,
+      "ret_12h_pct": null,
+      "ret_24h_pct": null,
+      "tp1_hit": false,
+      "tp2_hit": false,
+      "sl_hit": false,
+      "status": "OPEN",
+      "outcome": "PENDING",
+      "exit_price": null,
+      "exit_ts": null,
+      "bars_elapsed": 1
+    },
+    {
+      "signal_id": "PONS-USDT-SWAP:1796040000000",
+      "symbol": "PONS-USDT-SWAP",
+      "entry_candle_ts": 1796040000000,
+      "entry_price": 0.1239,
+      "stop": 0.11802806778641782,
+      "tp1": 0.13270789832037327,
+      "tp2": 0.14151579664074654,
+      "rr_ratio": 3.0,
+      "mfe_pct": 0.0888,
+      "mae_pct": -3.5593,
+      "ret_1h_pct": -2.2115,
+      "ret_4h_pct": null,
+      "ret_12h_pct": null,
+      "ret_24h_pct": null,
+      "tp1_hit": false,
+      "tp2_hit": false,
+      "sl_hit": false,
+      "status": "OPEN",
+      "outcome": "PENDING",
+      "exit_price": null,
+      "exit_ts": null,
+      "bars_elapsed": 1
+    },
+    {
+      "signal_id": "CAP-USDT-SWAP:1796043600000",
+      "symbol": "CAP-USDT-SWAP",
+      "entry_candle_ts": 1796043600000,
+      "entry_price": 0.09362,
+      "stop": 0.09044196661135624,
+      "tp1": 0.09838705008296562,
+      "tp2": 0.10315410016593127,
       "rr_ratio": 3.0,
       "mfe_pct": 0.0,
       "mae_pct": 0.0,
@@ -131,13 +186,13 @@
       "bars_elapsed": 0
     },
     {
-      "signal_id": "PONS-USDT-SWAP:1796040000000",
-      "symbol": "PONS-USDT-SWAP",
-      "entry_candle_ts": 1796040000000,
-      "entry_price": 0.1239,
-      "stop": 0.11802806778641782,
-      "tp1": 0.13270789832037327,
-      "tp2": 0.14151579664074654,
+      "signal_id": "SKY-USDT-SWAP:1796043600000",
+      "symbol": "SKY-USDT-SWAP",
+      "entry_candle_ts": 1796043600000,
+      "entry_price": 0.0499,
+      "stop": 0.04818042108339601,
+      "tp1": 0.05247936837490599,
+      "tp2": 0.05505873674981197,
       "rr_ratio": 3.0,
       "mfe_pct": 0.0,
       "mae_pct": 0.0,
