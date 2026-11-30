@@ -31,8 +31,8 @@
       "unit": "oiCcy"
     },
     "SPACE-USDT-SWAP": {
-      "value": 331361000.0,
-      "timestamp": 1796054512183,
+      "value": 327661900.0,
+      "timestamp": 1796057535470,
       "unit": "oiCcy"
     },
     "CRCL-USDT-SWAP": {
@@ -156,8 +156,8 @@
       "unit": "oiCcy"
     },
     "UP-USDT-SWAP": {
-      "value": 14929860.0,
-      "timestamp": 1796054524797,
+      "value": 14971660.0,
+      "timestamp": 1796057549108,
       "unit": "oiCcy"
     },
     "MET-USDT-SWAP": {
@@ -171,8 +171,8 @@
       "unit": "oiCcy"
     },
     "RIVER-USDT-SWAP": {
-      "value": 2044691.7,
-      "timestamp": 1796054526499,
+      "value": 3313749.5,
+      "timestamp": 1796057534966,
       "unit": "oiCcy"
     },
     "AXTI-USDT-SWAP": {
@@ -188,6 +188,11 @@
     "BE-USDT-SWAP": {
       "value": 6907.87,
       "timestamp": 1796054028914,
+      "unit": "oiCcy"
+    },
+    "UVXY-USDT-SWAP": {
+      "value": 43920.0,
+      "timestamp": 1796057554260,
       "unit": "oiCcy"
     }
   },

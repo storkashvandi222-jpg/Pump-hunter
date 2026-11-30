@@ -7,3 +7,4 @@
 2026-11-30T15:02:20.936440+00:00,1796047200000,486,122,5,5,0,1,98,0,18,0,no_candles_or_htf=0 | max_rsi=1 | no_engine=98 | low_tech=0 | min_score=18 | errors=0
 2026-11-30T15:53:53.741713+00:00,1796047200000,486,127,7,3,0,2,101,0,17,0,no_candles_or_htf=0 | max_rsi=2 | no_engine=101 | low_tech=0 | min_score=17 | errors=0
 2026-11-30T16:02:11.583258+00:00,1796050800000,486,126,1,1,0,0,123,0,2,0,no_candles_or_htf=0 | max_rsi=0 | no_engine=123 | low_tech=0 | min_score=2 | errors=0
+2026-11-30T16:52:36.127174+00:00,1796050800000,486,130,0,0,0,0,126,0,4,0,no_candles_or_htf=0 | max_rsi=0 | no_engine=126 | low_tech=0 | min_score=4 | errors=0
