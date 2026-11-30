@@ -127,6 +127,8 @@ _RATE_LOCK = threading.Lock()
 _LAST_REQ_TS = 0.0
 _INSTRUMENT_SPECS = {}
 _SPECS_LOCK = threading.Lock()
+_SPOT_MARKETS_CACHE = None
+_SPOT_CACHE_LOCK = threading.Lock()
 
 
 def throttle_request():
@@ -405,10 +407,6 @@ def wait_for_candle_close(
     max_wait_sec=CANDLE_WAIT_TIMEOUT_SEC,
     poll_sec=CANDLE_WAIT_POLL_SEC
 ):
-    """
-    اطمینان از اینکه کندل 1H هدف به‌طور کامل بسته شده است؛
-    اگر در لحظه بسته‌شدن یا بلافاصله قبل/بعد از آن باشیم، منتظر می‌ماند.
-    """
     duration = TF_MS[timeframe]
     deadline = time.monotonic() + max_wait_sec
 
@@ -454,10 +452,6 @@ def wait_for_candle_close(
 
 
 def align_htf_to_1h(df_1h, df_htf, tf_name):
-    """
-    فیلتر کردن کندل‌های تایم‌فریم بالاتر (4H و 1D) تا هیچ کندلی با زمان بسته شدن
-    بعد از زمان بسته شدن کندل 1H انتخاب‌شده وارد تحلیل نشود.
-    """
     if df_1h is None or df_htf is None or df_1h.empty or df_htf.empty:
         return None
 
@@ -499,7 +493,6 @@ def fetch_candles(symbol, timeframe, limit=CANDLE_LIMIT, max_close_ms=None):
         confirm = str(row[8])
         close_ms = timestamp + duration
 
-        # فقط کندل‌های قطعی بسته‌شده
         if confirm != "1":
             continue
 
@@ -600,10 +593,6 @@ def add_indicators(df):
 # =========================================================
 
 def detect_structure(df, pivot=3):
-    """
-    تشخیص Swing High و Swing Low و برچسب ساختار (HH, HL, LH, LL)
-    بدون Lookahead Bias: پیوت در اندیس i تنها وقتی کامل می‌شود که pivot کندل بعد از i بسته شده باشد.
-    """
     d = df.copy()
     n = len(d)
     d["swing_high"] = False
@@ -617,8 +606,8 @@ def detect_structure(df, pivot=3):
     if n < (pivot * 2 + 1):
         return d
 
-    confirmed_highs = []  # لیست تاپل (idx, timestamp, high_val)
-    confirmed_lows = []   # لیست تاپل (idx, timestamp, low_val)
+    confirmed_highs = []
+    confirmed_lows = []
 
     for i in range(pivot, n - pivot):
         high = safe_float(d["high"].iloc[i], np.nan)
@@ -639,7 +628,6 @@ def detect_structure(df, pivot=3):
             d.loc[d.index[i], "swing_low"] = True
             confirmed_lows.append((i, ts, low))
 
-    # در هر اندیس t، فقط پیوت‌هایی که تا لحظه t کاملاً تأیید شده‌اند (یعنی pivot_idx + pivot <= t) در دسترس‌اند
     active_sh_val = np.nan
     active_sh_ts = np.nan
     prev_sh_val = np.nan
@@ -671,7 +659,6 @@ def detect_structure(df, pivot=3):
         d.loc[d.index[t], "last_confirmed_sl"] = active_sl_val
         d.loc[d.index[t], "last_confirmed_sl_ts"] = active_sl_ts
 
-        # تعیین وضعیت ساختاری HH/HL/LH/LL بر اساس آخرین پیوت‌های تأییدشده
         has_hh = np.isfinite(active_sh_val) and np.isfinite(prev_sh_val) and (active_sh_val > prev_sh_val)
         has_lh = np.isfinite(active_sh_val) and np.isfinite(prev_sh_val) and (active_sh_val < prev_sh_val)
         has_hl = np.isfinite(active_sl_val) and np.isfinite(prev_sl_val) and (active_sl_val > prev_sl_val)
@@ -723,10 +710,6 @@ def get_smc_snapshot(df, idx=-1):
 
 
 def detect_sweep(df):
-    """
-    Sweep صعودی: عبور کف کندل فعلی از زیر آخرین Swing Low تأییدشده (یا کف 20 کندل گذشته)
-    و بازگشت کلوز به بالای سطح در همان کندل صعودی.
-    """
     if len(df) < 25:
         return {"active": False, "level": None, "ts": None}
 
@@ -756,9 +739,6 @@ def detect_sweep(df):
 
 
 def detect_bos(df):
-    """
-    BOS صعودی: بسته‌شدن کندل قبلی <= آخرین Swing High تأییدشده و کلوز کندل فعلی > آن سطح.
-    """
     if len(df) < 30:
         return {"active": False, "level": None, "ts": None}
 
@@ -786,9 +766,6 @@ def detect_bos(df):
 
 
 def detect_local_choch(df):
-    """
-    CHoCH صعودی: شکست سقف سوینگ تأییدشده یا سقف کوتاه‌مدت در ساختاری که نزولی/خنثی بوده است.
-    """
     if len(df) < 15:
         return {"active": False, "level": None, "ts": None}
 
@@ -844,10 +821,6 @@ def detect_compression(df):
 # =========================================================
 
 def extract_mtf_levels(df_1d):
-    """
-    استخراج سقف و کف روز، هفته، ماه و سال قبلی فقط از کندل‌های بسته‌شده 1D.
-    آخرین ردیف df_1d (iloc[-1]) آخرین کندل روزانه بسته‌شده است.
-    """
     levels = {
         "PDH": None, "PDL": None,
         "PWH": None, "PWL": None,
@@ -861,14 +834,12 @@ def extract_mtf_levels(df_1d):
     d = df_1d.copy().sort_values("timestamp").reset_index(drop=True)
     d["dt"] = pd.to_datetime(d["timestamp"], unit="ms", utc=True)
 
-    # آخرین کندل روزانه بسته‌شده
     last_day = d.iloc[-1]
     levels["PDH"] = safe_float(last_day["high"], np.nan)
     levels["PDL"] = safe_float(last_day["low"], np.nan)
 
     ref_dt = last_day["dt"]
 
-    # هفته قبل از هفته کندل روزانه بسته‌شده
     cur_iso = ref_dt.isocalendar()
     cur_week_key = (int(cur_iso.year), int(cur_iso.week))
     d["week_key"] = d["dt"].apply(lambda x: (int(x.isocalendar().year), int(x.isocalendar().week)))
@@ -879,7 +850,6 @@ def extract_mtf_levels(df_1d):
         levels["PWH"] = safe_float(w_df["high"].max(), np.nan)
         levels["PWL"] = safe_float(w_df["low"].min(), np.nan)
 
-    # ماه قبل از ماه کندل روزانه بسته‌شده
     cur_month_key = (int(ref_dt.year), int(ref_dt.month))
     d["month_key"] = d["dt"].apply(lambda x: (int(x.year), int(x.month)))
     prev_months = d[d["month_key"] != cur_month_key]
@@ -889,7 +859,6 @@ def extract_mtf_levels(df_1d):
         levels["PMH"] = safe_float(m_df["high"].max(), np.nan)
         levels["PML"] = safe_float(m_df["low"].min(), np.nan)
 
-    # سال قبل از سال کندل روزانه بسته‌شده
     cur_year = int(ref_dt.year)
     prev_years = d[d["dt"].dt.year < cur_year]
     if not prev_years.empty:
@@ -906,14 +875,6 @@ def extract_mtf_levels(df_1d):
 
 
 def evaluate_resistance_level(df_1h, level_val, level_name, min_rvol=BREAKOUT_MIN_RVOL):
-    """
-    محاسبه دقیق وضعیت هر سطح مقاومتی روی کندل‌های بسته‌شده 1H:
-    - فاصله درصدی قیمت تا سطح
-    - نزدیک بودن به مقاومت (در بازه 0.6%)
-    - شکست معتبر مقاومت (کلوز کندل قبلی <= سطح، کلوز فعلی > سطح، حجم معتبر و جلوگیری از شکست تکراری)
-    - پولبک موفق به مقاومت شکسته‌شده (در کندل‌های قبلی بالای سطح رفته و در کندل اخیر به محدوده سطح پولبک زده و بالای آن حفظ شده است)
-    - احتمال برخورد با مقاومت در مسیر رشد
-    """
     if level_val is None or not np.isfinite(level_val) or level_val <= 0:
         return {
             "name": level_name,
@@ -934,12 +895,10 @@ def evaluate_resistance_level(df_1h, level_val, level_name, min_rvol=BREAKOUT_MI
 
     curr_close = safe_float(curr["close"])
     curr_low = safe_float(curr["low"])
-    curr_high = safe_float(curr["high"])
     prev_close = safe_float(prev["close"])
     prev2_close = safe_float(prev2["close"])
     rvol = safe_float(curr["rvol"])
 
-    # مثبت یعنی سطح بالاتر از قیمت فعلی است؛ منفی یعنی قیمت بالاتر از سطح است
     dist_pct = ((lvl - curr_close) / curr_close) * 100.0 if curr_close > 0 else None
 
     near_resistance = bool(abs(curr_close - lvl) / lvl <= 0.006)
@@ -950,12 +909,10 @@ def evaluate_resistance_level(df_1h, level_val, level_name, min_rvol=BREAKOUT_MI
     valid_breakout = bool(crossed_now and rvol >= min_rvol)
     repeat_breakout = bool(crossed_prev and curr_close > lvl)
 
-    # پولبک موفق: قبلاً بالای سطح بوده و اکنون در محدوده 0.8% سطح پولبک داده و کلوز بالای سطح حفظ شده است
     prior_above = bool((df_1h["close"].iloc[-12:-1] > lvl).any())
     pulled_back_to_zone = bool(curr_low <= lvl * 1.008 and curr_close > lvl and curr_close > safe_float(curr["open"]))
     successful_retest = bool(prior_above and pulled_back_to_zone and not crossed_now)
 
-    # احتمال برخورد در مسیر رشد: کندل صعودی و سطح مقاومتی در فاصله 0.6% تا 3.0% بالای قیمت قرار دارد
     bullish_push = curr_close > safe_float(curr["open"])
     collision_risk = bool(bullish_push and (0.0 < ((lvl - curr_close) / lvl) <= 0.030))
 
@@ -1002,7 +959,6 @@ def analyze_resistance_context(df_1h, df_1d):
     collision_resistances = [k for k, v in res_details.items() if v["collision_risk"]]
     repeat_above = [k for k, v in res_details.items() if v["repeat_breakout"]]
 
-    # نزدیک‌ترین حمایت معتبر زیر قیمت فعلی
     support_candidates = []
     for label, val in [
         ("SwingLow", snap.get("last_sl")),
@@ -1022,7 +978,6 @@ def analyze_resistance_context(df_1h, df_1d):
         if support_candidates else None
     )
 
-    # نزدیک‌ترین مقاومت معتبر بالای قیمت فعلی
     resistance_candidates = []
     for label, val in [
         ("SwingHigh", snap.get("last_sh")),
@@ -1272,7 +1227,6 @@ def get_open_interest_snapshot(symbol):
         return None
 
     item = rows[0]
-    # حفظ واحد واقعی گزارش‌شده توسط API بدون نسبت دادن ارزش دلاری بدون تبدیل معتبر
     oi_ccy = safe_float(item.get("oiCcy"), np.nan)
     if np.isfinite(oi_ccy) and oi_ccy > 0:
         val = float(oi_ccy)
@@ -1314,7 +1268,6 @@ def calculate_oi_change(symbol, state=None):
     with STATE_LOCK:
         oi_map = st.setdefault("oi", {})
         prev_record = oi_map.get(symbol)
-        # ذخیره دقیق {"value": current_oi, "timestamp": current_timestamp} به همراه واحد واقعی
         oi_map[symbol] = {
             "value": current_val,
             "timestamp": current_ts,
@@ -1385,17 +1338,33 @@ def get_funding_rate(symbol):
     return safe_float(rows[0].get("fundingRate"), None)
 
 
+def get_spot_markets_cache(force_refresh=False):
+    global _SPOT_MARKETS_CACHE
+    with _SPOT_CACHE_LOCK:
+        if _SPOT_MARKETS_CACHE is not None and not force_refresh:
+            return _SPOT_MARKETS_CACHE
+
+        rows = get_json("/api/v5/public/instruments", {"instType": "SPOT"})
+        markets = set()
+        if rows:
+            for item in rows:
+                inst_id = str(item.get("instId") or "").strip().upper()
+                state = str(item.get("state") or "").lower()
+                if inst_id and (not state or state == "live"):
+                    markets.add(inst_id)
+
+        _SPOT_MARKETS_CACHE = markets
+        return _SPOT_MARKETS_CACHE
+
+
 def spot_market_exists(spot_symbol):
-    rows = get_json("/api/v5/public/instruments", {"instType": "SPOT", "instId": spot_symbol})
-    return bool(rows and len(rows) > 0)
+    if not isinstance(spot_symbol, str) or not spot_symbol.strip():
+        return False
+    markets = get_spot_markets_cache()
+    return spot_symbol.strip().upper() in markets
 
 
 def get_trade_flow(inst_id, is_swap=False, target_start_ms=None, target_end_ms=None, max_pages=4):
-    """
-    تلاش برای پوشش بازه زمانی کندل با صفحه‌بندی (با پارامتر after) و فیلتر زمانی؛
-    در صورتی که معاملات در بازه کامل یک ساعت پوشش داده نشود، به صراحت با عنوان
-    'عدم‌توازن 500 معامله اخیر' گزارش می‌شود.
-    """
     collected = []
     after_cursor = None
     covered_full_window = False
@@ -1517,13 +1486,6 @@ def get_spot_swap_flow(symbol, candle_open_ms=None, candle_close_ms=None):
 # =========================================================
 
 def evaluate_pump_authenticity(df_1h, df_btc_1h, oi_ctx, funding, flow_ctx, res_ctx):
-    """
-    لایه مستقل تشخیص پامپ واقعی از پامپ فیک:
-    خروجی‌های ممکن:
-    - 'پامپ با پشتوانه تقاضای واقعی'
-    - 'پامپ مشکوک یا احتمالاً فیک'
-    - 'اطلاعات ناکافی برای قضاوت'
-    """
     current = df_1h.iloc[-1]
     previous = df_1h.iloc[-2]
     prev2 = df_1h.iloc[-3] if len(df_1h) >= 3 else previous
@@ -1534,7 +1496,6 @@ def evaluate_pump_authenticity(df_1h, df_btc_1h, oi_ctx, funding, flow_ctx, res_
 
     rvol = safe_float(current["rvol"])
     close_pos = safe_float(current["close_position"])
-    body_atr = safe_float(current["body_atr"])
 
     oi_valid = bool(oi_ctx.get("oi_valid"))
     oi_change = oi_ctx.get("oi_change_pct") if oi_valid else None
@@ -1546,7 +1507,6 @@ def evaluate_pump_authenticity(df_1h, df_btc_1h, oi_ctx, funding, flow_ctx, res_
     retests = res_ctx.get("successful_retests") or []
     repeat_above = res_ctx.get("repeat_above") or []
 
-    # مقایسه عملکرد نسبت به BTC در کندل 1H
     rel_to_btc_pct = None
     if df_btc_1h is not None and len(df_btc_1h) >= 2:
         btc_curr = safe_float(df_btc_1h["close"].iloc[-1])
@@ -1555,11 +1515,9 @@ def evaluate_pump_authenticity(df_1h, df_btc_1h, oi_ctx, funding, flow_ctx, res_
             btc_ret_pct = ((btc_curr / btc_prev) - 1.0) * 100.0
             rel_to_btc_pct = price_ret_pct - btc_ret_pct
 
-    # برگشت سریع قیمت بعد از حرکت صعودی قبلی
     prior_up = safe_float(previous["close"]) > safe_float(prev2["close"])
     fast_pullback_rejection = prior_up and (curr_close < safe_float(previous["open"])) and (close_pos < 0.45)
 
-    # شاخص فشار لیکوییدیشن احتمالی (جهش شدید با فاندینگ منفی/افراطی و حجم غیرعادی)
     liquidation_squeeze_risk = bool(
         price_ret_pct > 2.5 and rvol >= 2.5 and (spot_flow is None or spot_flow <= 0.0)
     )
@@ -1655,10 +1613,6 @@ def evaluate_pump_authenticity(df_1h, df_btc_1h, oi_ctx, funding, flow_ctx, res_
 # =========================================================
 
 def evaluate_money_flow(oi_ctx, funding, flow_ctx):
-    """
-    امتیازدهی بخش جریان پول بدون لحاظ کردن مجدد RVOL.
-    RVOL فقط در calculate_technical_score وزن می‌گیرد.
-    """
     score = 0
     reasons = []
 
@@ -1732,10 +1686,6 @@ def analyze_higher_timeframes(df_4h_aligned, df_1d_aligned):
 
 
 def calculate_technical_score(df, engine_results, htf, res_ctx):
-    """
-    محاسبه امتیاز تکنیکال مستقل:
-    RVOL فقط یک‌بار در این تابع امتیاز می‌گیرد.
-    """
     current = df.iloc[-1]
     score = 0
     reasons = []
@@ -1749,7 +1699,6 @@ def calculate_technical_score(df, engine_results, htf, res_ctx):
     score += engine_pts
     reasons.append(f"[+{engine_pts}] موتورهای فعال: {', '.join(active_engines)}")
 
-    # RVOL فقط یک‌بار امتیازدهی می‌شود
     if rvol >= 2.0:
         score += 14
         reasons.append(f"[+14] حجم نسبی بالا (RVOL={rvol:.2f}x)")
@@ -1808,9 +1757,6 @@ def calculate_final_score(technical_score, money_score, pump_ctx):
 
 
 def classify_quality(score, engine_results, pump_ctx, htf, rvol, rsi_value):
-    """
-    رتبه‌بندی کیفیت A / B / C بر اساس معیارهای مشخص و قابل آزمون.
-    """
     active_count = sum(1 for v in engine_results.values() if v.get("active"))
     is_genuine = pump_ctx.get("status") == "پامپ با پشتوانه تقاضای واقعی"
     not_fake = pump_ctx.get("status") != "پامپ مشکوک یا احتمالاً فیک"
@@ -1900,10 +1846,6 @@ def register_signal_for_tracking(result, state):
 
 
 def update_tracked_outcomes(state, max_close_ms=None):
-    """
-    ارزیابی عملکرد سیگنال‌ها در بازه‌های 1، 4، 12 و 24 ساعت به همراه MFE، MAE و وضعیت TP/SL.
-    اگر در یک کندل هم TP و هم SL لمس شوند، بدون داده تایم‌فریم پایین‌تر نتیجه محافظه‌کارانه ثبت می‌شود.
-    """
     with STATE_LOCK:
         tracked = list(state.get("tracked_signals") or [])
 
@@ -2055,7 +1997,7 @@ def update_tracked_outcomes(state, max_close_ms=None):
 
 
 # =========================================================
-# CSV LOGGING
+# CSV LOGGING & DIAGNOSTICS
 # =========================================================
 
 LOG_COLUMNS = [
@@ -2095,11 +2037,33 @@ LOG_COLUMNS = [
     "delivery"
 ]
 
+DIAG_COLUMNS = [
+    "logged_at",
+    "candle_ts",
+    "total_instruments",
+    "selected_symbols",
+    "candidates_found",
+    "sent_count",
+    "dropped_no_candles_or_htf",
+    "dropped_max_rsi",
+    "dropped_no_active_engine",
+    "dropped_low_tech_precheck",
+    "dropped_min_score",
+    "dropped_errors",
+    "reasons_summary",
+]
+
 
 def record_signal(data):
     row = pd.DataFrame([data], columns=LOG_COLUMNS)
     header = not os.path.exists(LOG_FILE)
     row.to_csv(LOG_FILE, mode="a", header=header, index=False, encoding="utf-8-sig")
+
+
+def record_diagnostics(diag_row):
+    row = pd.DataFrame([diag_row], columns=DIAG_COLUMNS)
+    header = not os.path.exists(DIAG_FILE)
+    row.to_csv(DIAG_FILE, mode="a", header=header, index=False, encoding="utf-8-sig")
 
 
 # =========================================================
@@ -2269,22 +2233,42 @@ def send_telegram(message):
 # ANALYZE ONE SYMBOL
 # =========================================================
 
-def analyze_symbol(symbol, ticker, state, max_1h_close_ms=None, df_btc_1h=None):
+def _inc_stat(stats, stats_lock, key):
+    if stats is not None:
+        if stats_lock is not None:
+            with stats_lock:
+                stats[key] = stats.get(key, 0) + 1
+        else:
+            stats[key] = stats.get(key, 0) + 1
+
+
+def analyze_symbol(
+    symbol,
+    ticker,
+    state,
+    max_1h_close_ms=None,
+    df_btc_1h=None,
+    stats=None,
+    stats_lock=None,
+):
     try:
         df_1h = fetch_candles(symbol, "1H", limit=CANDLE_LIMIT, max_close_ms=max_1h_close_ms)
         df_4h_raw = fetch_candles(symbol, "4H", limit=CANDLE_LIMIT)
         df_1d_raw = fetch_candles(symbol, "1D", limit=CANDLE_LIMIT)
 
         if df_1h is None or df_4h_raw is None or df_1d_raw is None:
+            _inc_stat(stats, stats_lock, "dropped_no_candles_or_htf")
             return None
 
         if len(df_1h) < 60:
+            _inc_stat(stats, stats_lock, "dropped_no_candles_or_htf")
             return None
 
         df_4h = align_htf_to_1h(df_1h, df_4h_raw, "4H")
         df_1d = align_htf_to_1h(df_1h, df_1d_raw, "1D")
 
         if df_4h is None or df_1d is None or len(df_4h) < 55 or len(df_1d) < 2:
+            _inc_stat(stats, stats_lock, "dropped_no_candles_or_htf")
             return None
 
         df_1h = add_indicators(df_1h)
@@ -2295,15 +2279,18 @@ def analyze_symbol(symbol, ticker, state, max_1h_close_ms=None, df_btc_1h=None):
         current = df_1h.iloc[-1]
         price = safe_float(current["close"])
         if price <= 0:
+            _inc_stat(stats, stats_lock, "dropped_no_candles_or_htf")
             return None
 
         rsi_value = safe_float(current["rsi"])
         if rsi_value > MAX_RSI:
+            _inc_stat(stats, stats_lock, "dropped_max_rsi")
             return None
 
         engines = run_engines(df_1h)
         active = [name for name, value in engines.items() if value.get("active")]
         if not active:
+            _inc_stat(stats, stats_lock, "dropped_no_active_engine")
             return None
 
         htf = analyze_higher_timeframes(df_4h, df_1d)
@@ -2312,8 +2299,8 @@ def analyze_symbol(symbol, ticker, state, max_1h_close_ms=None, df_btc_1h=None):
 
         tech_score, tech_reasons = calculate_technical_score(df_1h, engines, htf, res_ctx)
 
-        # کاهش درخواست‌های اضافی برای نمادهایی که در ارزیابی اولیه تکنیکال بسیار ضعیف هستند
         if tech_score < 18 and len(active) == 1 and "CONTINUATION" in active:
+            _inc_stat(stats, stats_lock, "dropped_low_tech_precheck")
             return None
 
         candle_open_ms = int(current["timestamp"])
@@ -2328,6 +2315,7 @@ def analyze_symbol(symbol, ticker, state, max_1h_close_ms=None, df_btc_1h=None):
 
         final_score = calculate_final_score(tech_score, money_score, pump_ctx)
         if final_score < MIN_SCORE:
+            _inc_stat(stats, stats_lock, "dropped_min_score")
             return None
 
         quality, _ = classify_quality(
@@ -2389,6 +2377,7 @@ def analyze_symbol(symbol, ticker, state, max_1h_close_ms=None, df_btc_1h=None):
         }
 
     except Exception as exc:
+        _inc_stat(stats, stats_lock, "dropped_errors")
         logger.warning("ANALYZE_ERROR | symbol=%s | err=%s", symbol, exc)
         return None
 
@@ -2420,6 +2409,9 @@ def mark_as_sent(symbol, candle_ts, state=None):
 # =========================================================
 
 def scan_symbols(state, max_1h_close_ms=None):
+    # کش کردن فهرست بازارهای SPOT یک‌بار در ابتدای اسکن
+    get_spot_markets_cache(force_refresh=True)
+
     symbols = get_okx_symbols()
     tickers = get_okx_tickers()
     selected = select_symbols(symbols, tickers)
@@ -2428,25 +2420,63 @@ def scan_symbols(state, max_1h_close_ms=None):
     if df_btc_1h is not None:
         df_btc_1h = add_indicators(df_btc_1h)
 
+    stats = {
+        "total_instruments": len(symbols),
+        "selected_symbols": len(selected),
+        "candidates_found": 0,
+        "dropped_no_candles_or_htf": 0,
+        "dropped_max_rsi": 0,
+        "dropped_no_active_engine": 0,
+        "dropped_low_tech_precheck": 0,
+        "dropped_min_score": 0,
+        "dropped_errors": 0,
+    }
+    stats_lock = threading.Lock()
+
     logger.info("SCAN_SYMBOLS | selected=%d", len(selected))
     results = []
 
+    def _run_one(sym):
+        res = analyze_symbol(
+            sym,
+            tickers[sym],
+            state,
+            max_1h_close_ms,
+            df_btc_1h,
+            stats,
+            stats_lock,
+        )
+        return sym, res
+
     with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
         futures = {
-            executor.submit(analyze_symbol, symbol, tickers[symbol], state, max_1h_close_ms, df_btc_1h): symbol
+            executor.submit(_run_one, symbol): symbol
             for symbol in selected
         }
 
         for future in as_completed(futures):
             try:
-                result = future.result()
+                _, result = future.result()
                 if result:
                     results.append(result)
             except Exception as exc:
+                _inc_stat(stats, stats_lock, "dropped_errors")
                 logger.warning("FUTURE_ERROR | err=%s", exc)
 
     results.sort(key=lambda x: x["score"], reverse=True)
-    return results
+    stats["candidates_found"] = len(results)
+
+    reasons_summary = " | ".join([
+        f"no_candles_or_htf={stats['dropped_no_candles_or_htf']}",
+        f"max_rsi={stats['dropped_max_rsi']}",
+        f"no_engine={stats['dropped_no_active_engine']}",
+        f"low_tech={stats['dropped_low_tech_precheck']}",
+        f"min_score={stats['dropped_min_score']}",
+        f"errors={stats['dropped_errors']}",
+    ])
+    logger.info("DIAGNOSTICS | %s", reasons_summary)
+
+    return results, stats, reasons_summary
 
 
 def main():
@@ -2455,10 +2485,8 @@ def main():
     logger.info("%s STARTED", VERSION)
     logger.info("=" * 60)
 
-    # بارگذاری State فقط یک‌بار در ابتدای اجرا
     state = load_state(force_reload=True)
 
-    # همگام‌سازی بسته‌شدن کندل 1H
     sync_info = wait_for_candle_close(timeframe="1H")
     max_1h_close_ms = sync_info["closed_candle_close_ms"]
     logger.info(
@@ -2466,11 +2494,9 @@ def main():
         sync_info["closed_candle_open_ms"], max_1h_close_ms
     )
 
-    # ارزیابی نتایج سیگنال‌های ثبت‌شده در بازه‌های زمانی مختلف
     outcomes_updated = update_tracked_outcomes(state, max_close_ms=max_1h_close_ms)
 
-    # اجرای اسکن نمادها و به‌روزرسانی اطلاعات در حافظه
-    results = scan_symbols(state, max_1h_close_ms=max_1h_close_ms)
+    results, diag_stats, reasons_summary = scan_symbols(state, max_1h_close_ms=max_1h_close_ms)
 
     sent_count = 0
     state_dirty = bool(outcomes_updated)
@@ -2530,13 +2556,31 @@ def main():
 
         time.sleep(0.2)
 
-    # ذخیره نهایی State پس از اتمام اسکن
+    # ذخیره گزارش تشخیصی حتی در صورت صفر بودن کاندیداها
+    record_diagnostics({
+        "logged_at": datetime.now(timezone.utc).isoformat(),
+        "candle_ts": sync_info["closed_candle_open_ms"],
+        "total_instruments": diag_stats["total_instruments"],
+        "selected_symbols": diag_stats["selected_symbols"],
+        "candidates_found": len(results),
+        "sent_count": sent_count,
+        "dropped_no_candles_or_htf": diag_stats["dropped_no_candles_or_htf"],
+        "dropped_max_rsi": diag_stats["dropped_max_rsi"],
+        "dropped_no_active_engine": diag_stats["dropped_no_active_engine"],
+        "dropped_low_tech_precheck": diag_stats["dropped_low_tech_precheck"],
+        "dropped_min_score": diag_stats["dropped_min_score"],
+        "dropped_errors": diag_stats["dropped_errors"],
+        "reasons_summary": reasons_summary,
+    })
+
     save_state(state)
 
     elapsed = time.time() - started
     logger.info("=" * 60)
-    logger.info("SCAN_COMPLETED | candidates=%d | sent=%d | state_dirty=%s | elapsed=%.1fs",
-                len(results), sent_count, state_dirty, elapsed)
+    logger.info(
+        "SCAN_COMPLETED | candidates=%d | sent=%d | state_dirty=%s | elapsed=%.1fs",
+        len(results), sent_count, state_dirty, elapsed
+    )
     logger.info("=" * 60)
 
 
