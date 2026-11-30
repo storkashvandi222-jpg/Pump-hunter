@@ -1,13 +1,18 @@
 {
   "oi": {
     "LIT-USDT-SWAP": {
-      "value": 9580480.0,
-      "timestamp": 1796042641508,
+      "value": 9581428.0,
+      "timestamp": 1796043529316,
       "unit": "oiCcy"
     },
     "USELESS-USDT-SWAP": {
-      "value": 24204670.0,
-      "timestamp": 1796042653390,
+      "value": 24597760.0,
+      "timestamp": 1796043541542,
+      "unit": "oiCcy"
+    },
+    "VANA-USDT-SWAP": {
+      "value": 705897.0,
+      "timestamp": 1796043549976,
       "unit": "oiCcy"
     }
   },
