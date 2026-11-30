@@ -3,6 +3,7 @@ name: SMART MONEY V1.2 Scanner
 on:
   schedule:
     # اجرای ساعتی؛ زمان‌بندی GitHub بر اساس UTC است.
+    # بعد از راه‌اندازی cron-job.org (workflow_dispatch) این بخش schedule را حذف کن.
     - cron: "2 * * * *"
   workflow_dispatch:
 
@@ -50,10 +51,15 @@ jobs:
           git config user.name "smart-money-bot"
           git config user.email "bot@users.noreply.github.com"
 
-          git add -f -- \
-            smart_money_v1_2_state.json \
-            smart_money_v1_2_signals.csv \
-            smart_money_v1_2_outcomes.csv || true
+          # هر فایل جداگانه add می‌شود تا نبودن یکی، بقیه را خراب نکند
+          for f in smart_money_v1_2_state.json \
+                   smart_money_v1_2_signals.csv \
+                   smart_money_v1_2_outcomes.csv \
+                   smart_money_v1_2_diagnostics.csv; do
+            if [ -f "$f" ]; then
+              git add -f -- "$f"
+            fi
+          done
 
           if ! git diff --cached --quiet; then
             git commit -m "chore(smart-money-v1.2): update scanner data"
