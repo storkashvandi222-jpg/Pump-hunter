@@ -81,8 +81,8 @@
       "unit": "oiCcy"
     },
     "SKHYNIX-USDT-SWAP": {
-      "value": 48421.40900000002,
-      "timestamp": 1796061700153,
+      "value": 48079.36600000002,
+      "timestamp": 1796064233240,
       "unit": "oiCcy"
     },
     "XAU-USDT-SWAP": {
@@ -146,8 +146,8 @@
       "unit": "oiCcy"
     },
     "CRWV-USDT-SWAP": {
-      "value": 39446.14,
-      "timestamp": 1796054011039,
+      "value": 39083.35,
+      "timestamp": 1796064253432,
       "unit": "oiCcy"
     },
     "KAITO-USDT-SWAP": {
@@ -236,58 +236,58 @@
       "unit": "oiCcy"
     },
     "FARTCOIN-USDT-SWAP": {
-      "value": 19658610.0,
-      "timestamp": 1796061739835,
+      "value": 19616840.0,
+      "timestamp": 1796064272714,
       "unit": "oiCcy"
     },
     "DOGE-USDT-SWAP": {
-      "value": 984453369.9999999,
-      "timestamp": 1796061702540,
+      "value": 981327089.9999999,
+      "timestamp": 1796064235767,
       "unit": "oiCcy"
     },
     "AKE-USDT-SWAP": {
-      "value": 3613090400.0,
-      "timestamp": 1796061708314,
+      "value": 3626378500.0,
+      "timestamp": 1796064241658,
       "unit": "oiCcy"
     },
     "PUMP-USDT-SWAP": {
-      "value": 5907223000.0,
-      "timestamp": 1796061708454,
+      "value": 5919022000.0,
+      "timestamp": 1796064241903,
       "unit": "oiCcy"
     },
     "TQQQ-USDT-SWAP": {
-      "value": 97844.1,
-      "timestamp": 1796061714694,
+      "value": 94967.8,
+      "timestamp": 1796064246903,
       "unit": "oiCcy"
     },
     "ARB-USDT-SWAP": {
-      "value": 91691672.99999999,
-      "timestamp": 1796061715587,
+      "value": 91925586.99999999,
+      "timestamp": 1796064249055,
       "unit": "oiCcy"
     },
     "MRVL-USDT-SWAP": {
-      "value": 36762.07000000001,
-      "timestamp": 1796061723255,
+      "value": 36697.670000000006,
+      "timestamp": 1796064257361,
       "unit": "oiCcy"
     },
     "PENGU-USDT-SWAP": {
-      "value": 1052989900.0,
-      "timestamp": 1796061728256,
+      "value": 1054061700.0,
+      "timestamp": 1796064262493,
       "unit": "oiCcy"
     },
     "CSOPSKHYNIX2L-USDT-SWAP": {
-      "value": 179391.0,
-      "timestamp": 1796061736370,
+      "value": 177340.0,
+      "timestamp": 1796064270295,
       "unit": "oiCcy"
     },
     "DNA-USDT-SWAP": {
-      "value": 7954690.0,
-      "timestamp": 1796061736878,
+      "value": 7922030.0,
+      "timestamp": 1796064270650,
       "unit": "oiCcy"
     },
     "WDC-USDT-SWAP": {
-      "value": 4567.699999999999,
-      "timestamp": 1796061737115,
+      "value": 4575.509999999999,
+      "timestamp": 1796064273446,
       "unit": "oiCcy"
     }
   },
@@ -311,7 +311,9 @@
     "APT-USDT-SWAP:1796054400000": true,
     "OKB-USDT-SWAP:1796054400000": true,
     "CSOPSKHYNIX2L-USDT-SWAP:1796058000000": true,
-    "TQQQ-USDT-SWAP:1796058000000": true
+    "TQQQ-USDT-SWAP:1796058000000": true,
+    "PUMP-USDT-SWAP:1796058000000": true,
+    "MRVL-USDT-SWAP:1796058000000": true
   },
   "tracked_signals": [
     {
@@ -778,6 +780,54 @@
       "stop": 50.114181523590354,
       "tp1": 52.67872771461447,
       "tp2": 54.217455429228934,
+      "rr_ratio": 3.0,
+      "mfe_pct": 0.0,
+      "mae_pct": 0.0,
+      "ret_1h_pct": null,
+      "ret_4h_pct": null,
+      "ret_12h_pct": null,
+      "ret_24h_pct": null,
+      "tp1_hit": false,
+      "tp2_hit": false,
+      "sl_hit": false,
+      "status": "OPEN",
+      "outcome": "PENDING",
+      "exit_price": null,
+      "exit_ts": null,
+      "bars_elapsed": 0
+    },
+    {
+      "signal_id": "PUMP-USDT-SWAP:1796058000000",
+      "symbol": "PUMP-USDT-SWAP",
+      "entry_candle_ts": 1796058000000,
+      "entry_price": 0.002672,
+      "stop": 0.002601926140525156,
+      "tp1": 0.0027771107892122656,
+      "tp2": 0.0028822215784245317,
+      "rr_ratio": 3.0,
+      "mfe_pct": 0.0,
+      "mae_pct": 0.0,
+      "ret_1h_pct": null,
+      "ret_4h_pct": null,
+      "ret_12h_pct": null,
+      "ret_24h_pct": null,
+      "tp1_hit": false,
+      "tp2_hit": false,
+      "sl_hit": false,
+      "status": "OPEN",
+      "outcome": "PENDING",
+      "exit_price": null,
+      "exit_ts": null,
+      "bars_elapsed": 0
+    },
+    {
+      "signal_id": "MRVL-USDT-SWAP:1796058000000",
+      "symbol": "MRVL-USDT-SWAP",
+      "entry_candle_ts": 1796058000000,
+      "entry_price": 147.44,
+      "stop": 144.3270300530261,
+      "tp1": 152.10945492046085,
+      "tp2": 156.7789098409217,
       "rr_ratio": 3.0,
       "mfe_pct": 0.0,
       "mae_pct": 0.0,
