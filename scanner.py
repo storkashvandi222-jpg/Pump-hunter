@@ -1,4 +1,5 @@
 import os
+import json
 import time
 import threading
 import logging
@@ -14,7 +15,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 # OKX USDT PERPETUAL | LONG ONLY
 # =========================================================
 
-VERSION = "OKX HUNTER + BOS + EARLY PRO V25.7"
+VERSION = "OKX HUNTER + PUMP V26.1"
 OKX_BASE = "https://www.okx.com"
 
 HUNT_MODE = os.getenv("HUNT_MODE", "1").strip() == "1"
@@ -139,6 +140,7 @@ else:
 # =========================================================
 
 LOG_FILE = os.getenv("SIGNAL_LOG", "signals_log.csv")
+PUMP_STATE_FILE = os.getenv("PUMP_STATE_FILE", "pump_first_today.json")
 DEDUPE_BY_CANDLE = True
 
 LOG_COLUMNS = [
@@ -809,9 +811,9 @@ def analyze_signal(df_1h, df_4h, df_1d, btc):
     early_signal = early_info["active"]
 
     signals = []
-    if bos_signal: signals.append("BOS BUY")
     if hunter_signal: signals.append("HUNTER")
-    if early_signal: signals.append("EARLY")
+    # PUMP trigger currently reuses the scanner's existing EARLY setup; RSI<75 is enforced at dispatch.
+    if early_signal: signals.append("PUMP")
 
     max_risk = price * MAX_SL_PCT
     risk = min(atr_value * SL_ATR_MULT, max_risk) if atr_value > 0 else max_risk
@@ -841,7 +843,7 @@ def analyze_signal(df_1h, df_4h, df_1d, btc):
 # =========================================================
 
 def calculate_signal_strength(result):
-    weights = {"BOS BUY": 20, "HUNTER": 25, "EARLY": 15}
+    weights = {"HUNTER": 25, "PUMP": 15}
     signals = result["signals"]
     score = sum(weights.get(s, 0) for s in signals)
     rvol, adx = safe_float(result["rvol"]), safe_float(result["adx"])
@@ -927,9 +929,8 @@ def format_volume(value):
 
 
 SIGNAL_EMOJI = {
-    "BOS BUY": "🚀",
     "HUNTER": "🏹",
-    "EARLY": "⚡",
+    "PUMP": "🚀",
 }
 
 
@@ -1026,123 +1027,22 @@ def format_resistance_line(result):
 
 
 def build_telegram_message(symbol, result):
-  signals = result["signals"]
-  strength = int(result["strength"])
-
-  # --- رتبه‌بندی ستاره‌ای ---
-  rating = calculate_signal_rating(result)
-  rating_lines = [f"{rating['stars']} <b>{rating['label']}</b>"]
-  if rating["risk_reasons"]:
-    rating_lines.append(
-        f"⚠️ <b>دلایل خطر:</b> {' | '.join(rating['risk_reasons'])}"
-    )
-
-  # --- بخش سیگنال‌ها ---
-  signal_lines = []
-  for signal in signals:
-    label = signal
-    signal_lines.append(f"{SIGNAL_EMOJI.get(signal, '🟢')} <b>{label}</b>")
-  signal_text = " | ".join(signal_lines)
-
-  # --- اضافه کردن سطح EARLY (جدید) ---
-  early_level_text = ""
-  if result.get("early_signal") and result.get("early_level"):
-      early_level_text = f"\n🎯 <b>EARLY Level:</b> {result.get('early_level')}"
-
-  # --- بخش تغییر قیمت ---
-  repeat_price_info = result.get("repeat_price_info", {})
-  price_change_lines = []
-  merged, order = {}, []
-  for signal in signals:
-    info = repeat_price_info.get(signal, {})
-    change_pct, previous_price = info.get("change_pct"), info.get(
-        "previous_price"
-    )
-    if previous_price is None or change_pct is None:
-      continue
-    key = (round(change_pct, 4), previous_price)
-    if key not in merged:
-      merged[key] = []
-      order.append(key)
-    merged[key].append(signal)
-  for key in order:
-    change_pct, previous_price = key
-    emoji = "🟢" if change_pct > 0 else "🔴" if change_pct < 0 else "⚪"
-    price_change_lines.append(
-        f"{' + '.join(merged[key])}: {emoji} <b>{change_pct:+.2f}%</b> (قبلی:"
-        f" {format_price(previous_price)})"
-    )
-  price_change_text = "\n".join(price_change_lines)
-  if not price_change_text:
-    price_change_text = "🆕 اولین سیگنال این کندل"
-
-  change = safe_float(result.get("change_24h"))
-  change_emoji = "🟢" if change >= 0 else "🔴"
-  volume = safe_float(result.get("volume_24h"))
-  candle_line = format_candle_line(result) or ""
-  tag_text = "\n".join(TAG_LABELS[t] for t in compute_tags(result))
-
-  history = result.get("history_24h") or []
-  if history:
-    history_lines = []
-    for item in history[:8]:
-      pct = item.get("change_pct")
-      pct_text = ""
-      if pct is not None:
-        pct_emoji = "🟢" if pct > 0 else "🔴" if pct < 0 else "⚪"
-        pct_text = f"  → اکنون {pct_emoji} {pct:+.2f}%"
-      history_lines.append(
-          f"• {item['time_tehran']} | {item['signals']} |"
-          f" <code>{format_price(item['price'])}</code>{pct_text}"
-      )
-    extra = len(history) - 8
-    if extra > 0:
-      history_lines.append(f"… و {extra} سیگنال دیگر")
-    history_text = "\n".join(history_lines)
-  else:
-    history_text = "🆕 سیگنالی در ۲۴ ساعت گذشته نبوده"
-
-  cat_label = INST_CATEGORY_LABELS_FA.get(
-      str(INST_CATEGORY.get(symbol, "") or ""), ""
-  )
-  title = f"🪙 <b>{symbol}</b>" + (f"  {cat_label}" if cat_label else "")
-
-  lines = [
-      title,
-      "━━━━━━━━━━━━━━━━━━",
-      *rating_lines,
-      signal_text + early_level_text,
-      format_early_move_badge(result),
-      "",
-      (
-          f"💰 <b>Price:</b> <code>{format_price(result['price'])}</code> "
-          f" ({change_emoji} {change:+.2f}%)"
-      ),
-      (
-          f"📊 <b>RSI:</b> {result['rsi']:.1f}  |  <b>ADX:</b>"
-          f" {result['adx']:.1f}  |  <b>Vol:</b>"
-          f" {safe_float(result.get('rvol')):.2f}x"
-      ),
-      f"💪 <b>Strength:</b> {strength}/100",
-      *([tag_text] if tag_text else []),
-      candle_line,
-      "",
-      (
-          f"📅 <b>TF:</b> 1D {'🟢' if result['bull_1d'] else '🔴'} | 4H"
-          f" {'🟢' if result['bull_4h'] else '🔴'} | 1W"
-          f" {'🟢' if result['bull_1w'] else '🔴'}"
-      ),
-      format_resistance_line(result),
-      "",
-      "🔄 <b>Price Change:</b>",
-      price_change_text,
-      "",
-      "🕓 <b>۲۴ ساعت گذشته:</b>",
-      history_text,
-      "",
-      f"<i>{VERSION}</i>",
-  ]
-  return "\n".join(lines)
+    signal = result["signals"][0]
+    emoji = SIGNAL_EMOJI.get(signal, "🟢")
+    change = safe_float(result.get("change_24h"))
+    change_emoji = "🟢" if change >= 0 else "🔴"
+    support_dist = safe_float(result.get("dist_to_support_pct"), np.nan)
+    support_text = f"{support_dist:.1f}%" if np.isfinite(support_dist) else "نامشخص"
+    return "\n".join([
+        f"{emoji} <b>{signal}</b> · {result.get('signal_number_label', 'سیگنال')} ",
+        f"<b>{symbol}</b>",
+        f"💰 <code>{format_price(result['price'])}</code>  ({change_emoji} {change:+.1f}% در ۲۴ ساعت)",
+        f"📊 حجم {safe_float(result.get('rvol')):.1f}x | RSI {safe_float(result.get('rsi')):.1f}",
+        f"💪 قدرت {int(result.get('strength', 0))}/100",
+        f"📅 4H {'🟢' if result.get('bull_4h') else '🔴'} | روزانه {'🟢' if result.get('bull_1d') else '🔴'} | هفتگی {'🟢' if result.get('bull_1w') else '🔴'}",
+        f"🛡 فاصله تا حمایت: {support_text}",
+        format_resistance_line(result),
+    ])
 
 
 # =========================================================
@@ -1471,110 +1371,132 @@ def write_diagnostics_csv(diag_counts, analyzed):
     except Exception as exc:
         logger.warning("DIAGNOSTICS CSV ERROR: %s", exc)
 
+def tehran_day_key():
+    return (pd.Timestamp.now(tz="UTC") + pd.Timedelta(hours=3, minutes=30)).strftime("%Y-%m-%d")
+
+def load_pump_state():
+    try:
+        with open(PUMP_STATE_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if data.get("day") == tehran_day_key() else {"day": tehran_day_key(), "symbols": []}
+    except Exception:
+        return {"day": tehran_day_key(), "symbols": []}
+
+def save_pump_state(state):
+    tmp = PUMP_STATE_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(state, f, ensure_ascii=False)
+    os.replace(tmp, PUMP_STATE_FILE)
+
 # =========================================================
 # MAIN
 # =========================================================
 
 def main():
     started = time.time()
-    logger.info("=" * 65)
-    logger.info(VERSION)
-    logger.info("HUNT_MODE = %s", HUNT_MODE)
-    logger.info("TV_PARITY_MODE = %s", TV_PARITY_MODE)
-    logger.info("MATCH_INDICATOR_MODE = %s", MATCH_INDICATOR_MODE)
-    logger.info("PRICE_GAP_LIMIT = %.2f%%", PRICE_GAP_LIMIT * 100)
-    logger.info("MIN STRENGTH TO SEND = %s", MIN_STRENGTH_TO_SEND)
-    logger.info("MIN VOLUME 24H = %s USDT", MIN_VOLUME_24H_USDT)
-    logger.info("SCAN TOP = %s", SCAN_TOP)
-    logger.info("EXCLUDED NON-CRYPTO BASES = %s", len(EXCLUDED_NON_CRYPTO_BASES))
-    logger.info("WEEKLY CANDLES = DISABLED (DISPLAY FROM DAILY)")
-    logger.info("=" * 65)
-
+    logger.info("%s", VERSION)
     global SCAN_LAG_SEC, SCAN_REF_MS
     try: SCAN_REF_MS = wait_for_candle_close()
     except Exception as exc:
         logger.warning("CANDLE SYNC ERROR: %s", exc)
         SCAN_REF_MS = (utc_now_ms() // TF_MS["1H"]) * TF_MS["1H"]
     SCAN_LAG_SEC = (utc_now_ms() - SCAN_REF_MS) / 1000.0
-    logger.info("REFERENCE TIME | candle close = %s | scan lag = %.1f s", format_ref_time(SCAN_REF_MS), SCAN_LAG_SEC)
-
     try: btc = calculate_btc_regime()
     except Exception as exc:
-        logger.warning("BTC DATA UNAVAILABLE | CONTINUING WITHOUT BTC: %s", exc)
+        logger.warning("BTC DATA UNAVAILABLE: %s", exc)
         btc = unavailable_btc_context()
 
-    try: update_outcomes()
-    except Exception as exc: logger.warning("OUTCOME UPDATE ERROR: %s", exc)
-
-    symbols = get_okx_usdt_swaps()
-    tickers = get_okx_tickers()
+    symbols, tickers = get_okx_usdt_swaps(), get_okx_tickers()
     if not symbols or not tickers:
-        logger.error("NO SYMBOLS OR TICKERS")
-        send_telegram(f"⚠️ <b>{VERSION}</b>\nScan could not start: no symbols or tickers received.")
+        send_telegram(f"⚠️ <b>{VERSION}</b>\nداده بازار دریافت نشد.")
         return
     selected = select_top_symbols(symbols, tickers)
-    if not selected:
-        logger.error("NO SYMBOLS SELECTED")
-        send_telegram(f"⚠️ <b>{VERSION}</b>\nScan could not start: no symbols passed the volume filter.")
-        return
-
     logged_keys = load_logged_keys() if DEDUPE_BY_CANDLE else set()
+    pump_state = load_pump_state()
+    pump_seen = set(pump_state.get("symbols", []))
     diag_counts, signal_summary = Counter(), Counter()
-    analyzed, rejected, sent, failed_delivery, below_strength, duplicates = 0, 0, 0, 0, 0, 0
+    candidates = []
+    analyzed = rejected = below_strength = duplicates = 0
 
     with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
-        futures = {executor.submit(analyze_symbol, symbol, tickers[symbol], btc): symbol for symbol in selected if symbol in tickers}
+        futures = {executor.submit(analyze_symbol, sym, tickers[sym], btc): sym for sym in selected if sym in tickers}
         for future in as_completed(futures):
-            symbol = futures[future]
+            sym = futures[future]
             try:
                 item = future.result()
-                if item is None: rejected += 1; continue
-                result = item["result"]; analyzed += 1
-                diag_counts.update(result["diag"])
-                signals = result["signals"]
-                if not signals: continue
-                if result["strength"] < MIN_STRENGTH_TO_SEND: below_strength += 1; continue
+                if item is None:
+                    rejected += 1
+                    continue
+                result = item["result"]
+                analyzed += 1
+                diag_counts.update(result.get("diag", {}))
+                # Silence all signal families except HUNTER and PUMP.
+                signals = [x for x in result.get("signals", []) if x in ("HUNTER", "PUMP")]
+                if "PUMP" in signals and (safe_float(result.get("rsi")) >= 75 or sym in pump_seen):
+                    signals.remove("PUMP")
+                if not signals:
+                    continue
                 if DEDUPE_BY_CANDLE:
-                    new_signals = [signal for signal in signals if make_key(symbol, result["candle_ts"], signal) not in logged_keys]
-                    if not new_signals: duplicates += 1; continue
-                    result["all_signals"] = list(signals)
-                    result["signals"] = new_signals
-                    signals = new_signals
-                for signal in signals: signal_summary[signal] += 1
-                logger.info("SIGNAL | %s | %s | STRENGTH=%s | RS=%s | BTC=%s", symbol, ",".join(signals), result["strength"], (f"{result['rs']:.1f}%" if np.isfinite(result["rs"]) else "NA"), result["btc_regime"])
-                result["repeat_24h"] = count_signal_repeats_24h(symbol, signals)
-                result["repeat_price_info"] = calculate_repeat_price_changes(symbol, result)
-                result["history_24h"] = get_symbol_history_24h(symbol, safe_float(result["price"]))
-                message = build_telegram_message(symbol, result)
-                delivery_ok = send_telegram(message)
-                if delivery_ok:
-                    upsert_log(symbol, result, delivery="sent")
-                    for signal in signals: logged_keys.add(make_key(symbol, result["candle_ts"], signal))
-                    sent += 1
-                else:
-                    upsert_log(symbol, result, delivery="failed")
-                    failed_delivery += 1
-                time.sleep(0.15)
+                    signals = [x for x in signals if make_key(sym, result["candle_ts"], x) not in logged_keys]
+                    if not signals:
+                        duplicates += 1
+                        continue
+                result["signals"] = signals
+                result["strength"] = calculate_signal_strength(result)
+                if result["strength"] < MIN_STRENGTH_TO_SEND:
+                    below_strength += 1
+                    continue
+                result["signal_number_label"] = "اولین سیگنال امروز" if "PUMP" in signals else "سیگنال شکار"
+                candidates.append((sym, result))
             except Exception as exc:
                 rejected += 1
-                logger.warning("FUTURE ERROR | %s | %s", symbol, exc)
+                logger.warning("FUTURE ERROR | %s | %s", sym, exc)
+
+    hunters = [(sym, r) for sym, r in candidates if "HUNTER" in r["signals"]]
+    pumps = [(sym, r) for sym, r in candidates if "PUMP" in r["signals"]]
+    sent = failed_delivery = 0
+
+    # More than three HUNTER hits in one scan are compressed into one summary message.
+    if len(hunters) > 3:
+        rows = [f"• <b>{sym}</b> — {format_price(r['price'])} | قدرت {r['strength']}/100" for sym, r in sorted(hunters)]
+        ok = send_telegram("🏹 <b>خلاصه انفجار HUNTER</b>\n" + "\n".join(rows))
+        if ok:
+            sent += 1
+            for sym, r in hunters:
+                r["signals"] = ["HUNTER"]
+                upsert_log(sym, r, "sent")
+                logged_keys.add(make_key(sym, r["candle_ts"], "HUNTER"))
+                signal_summary["HUNTER"] += 1
+        else:
+            failed_delivery += 1
+    else:
+        for sym, r in hunters:
+            r["signals"] = ["HUNTER"]
+            ok = send_telegram(build_telegram_message(sym, r))
+            if ok:
+                sent += 1; upsert_log(sym, r, "sent")
+                logged_keys.add(make_key(sym, r["candle_ts"], "HUNTER")); signal_summary["HUNTER"] += 1
+            else:
+                failed_delivery += 1; upsert_log(sym, r, "failed")
+
+    for sym, r in pumps:
+        r["signals"] = ["PUMP"]
+        r["signal_number_label"] = "اولین سیگنال امروز"
+        ok = send_telegram(build_telegram_message(sym, r))
+        if ok:
+            sent += 1; pump_seen.add(sym)
+            upsert_log(sym, r, "sent")
+            logged_keys.add(make_key(sym, r["candle_ts"], "PUMP")); signal_summary["PUMP"] += 1
+        else:
+            failed_delivery += 1; upsert_log(sym, r, "failed")
+    pump_state["symbols"] = sorted(pump_seen)
+    save_pump_state(pump_state)
 
     elapsed = time.time() - started
-    logger.info("")
-    logger.info("=" * 65)
-    logger.info("SCAN COMPLETED")
-    logger.info("=" * 65)
-    logger.info("SELECTED: %s | ANALYZED: %s | REJECTED: %s", len(selected), analyzed, rejected)
-    logger.info("SENT: %s | FAILED DELIVERY: %s", sent, failed_delivery)
-    logger.info("BELOW STRENGTH: %s | DUPLICATES: %s", below_strength, duplicates)
-    logger.info("BTC: %s (%s/3)", btc["regime"], btc["score"])
-    logger.info("SIGNAL SUMMARY:")
-    for name, count in signal_summary.items(): logger.info("%-15s : %s", name, count)
-    logger.info("REJECTION REASONS: %s", dict(STATS))
     print_diagnostic_report(diag_counts, analyzed)
     write_diagnostics_csv(diag_counts, analyzed)
-    send_scan_status(selected=len(selected), analyzed=analyzed, rejected=rejected, sent=sent, failed_delivery=failed_delivery, below_strength=below_strength, duplicates=duplicates, signal_summary=signal_summary, btc=btc, elapsed=elapsed)
-    logger.info("TOTAL TIME: %.1f seconds", elapsed)
+    send_scan_status(len(selected), analyzed, rejected, sent, failed_delivery, below_strength, duplicates, signal_summary, btc, elapsed)
+    logger.info("SCAN COMPLETE | sent=%s failed=%s elapsed=%.1fs", sent, failed_delivery, elapsed)
 
 if __name__ == "__main__":
     main()
