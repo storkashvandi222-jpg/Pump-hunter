@@ -41,8 +41,8 @@
       "unit": "oiCcy"
     },
     "ZEC-USDT-SWAP": {
-      "value": 184325.34,
-      "timestamp": 1796130109309,
+      "value": 184864.68,
+      "timestamp": 1796133036140,
       "unit": "oiCcy"
     },
     "HYPE-USDT-SWAP": {
@@ -86,8 +86,8 @@
       "unit": "oiCcy"
     },
     "ENA-USDT-SWAP": {
-      "value": 90885030.0,
-      "timestamp": 1796130117750,
+      "value": 90145810.0,
+      "timestamp": 1796133044889,
       "unit": "oiCcy"
     },
     "ADA-USDT-SWAP": {
@@ -126,8 +126,8 @@
       "unit": "oiCcy"
     },
     "DGAI-USDT-SWAP": {
-      "value": 1579600.0,
-      "timestamp": 1796130150144,
+      "value": 1561400.0,
+      "timestamp": 1796133079120,
       "unit": "oiCcy"
     },
     "FARTCOIN-USDT-SWAP": {
@@ -136,8 +136,8 @@
       "unit": "oiCcy"
     },
     "SOL-USDT-SWAP": {
-      "value": 2844628.5700000003,
-      "timestamp": 1796130110352,
+      "value": 2827806.6199999996,
+      "timestamp": 1796133036823,
       "unit": "oiCcy"
     },
     "KORU-USDT-SWAP": {
@@ -161,8 +161,8 @@
       "unit": "oiCcy"
     },
     "USELESS-USDT-SWAP": {
-      "value": 23370410.0,
-      "timestamp": 1796130127206,
+      "value": 24180740.0,
+      "timestamp": 1796133054143,
       "unit": "oiCcy"
     },
     "SHIB-USDT-SWAP": {
@@ -351,8 +351,8 @@
       "unit": "oiCcy"
     },
     "ONDO-USDT-SWAP": {
-      "value": 22666580.0,
-      "timestamp": 1796130130840,
+      "value": 22478500.0,
+      "timestamp": 1796133058746,
       "unit": "oiCcy"
     },
     "OP-USDT-SWAP": {
@@ -371,8 +371,8 @@
       "unit": "oiCcy"
     },
     "XLM-USDT-SWAP": {
-      "value": 61768320.00000001,
-      "timestamp": 1796130139632,
+      "value": 61554530.00000001,
+      "timestamp": 1796133067727,
       "unit": "oiCcy"
     },
     "ICP-USDT-SWAP": {
@@ -411,8 +411,8 @@
       "unit": "oiCcy"
     },
     "CL-USDT-SWAP": {
-      "value": 305989.0,
-      "timestamp": 1796130116860,
+      "value": 304713.7,
+      "timestamp": 1796133044139,
       "unit": "oiCcy"
     },
     "JUP-USDT-SWAP": {
@@ -426,8 +426,8 @@
       "unit": "oiCcy"
     },
     "ZAMA-USDT-SWAP": {
-      "value": 40492290.0,
-      "timestamp": 1796130152952,
+      "value": 40510030.0,
+      "timestamp": 1796133081263,
       "unit": "oiCcy"
     },
     "PIEVERSE-USDT-SWAP": {
@@ -446,8 +446,8 @@
       "unit": "oiCcy"
     },
     "BZ-USDT-SWAP": {
-      "value": 137903.74,
-      "timestamp": 1796130131098,
+      "value": 138797.32,
+      "timestamp": 1796133058500,
       "unit": "oiCcy"
     },
     "SOPH-USDT-SWAP": {
@@ -456,13 +456,13 @@
       "unit": "oiCcy"
     },
     "XPL-USDT-SWAP": {
-      "value": 125078290.0,
-      "timestamp": 1796130136522,
+      "value": 125693490.0,
+      "timestamp": 1796133064711,
       "unit": "oiCcy"
     },
     "UP-USDT-SWAP": {
-      "value": 14681020.0,
-      "timestamp": 1796130146647,
+      "value": 14637030.0,
+      "timestamp": 1796133075172,
       "unit": "oiCcy"
     },
     "BASED-USDT-SWAP": {
@@ -491,8 +491,8 @@
       "unit": "oiCcy"
     },
     "LITE-USDT-SWAP": {
-      "value": 6694.139999999999,
-      "timestamp": 1796130131340,
+      "value": 6644.86,
+      "timestamp": 1796133059350,
       "unit": "oiCcy"
     },
     "MON-USDT-SWAP": {
@@ -526,8 +526,8 @@
       "unit": "oiCcy"
     },
     "VANA-USDT-SWAP": {
-      "value": 1129670.7,
-      "timestamp": 1796130116706,
+      "value": 1109475.7,
+      "timestamp": 1796133045235,
       "unit": "oiCcy"
     },
     "RE-USDT-SWAP": {
@@ -536,18 +536,18 @@
       "unit": "oiCcy"
     },
     "AKE-USDT-SWAP": {
-      "value": 3415527700.0,
-      "timestamp": 1796130121977,
+      "value": 3437482600.0,
+      "timestamp": 1796133049418,
       "unit": "oiCcy"
     },
     "BE-USDT-SWAP": {
-      "value": 8031.639999999999,
-      "timestamp": 1796130128749,
+      "value": 8072.09,
+      "timestamp": 1796133056428,
       "unit": "oiCcy"
     },
     "ENSO-USDT-SWAP": {
-      "value": 2375482.0,
-      "timestamp": 1796130143553,
+      "value": 2307506.0,
+      "timestamp": 1796133073261,
       "unit": "oiCcy"
     }
   },
@@ -676,7 +676,8 @@
     "ZEC-USDT-SWAP:1796126400000": true,
     "SOL-USDT-SWAP:1796126400000": true,
     "CL-USDT-SWAP:1796126400000": true,
-    "UP-USDT-SWAP:1796126400000": true
+    "UP-USDT-SWAP:1796126400000": true,
+    "USELESS-USDT-SWAP:1796126400000": true
   },
   "tracked_signals": [
     {
@@ -3663,6 +3664,30 @@
       "stop": 0.22247106177462872,
       "tp1": 0.26429340733805695,
       "tp2": 0.2893868146761139,
+      "rr_ratio": 3.0,
+      "mfe_pct": 0.0,
+      "mae_pct": 0.0,
+      "ret_1h_pct": null,
+      "ret_4h_pct": null,
+      "ret_12h_pct": null,
+      "ret_24h_pct": null,
+      "tp1_hit": false,
+      "tp2_hit": false,
+      "sl_hit": false,
+      "status": "OPEN",
+      "outcome": "PENDING",
+      "exit_price": null,
+      "exit_ts": null,
+      "bars_elapsed": 0
+    },
+    {
+      "signal_id": "USELESS-USDT-SWAP:1796126400000",
+      "symbol": "USELESS-USDT-SWAP",
+      "entry_candle_ts": 1796126400000,
+      "entry_price": 0.09564,
+      "stop": 0.09138191824289624,
+      "tp1": 0.10202712263565565,
+      "tp2": 0.1084142452713113,
       "rr_ratio": 3.0,
       "mfe_pct": 0.0,
       "mae_pct": 0.0,
