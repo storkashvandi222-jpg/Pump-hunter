@@ -10,11 +10,11 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 # =========================================================
-# OKX HUNTER + EARLY PRO V25.8
+# OKX HUNTER ONLY PRO V25.7
 # OKX USDT PERPETUAL | LONG ONLY
 # =========================================================
 
-VERSION = "OKX HUNTER + EARLY PRO V25.8"
+VERSION = "OKX HUNTER ONLY PRO V25.7"
 OKX_BASE = "https://www.okx.com"
 
 HUNT_MODE = os.getenv("HUNT_MODE", "1").strip() == "1"
@@ -78,16 +78,6 @@ RECENT_BOS_BARS = 10
 RECENT_COMPRESSION_BARS = 5
 
 # =========================================================
-# EARLY SIGNAL SETTINGS (NEW)
-# =========================================================
-
-EARLY_RSI_MIN = 40
-EARLY_RSI_MAX = 75
-EARLY_MIN_RVOL = 1.0
-EARLY_MIN_CLOSE_POS = 0.60
-EARLY_LEVEL_TOLERANCE = 0.002  # 0.2% tolerance for near level
-
-# =========================================================
 # HUNTER SIGNAL THRESHOLDS
 # =========================================================
 
@@ -144,7 +134,7 @@ DEDUPE_BY_CANDLE = True
 LOG_COLUMNS = [
     "logged_at", "symbol", "candle_ts", "signals", "price", "strength", "btc_score", "rs",
     "rvol", "adx", "rsi", "htf", "stop", "tp1", "tp2", "r1h", "r4h", "r24h", "mfe", "mae",
-    "status", "delivery", "candle_time", "scan_lag_s", "tag", "inst_category", "early_level"
+    "status", "delivery", "candle_time", "scan_lag_s", "tag", "inst_category"
 ]
 
 # =========================================================
@@ -152,7 +142,7 @@ LOG_COLUMNS = [
 # =========================================================
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
-logger = logging.getLogger("OKX_HUNTER_BOS_EARLY")
+logger = logging.getLogger("OKX_HUNTER_ONLY")
 
 # =========================================================
 # TELEGRAM
@@ -534,96 +524,6 @@ def detect_resistance_status(price, high, low, df_1d):
     return status, code, prev_day_high, prev_week_high, prev_month_high
 
 # =========================================================
-# EARLY SIGNAL DETECTION (NEW)
-# =========================================================
-
-def detect_early_signal(df_1h, df_1d):
-    """
-    تشخیص سیگنال EARLY (سفید) - شبیه اندیکاتور Pine Script
-    """
-    if df_1h is None or len(df_1h) < 50 or df_1d is None:
-        return {"active": False, "level": None}
-
-    last = df_1h.iloc[-1]
-    prev = df_1h.iloc[-2]
-
-    price = safe_float(last["close"])
-    open_price = safe_float(last["open"])
-    rsi_value = safe_float(last["rsi"])
-    rvol = safe_float(last["rvol"])
-    close_pos = safe_float(last["close_position"], 0.5)
-
-    # شرط ۱: کندل صعودی
-    if price <= open_price:
-        return {"active": False, "level": None}
-
-    # شرط ۲: RSI بین ۴۰ تا ۷۵
-    if not (EARLY_RSI_MIN <= rsi_value <= EARLY_RSI_MAX):
-        return {"active": False, "level": None}
-
-    # شرط ۳: حجم نسبی مناسب
-    if rvol < EARLY_MIN_RVOL:
-        return {"active": False, "level": None}
-
-    # شرط ۴: بسته شدن در نیمه بالایی
-    if close_pos < EARLY_MIN_CLOSE_POS:
-        return {"active": False, "level": None}
-
-    # شرط ۵: ساختار (Sweep یا HL یا BOS)
-    recent_sweep = safe_bool(last.get("recent_sweep", False))
-    recent_hl = safe_bool(last.get("recent_higher_low", False))
-    recent_bos = safe_bool(last.get("bos", False))
-    structure_ok = recent_sweep or recent_hl or recent_bos
-
-    if not structure_ok:
-        return {"active": False, "level": None}
-
-    # شرط ۶: روی سطح کلیدی (Y, W, D, M) یا شکست اون
-    high_now = safe_float(last["high"])
-    low_now = safe_float(last["low"])
-
-    prev_day_high = safe_float(df_1d["high"].iloc[-2], np.nan) if len(df_1d) >= 2 else np.nan
-    prev_week_high = previous_period_high(df_1d, "W")
-    prev_month_high = previous_period_high(df_1d, "MS")
-    prev_year_high = previous_period_high(df_1d, "YS")
-
-    def near_level(lvl):
-        return (
-            np.isfinite(lvl) and lvl > 0 and
-            high_now >= lvl * (1 - EARLY_LEVEL_TOLERANCE) and
-            low_now <= lvl * (1 + EARLY_LEVEL_TOLERANCE)
-        )
-
-    def just_broke_level(lvl, prev_close):
-        return (
-            np.isfinite(lvl) and lvl > 0 and
-            price > lvl and prev_close <= lvl
-        )
-
-    prev_close = safe_float(prev["close"])
-
-    level_name = None
-    if near_level(prev_year_high) or just_broke_level(prev_year_high, prev_close):
-        level_name = "Yearly (Y)"
-    elif near_level(prev_month_high) or just_broke_level(prev_month_high, prev_close):
-        level_name = "Monthly (M)"
-    elif near_level(prev_week_high) or just_broke_level(prev_week_high, prev_close):
-        level_name = "Weekly (W)"
-    elif near_level(prev_day_high) or just_broke_level(prev_day_high, prev_close):
-        level_name = "Daily (D)"
-
-    if level_name is None:
-        return {"active": False, "level": None}
-
-    return {
-        "active": True,
-        "level": level_name,
-        "price": price,
-        "rsi": rsi_value,
-        "rvol": rvol
-    }
-
-# =========================================================
 # BTC REGIME
 # =========================================================
 
@@ -757,19 +657,7 @@ def analyze_signal(df_1h, df_4h, df_1d, btc):
     diag = Counter()
 
     # =====================================================
-    # 1. BOS BUY
-    # =====================================================
-    bos_signal = run_gates(diag, "BOS", [
-        ("STRUCTURE", recent_sweep or recent_hl),
-        ("BREAK", bos_now),
-        ("BULLISH", bullish),
-        ("DI", True if (TV_PARITY_MODE or HUNT_MODE) else di_bullish),
-        ("HTF", htf_gate_strong),
-        ("BTC_SOFT", strong_btc_ok)
-    ])
-
-    # =====================================================
-    # 2. HUNTER SIGNAL
+    # 1. HUNTER SIGNAL (ONLY)
     # =====================================================
     comp_prev = df_1h["compression"].iloc[:-1].to_numpy(dtype=bool)
     true_indices = np.flatnonzero(comp_prev)
@@ -802,15 +690,8 @@ def analyze_signal(df_1h, df_4h, df_1d, btc):
         ("BTC_SOFT", strong_btc_ok)
     ])
 
-    # =====================================================
-    # 3. EARLY SIGNAL (White - on key levels)
-    # =====================================================
-    early_info = detect_early_signal(df_1h, df_1d)
-    early_signal = early_info["active"]
-
     signals = []
     if hunter_signal: signals.append("HUNTER")
-    if early_signal: signals.append("EARLY")
 
     max_risk = price * MAX_SL_PCT
     risk = min(atr_value * SL_ATR_MULT, max_risk) if atr_value > 0 else max_risk
@@ -831,8 +712,7 @@ def analyze_signal(df_1h, df_4h, df_1d, btc):
         "dist_to_ema200_pct": dist_to_ema200_pct, "sweep_age": sweep_age, "sweep_age_str": sweep_age_str,
         "sweep_depth_pct": sweep_depth_pct, "bars_since_squeeze": bars_since_squeeze, "body_atr_mult": body_atr_mult,
         "bos_now": bos_now, "range_break": range_break, "support_dist": (dist_to_support_pct if np.isfinite(dist_to_support_pct) else 999.0),
-        "rise_before": rise_before, "diag": diag,
-        "early_signal": early_signal, "early_level": early_info.get("level") if early_signal else None,
+        "rise_before": rise_before, "diag": diag
     }
 
 # =========================================================
@@ -840,7 +720,7 @@ def analyze_signal(df_1h, df_4h, df_1d, btc):
 # =========================================================
 
 def calculate_signal_strength(result):
-    weights = {"HUNTER": 25, "EARLY": 15}
+    weights = {"HUNTER": 25}
     signals = result["signals"]
     score = sum(weights.get(s, 0) for s in signals)
     rvol, adx = safe_float(result["rvol"]), safe_float(result["adx"])
@@ -864,7 +744,6 @@ def calculate_signal_strength(result):
         if btc_score <= 1 and btc_regime != "UNAVAILABLE": score += RS_BEARISH_BTC_EXTRA_BONUS
     if result["di_bullish"]: score += 4
     if "HUNTER" in signals: score += 5
-    if "EARLY" in signals and result.get("early_level") == "Yearly (Y)": score += 6
     return max(0, min(100, int(score)))
 
 # =========================================================
@@ -927,7 +806,6 @@ def format_volume(value):
 
 SIGNAL_EMOJI = {
     "HUNTER": "🏹",
-    "EARLY": "⚡",
 }
 
 
@@ -949,7 +827,7 @@ TAG_LOW_VOL = "LOWVOL"
 TAG_STAR2 = "STAR2"
 TAG_FIRST = "FIRST"
 
-STRONG_SIGNALS = {"HUNTER", "EARLY"}
+STRONG_SIGNALS = {"HUNTER"}
 
 TAG_LABELS = {
     TAG_STAR2: "⭐⭐ ستارهٔ ویژه (حجم ≥ 2x، RSI ≤ 75، سیگنال قوی، قدرت ≥ 60)",
@@ -1042,11 +920,6 @@ def build_telegram_message(symbol, result):
     signal_lines.append(f"{SIGNAL_EMOJI.get(signal, '🟢')} <b>{label}</b>")
   signal_text = " | ".join(signal_lines)
 
-  # --- اضافه کردن سطح EARLY (جدید) ---
-  early_level_text = ""
-  if result.get("early_signal") and result.get("early_level"):
-      early_level_text = f"\n🎯 <b>EARLY Level:</b> {result.get('early_level')}"
-
   # --- بخش تغییر قیمت ---
   repeat_price_info = result.get("repeat_price_info", {})
   price_change_lines = []
@@ -1100,47 +973,47 @@ def build_telegram_message(symbol, result):
   else:
     history_text = "🆕 سیگنالی در ۲۴ ساعت گذشته نبوده"
 
-  cat_label = INST_CATEGORY_LABELS_FA.get(
-      str(INST_CATEGORY.get(symbol, "") or ""), ""
-  )
-  title = f"🪙 <b>{symbol}</b>" + (f"  {cat_label}" if cat_label else "")
+def build_telegram_message(symbol, result):
+    strength = int(result["strength"])
+    
+    # حذف -USDT-SWAP از اسم سکه برای تمیزی
+    clean_symbol = symbol.replace("-USDT-SWAP", "")
+    
+    # تشخیص اولین سیگنال امروز
+    history = result.get("history_24h") or []
+    is_first_today = len(history) == 0
+    first_tag = " · سیگنال اول امروز" if is_first_today else ""
 
-  lines = [
-      title,
-      "━━━━━━━━━━━━━━━━━━",
-      *rating_lines,
-      signal_text + early_level_text,
-      format_early_move_badge(result),
-      "",
-      (
-          f"💰 <b>Price:</b> <code>{format_price(result['price'])}</code> "
-          f" ({change_emoji} {change:+.2f}%)"
-      ),
-      (
-          f"📊 <b>RSI:</b> {result['rsi']:.1f}  |  <b>ADX:</b>"
-          f" {result['adx']:.1f}  |  <b>Vol:</b>"
-          f" {safe_float(result.get('rvol')):.2f}x"
-      ),
-      f"💪 <b>Strength:</b> {strength}/100",
-      *([tag_text] if tag_text else []),
-      candle_line,
-      "",
-      (
-          f"📅 <b>TF:</b> 1D {'🟢' if result['bull_1d'] else '🔴'} | 4H"
-          f" {'🟢' if result['bull_4h'] else '🔴'} | 1W"
-          f" {'🟢' if result['bull_1w'] else '🔴'}"
-      ),
-      format_resistance_line(result),
-      "",
-      "🔄 <b>Price Change:</b>",
-      price_change_text,
-      "",
-      "🕓 <b>۲۴ ساعت گذشته:</b>",
-      history_text,
-      "",
-      f"<i>{VERSION}</i>",
-  ]
-  return "\n".join(lines)
+    # فرمت‌بندی حجم
+    rvol = safe_float(result.get("rvol"))
+    rvol_text = f"{rvol:.1f}x" if rvol < 10 else f"{rvol:.0f}x"
+
+    # تغییر قیمت ۲۴ ساعته
+    change = safe_float(result.get("change_24h"))
+    change_emoji = "🟢" if change >= 0 else "🔴"
+    change_sign = "+" if change >= 0 else ""
+    
+    # وضعیت تایم‌فریم‌ها (4H و روزانه و هفتگی)
+    tf_4h = "🟢" if result['bull_4h'] else "🔴"
+    tf_1d = "🟢" if result['bull_1d'] else "🔴"
+    tf_1w = "🟢" if result['bull_1w'] else "🔴"
+    
+    # فاصله تا حمایت
+    dist_support = safe_float(result.get("dist_to_support_pct"), np.nan)
+    dist_text = f"{dist_support:.1f}%" if np.isfinite(dist_support) else "N/A"
+
+    # ساخت پیام نهایی
+    lines = [
+        f"🏹 <b>HUNTER</b>{first_tag}",
+        f"<b>{clean_symbol}</b>",
+        f"💰 <code>{format_price(result['price'])}</code>  ({change_emoji} {change_sign}{change:.1f}% در ۲۴ ساعت)",
+        f"📊 حجم <b>{rvol_text}</b> | RSI <b>{result['rsi']:.1f}</b>",
+        f"💪 قدرت <b>{strength}/100</b>",
+        f"📅 4H {tf_4h} | روزانه {tf_1d} | هفتگی {tf_1w}",
+        f"🛡 فاصله تا حمایت: <b>{dist_text}</b>"
+    ]
+
+    return "\n".join(lines)
 
 
 # =========================================================
@@ -1241,8 +1114,7 @@ def build_log_row(symbol, result, delivery):
         "r1h": "", "r4h": "", "r24h": "", "mfe": "", "mae": "", "status": "pending", "delivery": delivery,
         "candle_time": pd.Timestamp(int(result["candle_ts"]) + TF_MS["1H"], unit="ms", tz="UTC").strftime("%Y-%m-%d %H:%M"),
         "scan_lag_s": (round(SCAN_LAG_SEC, 1) if SCAN_LAG_SEC is not None else ""),
-        "tag": ",".join(compute_tags(result)), "inst_category": inst_category_name(symbol),
-        "early_level": result.get("early_level") if result.get("early_signal") else ""
+        "tag": ",".join(compute_tags(result)), "inst_category": inst_category_name(symbol)
     }
 
 def upsert_log(symbol, result, delivery="sent"):
