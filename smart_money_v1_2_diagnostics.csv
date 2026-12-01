@@ -16,3 +16,4 @@
 2026-12-01T08:20:02.541267+00:00,1796108400000,486,139,1,0,0,1,137,0,0,0,no_candles_or_htf=0 | max_rsi=1 | no_engine=137 | low_tech=0 | min_score=0 | errors=0
 2026-12-01T09:02:18.482297+00:00,1796112000000,486,138,1,1,0,0,135,0,2,0,no_candles_or_htf=0 | max_rsi=0 | no_engine=135 | low_tech=0 | min_score=2 | errors=0
 2026-12-01T10:02:28.606865+00:00,1796115600000,486,139,3,3,0,1,127,0,8,0,no_candles_or_htf=0 | max_rsi=1 | no_engine=127 | low_tech=0 | min_score=8 | errors=0
+2026-12-01T11:02:35.618344+00:00,1796119200000,486,143,10,10,0,2,124,0,7,0,no_candles_or_htf=0 | max_rsi=2 | no_engine=124 | low_tech=0 | min_score=7 | errors=0
