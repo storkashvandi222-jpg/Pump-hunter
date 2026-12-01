@@ -76,8 +76,8 @@
       "unit": "oiCcy"
     },
     "PUMP-USDT-SWAP": {
-      "value": 6040382000.0,
-      "timestamp": 1796086912958,
+      "value": 6044151000.0,
+      "timestamp": 1796087258752,
       "unit": "oiCcy"
     },
     "SUI-USDT-SWAP": {
@@ -91,8 +91,8 @@
       "unit": "oiCcy"
     },
     "ADA-USDT-SWAP": {
-      "value": 121425920.00000001,
-      "timestamp": 1796086916719,
+      "value": 121431140.00000003,
+      "timestamp": 1796087262348,
       "unit": "oiCcy"
     },
     "ARB-USDT-SWAP": {
@@ -151,8 +151,8 @@
       "unit": "oiCcy"
     },
     "NES-USDT-SWAP": {
-      "value": 8619940.0,
-      "timestamp": 1796086923306,
+      "value": 8639590.0,
+      "timestamp": 1796087269503,
       "unit": "oiCcy"
     },
     "SAMSUNG-USDT-SWAP": {
@@ -176,8 +176,8 @@
       "unit": "oiCcy"
     },
     "CSOPSKHYNIX2L-USDT-SWAP": {
-      "value": 200699.0,
-      "timestamp": 1796086941628,
+      "value": 199117.0,
+      "timestamp": 1796087285362,
       "unit": "oiCcy"
     },
     "ETHFI-USDT-SWAP": {
@@ -196,43 +196,43 @@
       "unit": "oiCcy"
     },
     "SKHYNIX-USDT-SWAP": {
-      "value": 51329.656000000025,
-      "timestamp": 1796086903524,
+      "value": 50266.268000000025,
+      "timestamp": 1796087250278,
       "unit": "oiCcy"
     },
     "SKHY-USDT-SWAP": {
-      "value": 208583.30999999997,
-      "timestamp": 1796086906166,
+      "value": 206294.53999999998,
+      "timestamp": 1796087252556,
       "unit": "oiCcy"
     },
     "BTW-USDT-SWAP": {
-      "value": 3380162.0,
-      "timestamp": 1796086909189,
+      "value": 3390946.0,
+      "timestamp": 1796087254757,
       "unit": "oiCcy"
     },
     "MMT-USDT-SWAP": {
-      "value": 17913860.0,
-      "timestamp": 1796086918066,
+      "value": 18026930.0,
+      "timestamp": 1796087263322,
       "unit": "oiCcy"
     },
     "SKUU-USDT-SWAP": {
-      "value": 123768.99999999999,
-      "timestamp": 1796086928337,
+      "value": 122651.59999999998,
+      "timestamp": 1796087273077,
       "unit": "oiCcy"
     },
     "MINIMAX-USDT-SWAP": {
-      "value": 156380.69999999998,
-      "timestamp": 1796086928476,
+      "value": 156268.49999999997,
+      "timestamp": 1796087273720,
       "unit": "oiCcy"
     },
     "QTUM-USDT-SWAP": {
-      "value": 848089.0,
-      "timestamp": 1796086936590,
+      "value": 841553.0,
+      "timestamp": 1796087281611,
       "unit": "oiCcy"
     },
     "DNA-USDT-SWAP": {
-      "value": 7873310.0,
-      "timestamp": 1796086945213,
+      "value": 7747040.0,
+      "timestamp": 1796087287145,
       "unit": "oiCcy"
     }
   },
