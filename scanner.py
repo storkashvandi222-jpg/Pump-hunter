@@ -10,11 +10,11 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 # =========================================================
-# OKX HUNTER ONLY PRO V25.7
+# OKX HUNTER ONLY PRO V25.8
 # OKX USDT PERPETUAL | LONG ONLY
 # =========================================================
 
-VERSION = "OKX HUNTER ONLY PRO V25.7"
+VERSION = "OKX HUNTER ONLY PRO V25.8"
 OKX_BASE = "https://www.okx.com"
 
 HUNT_MODE = os.getenv("HUNT_MODE", "1").strip() == "1"
@@ -156,7 +156,7 @@ TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "").strip()
 # =========================================================
 
 SESSION = requests.Session()
-SESSION.headers.update({"User-Agent": "PumpHunterOKX/25.7", "Accept": "application/json"})
+SESSION.headers.update({"User-Agent": "PumpHunterOKX/25.8", "Accept": "application/json"})
 
 WAIT_FOR_CANDLE_SEC = int(os.getenv("WAIT_FOR_CANDLE_SEC", "150"))
 SCAN_REF_MS = None
@@ -747,39 +747,6 @@ def calculate_signal_strength(result):
     return max(0, min(100, int(score)))
 
 # =========================================================
-# SIGNAL RATING
-# =========================================================
-
-def calculate_signal_rating(result):
-    signals = set(result.get("signals") or [])
-    strength = safe_float(result.get("strength"))
-    rvol = safe_float(result.get("rvol"))
-    rsi = safe_float(result.get("rsi"))
-    htf_score = int(safe_float(result.get("htf_score")))
-    dist_support = safe_float(result.get("dist_to_support_pct"), np.nan)
-    res_status = str(result.get("res_status") or "NO")
-
-    risk_reasons = []
-    if rsi > 75: risk_reasons.append(f"RSI بالا ({rsi:.1f})")
-    if 0 < rvol < 0.8: risk_reasons.append(f"حجم پایین ({rvol:.2f}x)")
-    if res_status in ("Week", "Month", "Year"):
-        res_fa = {"Week": "هفتگی", "Month": "ماهانه", "Year": "سالانه"}.get(res_status, res_status)
-        risk_reasons.append(f"مقاومت {res_fa}")
-    if np.isfinite(dist_support) and dist_support >= 18.0:
-        risk_reasons.append(f"فاصله زیاد تا حمایت ({dist_support:.1f}%)")
-
-    if (strength >= 80 and rvol >= 2.0 and rsi <= 75 and htf_score == 3 and len(risk_reasons) == 0):
-        return {"stars": "⭐⭐⭐", "label": "سیگنال طلایی", "risk_reasons": risk_reasons}
-    elif (strength >= 60 and rvol >= 1.5 and rsi <= 75 and htf_score >= 2 and len(risk_reasons) == 0):
-        return {"stars": "⭐⭐", "label": "سیگنال خوب", "risk_reasons": risk_reasons}
-    elif strength >= 40 and len(risk_reasons) <= 1:
-        return {"stars": "⭐", "label": "سیگنال معمولی", "risk_reasons": risk_reasons}
-    elif len(risk_reasons) >= 2:
-        return {"stars": "⚠️", "label": "سیگنال پرریسک", "risk_reasons": risk_reasons}
-    else:
-        return {"stars": "🚫", "label": "سیگنال مرگبار", "risk_reasons": risk_reasons}
-
-# =========================================================
 # TELEGRAM FORMAT
 # =========================================================
 def format_price(value):
@@ -793,34 +760,11 @@ def format_price(value):
   return f"{value:.10f}".rstrip("0").rstrip(".")
 
 
-def format_volume(value):
-  value = safe_float(value)
-  if value >= 1_000_000_000:
-    return f"${value / 1_000_000_000:.2f}B"
-  if value >= 1_000_000:
-    return f"${value / 1_000_000:.2f}M"
-  if value >= 1_000:
-    return f"${value / 1_000:.2f}K"
-  return f"${value:,.2f}"
-
-
 SIGNAL_EMOJI = {
     "HUNTER": "🏹",
 }
 
 
-def format_candle_line(result):
-  close_ms = result.get("candle_close_ms")
-  if not close_ms:
-    return None
-  lag_min = (utc_now_ms() - int(close_ms)) / 60000.0
-  return (
-      f"🕒 <b>Candle close:</b> {format_ref_time(close_ms)}  (lag"
-      f" {lag_min:.1f}m)"
-  )
-
-
-# --- برچسب‌های کیفیت و نمایش ستاره/خطر در تلگرام ---
 TAG_HIGH_QUALITY = "HQ"
 TAG_RSI_HIGH = "RSI75"
 TAG_LOW_VOL = "LOWVOL"
@@ -858,121 +802,6 @@ def compute_tags(result):
   return tags
 
 
-def format_early_move_badge(result):
-  signals = set(result.get("signals") or [])
-  rvol = safe_float(result.get("rvol"))
-  rsi = safe_float(result.get("rsi"))
-  strength = safe_float(result.get("strength"))
-  rise_before = safe_float(result.get("rise_before"))
-
-  has_breakout_or_surge = bool(signals & STRONG_SIGNALS)
-
-  if rsi > 75 or rise_before >= 10.0:
-    return (
-        "🔴 <b>فاز حرکت:</b> احتمال کشیدگی / دیرهنگام (RSI بالا یا رشد قبلی زیاد)"
-    )
-  if has_breakout_or_surge and rvol >= 1.5 and rsi <= 72:
-    return (
-        "🟢 <b>فاز حرکت:</b> ابتدای حرکت قوی (شکست/مومنتوم + حجم خوب + RSI سالم)"
-    )
-  if strength >= 60 and rvol >= 1.2 and rsi <= 75:
-    return "🟡 <b>فاز حرکت:</b> حرکت فعال / میانهٔ مسیر"
-  return "⚪ <b>فاز حرکت:</b> سیگنال اولیه / نیازمند تایید بیشتر"
-
-
-def format_resistance_line(result):
-  res_status = str(result.get("res_status") or "NO")
-  prev_day_high = safe_float(result.get("prev_day_high"), np.nan)
-  price = safe_float(result.get("price"), np.nan)
-
-  if np.isfinite(prev_day_high) and prev_day_high > 0 and price > prev_day_high:
-    return (
-        "🚧 <b>مقاومت:</b> عبور از سقف روز قبل"
-        f" (<code>{format_price(prev_day_high)}</code>)"
-    )
-  if res_status != "NO":
-    res_map = {
-        "Day": "روزانه",
-        "Week": "هفتگی",
-        "Month": "ماهانه",
-        "Year": "سالانه",
-    }
-    return f"🚧 <b>مقاومت:</b> {res_map.get(res_status, res_status)}"
-  return "🚧 <b>مقاومت:</b> مسیر مقاومتی نزدیک/ثبت‌شده نیست"
-
-
-def build_telegram_message(symbol, result):
-  signals = result["signals"]
-  strength = int(result["strength"])
-
-  # --- رتبه‌بندی ستاره‌ای ---
-  rating = calculate_signal_rating(result)
-  rating_lines = [f"{rating['stars']} <b>{rating['label']}</b>"]
-  if rating["risk_reasons"]:
-    rating_lines.append(
-        f"⚠️ <b>دلایل خطر:</b> {' | '.join(rating['risk_reasons'])}"
-    )
-
-  # --- بخش سیگنال‌ها ---
-  signal_lines = []
-  for signal in signals:
-    label = signal
-    signal_lines.append(f"{SIGNAL_EMOJI.get(signal, '🟢')} <b>{label}</b>")
-  signal_text = " | ".join(signal_lines)
-
-  # --- بخش تغییر قیمت ---
-  repeat_price_info = result.get("repeat_price_info", {})
-  price_change_lines = []
-  merged, order = {}, []
-  for signal in signals:
-    info = repeat_price_info.get(signal, {})
-    change_pct, previous_price = info.get("change_pct"), info.get(
-        "previous_price"
-    )
-    if previous_price is None or change_pct is None:
-      continue
-    key = (round(change_pct, 4), previous_price)
-    if key not in merged:
-      merged[key] = []
-      order.append(key)
-    merged[key].append(signal)
-  for key in order:
-    change_pct, previous_price = key
-    emoji = "🟢" if change_pct > 0 else "🔴" if change_pct < 0 else "⚪"
-    price_change_lines.append(
-        f"{' + '.join(merged[key])}: {emoji} <b>{change_pct:+.2f}%</b> (قبلی:"
-        f" {format_price(previous_price)})"
-    )
-  price_change_text = "\n".join(price_change_lines)
-  if not price_change_text:
-    price_change_text = "🆕 اولین سیگنال این کندل"
-
-  change = safe_float(result.get("change_24h"))
-  change_emoji = "🟢" if change >= 0 else "🔴"
-  volume = safe_float(result.get("volume_24h"))
-  candle_line = format_candle_line(result) or ""
-  tag_text = "\n".join(TAG_LABELS[t] for t in compute_tags(result))
-
-  history = result.get("history_24h") or []
-  if history:
-    history_lines = []
-    for item in history[:8]:
-      pct = item.get("change_pct")
-      pct_text = ""
-      if pct is not None:
-        pct_emoji = "🟢" if pct > 0 else "🔴" if pct < 0 else "⚪"
-        pct_text = f"  → اکنون {pct_emoji} {pct:+.2f}%"
-      history_lines.append(
-          f"• {item['time_tehran']} | {item['signals']} |"
-          f" <code>{format_price(item['price'])}</code>{pct_text}"
-      )
-    extra = len(history) - 8
-    if extra > 0:
-      history_lines.append(f"… و {extra} سیگنال دیگر")
-    history_text = "\n".join(history_lines)
-  else:
-    history_text = "🆕 سیگنالی در ۲۴ ساعت گذشته نبوده"
-
 def build_telegram_message(symbol, result):
     strength = int(result["strength"])
     
@@ -980,9 +809,10 @@ def build_telegram_message(symbol, result):
     clean_symbol = symbol.replace("-USDT-SWAP", "")
     
     # تشخیص اولین سیگنال امروز
-    history = result.get("history_24h") or []
-    is_first_today = len(history) == 0
-    first_tag = " · سیگنال اول امروز" if is_first_today else ""
+    history = [h for h in (result.get("history_24h") or []) if "HUNTER" in str(h.get("signals", ""))]
+    nth = len(history) + 1
+    nth_names = {1: "اول", 2: "دوم", 3: "سوم"}
+    first_tag = f" · سیگنال {nth_names.get(nth, str(nth) + 'ام')} امروز"
 
     # فرمت‌بندی حجم
     rvol = safe_float(result.get("rvol"))
