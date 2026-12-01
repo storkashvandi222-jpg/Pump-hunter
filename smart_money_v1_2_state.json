@@ -16,8 +16,8 @@
       "unit": "oiCcy"
     },
     "MRVL-USDT-SWAP": {
-      "value": 37716.36000000001,
-      "timestamp": 1796122925474,
+      "value": 37593.74,
+      "timestamp": 1796123527831,
       "unit": "oiCcy"
     },
     "SPY-USDT-SWAP": {
@@ -186,8 +186,8 @@
       "unit": "oiCcy"
     },
     "IREN-USDT-SWAP": {
-      "value": 56636.7,
-      "timestamp": 1796122946748,
+      "value": 57678.5,
+      "timestamp": 1796123548937,
       "unit": "oiCcy"
     },
     "GRASS-USDT-SWAP": {
@@ -201,13 +201,13 @@
       "unit": "oiCcy"
     },
     "SKHY-USDT-SWAP": {
-      "value": 182682.28,
-      "timestamp": 1796122909680,
+      "value": 182785.80000000002,
+      "timestamp": 1796123512039,
       "unit": "oiCcy"
     },
     "BTW-USDT-SWAP": {
-      "value": 3295871.0,
-      "timestamp": 1796122907401,
+      "value": 3312211.0,
+      "timestamp": 1796123510463,
       "unit": "oiCcy"
     },
     "MMT-USDT-SWAP": {
@@ -256,13 +256,13 @@
       "unit": "oiCcy"
     },
     "LIGHT-USDT-SWAP": {
-      "value": 4191294.0,
-      "timestamp": 1796122923501,
+      "value": 4275772.0,
+      "timestamp": 1796123525357,
       "unit": "oiCcy"
     },
     "TSM-USDT-SWAP": {
-      "value": 9398.48,
-      "timestamp": 1796122945762,
+      "value": 9425.199999999999,
+      "timestamp": 1796123547471,
       "unit": "oiCcy"
     },
     "BTC-USDT-SWAP": {
@@ -276,8 +276,8 @@
       "unit": "oiCcy"
     },
     "SOXL-USDT-SWAP": {
-      "value": 1472411.6199999996,
-      "timestamp": 1796122904977,
+      "value": 1493383.6099999999,
+      "timestamp": 1796123507158,
       "unit": "oiCcy"
     },
     "XAU-USDT-SWAP": {
@@ -301,8 +301,8 @@
       "unit": "oiCcy"
     },
     "QQQ-USDT-SWAP": {
-      "value": 47312.98000000005,
-      "timestamp": 1796122912899,
+      "value": 47124.70000000004,
+      "timestamp": 1796123515157,
       "unit": "oiCcy"
     },
     "LINK-USDT-SWAP": {
@@ -471,48 +471,48 @@
       "unit": "oiCcy"
     },
     "PONS-USDT-SWAP": {
-      "value": 43888470.0,
-      "timestamp": 1796122917798,
+      "value": 43757540.0,
+      "timestamp": 1796123520058,
       "unit": "oiCcy"
     },
     "NBIS-USDT-SWAP": {
-      "value": 72424.81,
-      "timestamp": 1796122919454,
+      "value": 72462.03,
+      "timestamp": 1796123521560,
       "unit": "oiCcy"
     },
     "CRWV-USDT-SWAP": {
-      "value": 40919.42,
-      "timestamp": 1796122921253,
+      "value": 41140.66,
+      "timestamp": 1796123523446,
       "unit": "oiCcy"
     },
     "MUU-USDT-SWAP": {
-      "value": 113082.65000000001,
-      "timestamp": 1796122926552,
+      "value": 113673.1,
+      "timestamp": 1796123528653,
       "unit": "oiCcy"
     },
     "LITE-USDT-SWAP": {
-      "value": 6762.75,
-      "timestamp": 1796122927741,
+      "value": 6765.45,
+      "timestamp": 1796123529248,
       "unit": "oiCcy"
     },
     "MON-USDT-SWAP": {
-      "value": 225249410.0,
-      "timestamp": 1796122935778,
+      "value": 226533700.0,
+      "timestamp": 1796123537904,
       "unit": "oiCcy"
     },
     "SKY-USDT-SWAP": {
-      "value": 36047600.0,
-      "timestamp": 1796122936362,
+      "value": 35819900.0,
+      "timestamp": 1796123538104,
       "unit": "oiCcy"
     },
     "AXTI-USDT-SWAP": {
-      "value": 53414.25000000001,
-      "timestamp": 1796122938978,
+      "value": 53211.100000000006,
+      "timestamp": 1796123541273,
       "unit": "oiCcy"
     },
     "MSTU-USDT-SWAP": {
-      "value": 65946.30000000002,
-      "timestamp": 1796122949859,
+      "value": 65108.200000000004,
+      "timestamp": 1796123551678,
       "unit": "oiCcy"
     }
   },
@@ -624,7 +624,9 @@
     "IREN-USDT-SWAP:1796119200000": true,
     "MRVL-USDT-SWAP:1796119200000": true,
     "MON-USDT-SWAP:1796119200000": true,
-    "LIGHT-USDT-SWAP:1796119200000": true
+    "LIGHT-USDT-SWAP:1796119200000": true,
+    "SKHY-USDT-SWAP:1796119200000": true,
+    "SOXL-USDT-SWAP:1796119200000": true
   },
   "tracked_signals": [
     {
@@ -3203,6 +3205,54 @@
       "stop": 0.268916,
       "tp1": 0.327376,
       "tp2": 0.362452,
+      "rr_ratio": 3.0,
+      "mfe_pct": 0.0,
+      "mae_pct": 0.0,
+      "ret_1h_pct": null,
+      "ret_4h_pct": null,
+      "ret_12h_pct": null,
+      "ret_24h_pct": null,
+      "tp1_hit": false,
+      "tp2_hit": false,
+      "sl_hit": false,
+      "status": "OPEN",
+      "outcome": "PENDING",
+      "exit_price": null,
+      "exit_ts": null,
+      "bars_elapsed": 0
+    },
+    {
+      "signal_id": "SKHY-USDT-SWAP:1796119200000",
+      "symbol": "SKHY-USDT-SWAP",
+      "entry_candle_ts": 1796119200000,
+      "entry_price": 132.61,
+      "stop": 129.64046572637417,
+      "tp1": 137.06430141043876,
+      "tp2": 141.5186028208775,
+      "rr_ratio": 3.0,
+      "mfe_pct": 0.0,
+      "mae_pct": 0.0,
+      "ret_1h_pct": null,
+      "ret_4h_pct": null,
+      "ret_12h_pct": null,
+      "ret_24h_pct": null,
+      "tp1_hit": false,
+      "tp2_hit": false,
+      "sl_hit": false,
+      "status": "OPEN",
+      "outcome": "PENDING",
+      "exit_price": null,
+      "exit_ts": null,
+      "bars_elapsed": 0
+    },
+    {
+      "signal_id": "SOXL-USDT-SWAP:1796119200000",
+      "symbol": "SOXL-USDT-SWAP",
+      "entry_candle_ts": 1796119200000,
+      "entry_price": 42.48,
+      "stop": 40.637666561648544,
+      "tp1": 45.24350015752718,
+      "tp2": 48.00700031505436,
       "rr_ratio": 3.0,
       "mfe_pct": 0.0,
       "mae_pct": 0.0,
