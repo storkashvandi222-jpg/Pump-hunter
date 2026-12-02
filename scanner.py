@@ -760,26 +760,7 @@ def format_price(value):
   return f"{value:.10f}".rstrip("0").rstrip(".")
 
 
-SIGNAL_EMOJI = {
-    "HUNTER": "🏹",
-}
 
-
-TAG_HIGH_QUALITY = "HQ"
-TAG_RSI_HIGH = "RSI75"
-TAG_LOW_VOL = "LOWVOL"
-TAG_STAR2 = "STAR2"
-TAG_FIRST = "FIRST"
-
-STRONG_SIGNALS = {"HUNTER"}
-
-TAG_LABELS = {
-    TAG_STAR2: "⭐⭐ ستارهٔ ویژه (حجم ≥ 2x، RSI ≤ 75، سیگنال قوی، قدرت ≥ 60)",
-    TAG_FIRST: "🆕 اولین سیگنال این ارز در ۲۴ ساعت",
-    TAG_HIGH_QUALITY: "⭐ کیفیت بالا (حجم ≥ 2x و RSI ≤ 75)",
-    TAG_RSI_HIGH: "⚠️ RSI بالای ۷۵",
-    TAG_LOW_VOL: "🔻 حجم خیلی کم (زیر 0.8x)",
-}
 
 
 def compute_tags(result):
@@ -808,12 +789,6 @@ def build_telegram_message(symbol, result):
     # حذف -USDT-SWAP از اسم سکه برای تمیزی
     clean_symbol = symbol.replace("-USDT-SWAP", "")
     
-    # تشخیص اولین سیگنال امروز
-    history = [h for h in (result.get("history_24h") or []) if "HUNTER" in str(h.get("signals", ""))]
-    nth = len(history) + 1
-    nth_names = {1: "اول", 2: "دوم", 3: "سوم"}
-    first_tag = f" · سیگنال {nth_names.get(nth, str(nth) + 'ام')} امروز"
-
     # فرمت‌بندی حجم
     rvol = safe_float(result.get("rvol"))
     rvol_text = f"{rvol:.1f}x" if rvol < 10 else f"{rvol:.0f}x"
@@ -832,15 +807,22 @@ def build_telegram_message(symbol, result):
     dist_support = safe_float(result.get("dist_to_support_pct"), np.nan)
     dist_text = f"{dist_support:.1f}%" if np.isfinite(dist_support) else "N/A"
 
+    # محاسبه قیمت ورود و خروج (۵٪ پایین‌تر و ۵٪ بالاتر)
+    entry_price = result['price'] * 0.95
+    exit_price = result['price'] * 1.05
+
     # ساخت پیام نهایی
     lines = [
-        f"🏹 <b>HUNTER</b>{first_tag}",
+        "🏹 <b>HUNTER</b>",
         f"<b>{clean_symbol}</b>",
-        f"💰 <code>{format_price(result['price'])}</code>  ({change_emoji} {change_sign}{change:.1f}% در ۲۴ ساعت)",
+        f"💰 سیگنال: <code>{format_price(result['price'])}</code>",
         f"📊 حجم <b>{rvol_text}</b> | RSI <b>{result['rsi']:.1f}</b>",
         f"💪 قدرت <b>{strength}/100</b>",
         f"📅 4H {tf_4h} | روزانه {tf_1d} | هفتگی {tf_1w}",
-        f"🛡 فاصله تا حمایت: <b>{dist_text}</b>"
+        f"🛡 فاصله تا حمایت: <b>{dist_text}</b>",
+        "",
+        f"🟢 پیشنهاد ورود: <code>{format_price(entry_price)}</code> (۵٪ پایین‌تر)",
+        f"🔴 پیشنهاد خروج: <code>{format_price(exit_price)}</code> (۵٪ بالاتر)"
     ]
 
     return "\n".join(lines)
