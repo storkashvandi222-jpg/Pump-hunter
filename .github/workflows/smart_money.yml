@@ -1,41 +1,108 @@
 
-name: SMC Hunter Scanner
+name: SMART MONEY AUTO SCAN
 
 on:
-  schedule:
-    - cron: "*/15 * * * *"
   workflow_dispatch:
+  schedule:
+    - cron: "5 * * * *"
 
 permissions:
   contents: write
 
+# Prevent overlapping scans
+concurrency:
+  group: smart-money-auto-scan
+  cancel-in-progress: false
+
 jobs:
   scan:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
-      - name: Checkout repository
+      - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
 
-      - name: Setup Python
+      - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
 
       - name: Install dependencies
         run: |
+          python -m pip install --upgrade pip
           pip install requests numpy pandas
 
-      - name: Run SMC Hunter
+      # TELEGRAM SECRETS CHECK
+      - name: Check Telegram Secrets
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-        run: python smc_hunter.py
+        run: |
+          if [ -n "$TELEGRAM_BOT_TOKEN" ]; then
+            echo "TELEGRAM TOKEN: PRESENT"
+          else
+            echo "TELEGRAM TOKEN: MISSING"
+          fi
 
-      - name: Save signal logs
+          if [ -n "$TELEGRAM_CHAT_ID" ]; then
+            echo "TELEGRAM CHAT ID: PRESENT"
+          else
+            echo "TELEGRAM CHAT ID: MISSING"
+          fi
+
+      # CHECK SCANNER
+      - name: Check Smart Money Scanner
+        run: |
+          test -f smart_money.py
+          echo "SMART MONEY SCANNER FOUND"
+
+      # RUN SCANNER
+      - name: Run SMART MONEY scanner
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python smart_money.py
+
+      # UPLOAD SIGNAL HISTORY
+      - name: Upload Smart Money signals
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: smart-money-signals
+          path: smc_hunter_signals.csv
+          if-no-files-found: ignore
+          retention-days: 14
+
+      # SAVE SIGNAL HISTORY
+      - name: Save Smart Money data
+        if: always()
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add smc_hunter_signals.csv
-          git diff --cached --quiet || git commit -m "Update SMC Hunter signals"
-          git push
+
+          if [ -f smc_hunter_signals.csv ]; then
+            git add smc_hunter_signals.csv
+            echo "Signal history found."
+          else
+            echo "Signal history not found."
+          fi
+
+          if ! git diff --cached --quiet; then
+            git commit -m "Update Smart Money signal history"
+
+            for i in 1 2 3; do
+              if git pull --rebase --autostash origin main && git push origin HEAD:main; then
+                echo "Signal history pushed successfully."
+                break
+              fi
+
+              echo "Push retry $i"
+              sleep 3
+            done
+          else
+            echo "No signal data changes."
+          fi
