@@ -555,7 +555,7 @@ def build_message(sig, nth):
     ch = sig["change_24h"]
     sl_pct = (sig["stop"] / sig["price"] - 1) * 100
     lines = [
-        f"🏹 <b>SMC</b> · سیگنال {nth_text} امروز",
+        f"💎 <b>SMC</b> · سیگنال {nth_text} امروز",
         f"<b>{sig['symbol'].replace('-USDT-SWAP', '')}</b>",
         f"💰 <code>{format_price(sig['price'])}</code>  ({'🟢 +' if ch >= 0 else '🔴 '}{ch:.1f}% در ۲۴ ساعت)",
         f"📊 حجم <b>{rvol_text}</b> | RSI <b>{sig['rsi']:.1f}</b>",
@@ -672,7 +672,7 @@ def main():
              len(candidates), sent, dup, failed, elapsed, dict(STATS))
     if SEND_STATUS and not DRY_RUN:
         telegram_send(
-            f"🤖 <b>{VERSION}</b> ({elapsed:.0f}s)\n"
+            f"📡 <b>{VERSION}</b> ({elapsed:.0f}s)\n"
             f"🔍 {analyzed}/{len(universe)} | 📨 {sent} | ♻️ {dup} | ❌ {failed}\n"
             f"🕒 lag {lag_min:.1f} دقیقه"
         )
