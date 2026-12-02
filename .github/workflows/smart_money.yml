@@ -3,8 +3,8 @@ name: smart_money
 on:
   workflow_dispatch:
 
-concurrency:
-  group: smc-hunter-scanner
+concurrency: smart_money
+  group: 
   cancel-in-progress: false
 
 permissions:
