@@ -38,7 +38,7 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           DRY_RUN: "0"
           PYTHONUNBUFFERED: "1"
-        run: python smc_hunter.py
+        run: python smart_money.py
 
       - name: Run PUMP FIRST
         continue-on-error: true
