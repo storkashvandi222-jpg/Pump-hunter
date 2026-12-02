@@ -782,7 +782,6 @@ def compute_tags(result):
     tags.append(TAG_LOW_VOL)
   return tags
 
-
 def build_telegram_message(symbol, result):
     strength = int(result["strength"])
     
@@ -811,6 +810,19 @@ def build_telegram_message(symbol, result):
     entry_price = result['price'] * 0.95
     exit_price = result['price'] * 1.05
 
+    # هشدار وضعیت بیت‌کوین
+    btc_regime = str(result.get("btc_regime", "UNAVAILABLE"))
+    if btc_regime == "BULLISH":
+        btc_status = "🟢 صعودی قوی (۳/۳) - شرایط عالی"
+    elif btc_regime == "MIXED-BULLISH":
+        btc_status = "🟡 صعودی ضعیف (۲/۳) - با احتیاط"
+    elif btc_regime == "WEAK":
+        btc_status = "🟠 ضعیف (۱/۳) - ریسک بالا"
+    elif btc_regime == "BEARISH":
+        btc_status = "🔴 نزولی (۰/۳) - ریسک بسیار بالا"
+    else:
+        btc_status = "⚪ نامشخص - داده‌ای موجود نیست"
+
     # ساخت پیام نهایی
     lines = [
         "🏹 <b>HUNTER</b>",
@@ -821,11 +833,14 @@ def build_telegram_message(symbol, result):
         f"📅 4H {tf_4h} | روزانه {tf_1d} | هفتگی {tf_1w}",
         f"🛡 فاصله تا حمایت: <b>{dist_text}</b>",
         "",
+        f"₿ <b>وضعیت بیت‌کوین:</b> {btc_status}",
+        "",
         f"🟢 پیشنهاد ورود: <code>{format_price(entry_price)}</code> (۵٪ پایین‌تر)",
         f"🔴 پیشنهاد خروج: <code>{format_price(exit_price)}</code> (۵٪ بالاتر)"
     ]
 
     return "\n".join(lines)
+
 
 
 # =========================================================
