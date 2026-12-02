@@ -1,4 +1,4 @@
-name: SMC HUNTER Scanner
+name: smart_money
 
 on:
   workflow_dispatch:
