@@ -1,0 +1,3 @@
+﻿logged_at,symbol,candle_ts,candle_time,price,stop,tp1,tp2,support_dist,score,rvol,rsi,htf_score,daily_bull,weekly_bull,oi_rising,sweep_bars_ago,sweep_level,choch_level,change_24h,nth_today,delivery,status,bars_tracked,r1h,r4h,r24h,r72h,mfe,mae,first_hit
+2026-12-02 12:27:59,SOON-USDT-SWAP,1796209200000,2026-12-02 12:00,0.2694,0.26159567666836203,0.2811064849974569,0.2928129699949138,2.71,3,1.5,58.6,2,True,False,False,0,0.2626,0.2693,0.97,1,SENT,pending,0,,,,,,,
+2026-12-02 12:28:00,SENT-USDT-SWAP,1796209200000,2026-12-02 12:00,0.02628,0.02488130910288686,0.028378036345669714,0.030476072691339427,5.2,2,1.57,62.6,2,True,True,False,5,0.02501,0.02609,2.54,1,SENT,pending,0,,,,,,,
