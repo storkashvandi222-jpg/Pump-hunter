@@ -1,10 +1,10 @@
-name: smart_money
+name: SMC HUNTER Scanner
 
 on:
   workflow_dispatch:
 
-concurrency: smart_money
-  group: 
+concurrency:
+  group: smc-hunter-scanner
   cancel-in-progress: false
 
 permissions:
@@ -31,7 +31,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install requests numpy pandas
 
-      - name: smartmoney
+      - name: Run SMC HUNTER
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
