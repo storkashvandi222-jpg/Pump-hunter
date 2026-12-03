@@ -31,22 +31,15 @@ jobs:
           python -m pip install --upgrade pip
           pip install requests numpy pandas
 
-      - name: Run SMC HUNTER
+      - name: Run SMC HUNTER + BASE BREAK
         continue-on-error: true
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           DRY_RUN: "0"
+          BASE_DRY_RUN: "0"
           PYTHONUNBUFFERED: "1"
         run: python smart_money.py
-
-      - name: Run PUMP FIRST
-        continue-on-error: true
-        env:
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          PYTHONUNBUFFERED: "1"
-        run: python scanner_pump.py
 
       - name: Commit updated state and logs
         if: always()
@@ -57,7 +50,7 @@ jobs:
           git config user.email "bot@users.noreply.github.com"
 
           for f in smc_hunter_v2_state.json smc_hunter_v2_signals.csv \
-                   pump_signals_log.csv pump_diagnostics.csv; do
+                   base_break_signals.csv; do
             if [ -f "$f" ]; then
               git add -f -- "$f"
             fi
