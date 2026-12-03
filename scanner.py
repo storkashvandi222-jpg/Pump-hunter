@@ -922,6 +922,9 @@ def build_telegram_message(symbol, result):
     else:
         btc_status = "⚪ نامشخص - داده‌ای موجود نیست"
 
+    # هشدار ورود پول (NEW)
+    money_flow = result.get("money_flow_status", "⚪ نامشخص")
+
     # ساخت پیام نهایی
     lines = [
         "🏹 <b>HUNTER</b>",
@@ -933,6 +936,7 @@ def build_telegram_message(symbol, result):
         f"🛡 فاصله تا حمایت: <b>{dist_text}</b>",
         "",
         f"₿ <b>وضعیت بیت‌کوین:</b> {btc_status}",
+        f"💰 <b>ورود پول:</b> {money_flow}",
         "",
         f"🟢 پیشنهاد ورود: <code>{format_price(entry_price)}</code> (۵٪ پایین‌تر)",
         f"🔴 پیشنهاد خروج: <code>{format_price(exit_price)}</code> (۵٪ بالاتر)"
@@ -1275,6 +1279,40 @@ def write_diagnostics_csv(diag_counts, analyzed):
         logger.info("DIAGNOSTICS CSV WRITTEN: %s", DIAG_FILE)
     except Exception as exc:
         logger.warning("DIAGNOSTICS CSV ERROR: %s", exc)
+
+# =========================================================
+# MONEY FLOW (NEW)
+# =========================================================
+
+def get_money_flow_warning(symbol):
+    try:
+        # Funding rate
+        funding_data = get_json(f"{OKX_BASE}/api/v5/public/funding-rate", {"instId": symbol}, retries=2)
+        funding_rows = rows_from_response(funding_data)
+        funding = safe_float(funding_rows[0].get("fundingRate")) if funding_rows else 0.0
+
+        # Open Interest change (1H)
+        oi_data = get_json(f"{OKX_BASE}/api/v5/rubik/stat/contracts/open-interest-history", {"instId": symbol, "period": "1H", "limit": "2"}, retries=2)
+        oi_rows = rows_from_response(oi_data)
+        oi_chg = 0.0
+        if oi_rows and len(oi_rows) >= 2:
+            cur_oi = safe_float(oi_rows[0][1])
+            prev_oi = safe_float(oi_rows[1][1])
+            if prev_oi > 0:
+                oi_chg = (cur_oi / prev_oi - 1) * 100.0
+
+        # تحلیل ساده
+        if oi_chg > 1.0 and funding < 0.0015:
+            return "✅ تایید شده (OI افزایشی + Funding نرمال)"
+        elif oi_chg > 1.0 and funding >= 0.0015:
+            return "⚠️ اشباع لانگ (OI افزایشی + Funding بالا)"
+        elif oi_chg < -1.0:
+            return "❌ خروج پول (OI کاهشی)"
+        else:
+            return "⚪ خنثی (تغییرات ناچیز)"
+    except Exception as exc:
+        logger.warning("MONEY FLOW ERROR | %s | %s", symbol, exc)
+        return "⚪ نامشخص"
 
 # =========================================================
 # MAIN
