@@ -10,11 +10,11 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 # =========================================================
-# OKX HUNTER ONLY PRO V25.8
+# OKX HUNTER ONLY PRO V25.9
 # OKX USDT PERPETUAL | LONG ONLY
 # =========================================================
 
-VERSION = "OKX HUNTER ONLY PRO V25.8"
+VERSION = "OKX HUNTER ONLY PRO V25.9"
 OKX_BASE = "https://www.okx.com"
 
 HUNT_MODE = os.getenv("HUNT_MODE", "1").strip() == "1"
@@ -136,6 +136,15 @@ LOG_COLUMNS = [
     "rvol", "adx", "rsi", "htf", "stop", "tp1", "tp2", "r1h", "r4h", "r24h", "mfe", "mae",
     "status", "delivery", "candle_time", "scan_lag_s", "tag", "inst_category"
 ]
+
+# V25.9: DATA-ONLY columns. They are written to the CSV for later analysis
+# and are NOT used by any signal rule or by the Telegram message.
+EXTRA_LOG_COLUMNS = [
+    "dist_resist_R", "upper_wick_pct", "ext_ema20_atr", "body_atr",
+    "oi_chg_1h", "oi_chg_4h", "funding", "hour_utc",
+    "dist_vwap_pct", "above_vwap", "dist_vwap24_atr", "ema9_above_vwap"
+]
+LOG_COLUMNS = LOG_COLUMNS + EXTRA_LOG_COLUMNS + ["turnover_24h", "n_signals_hour", "breadth_pct"]
 
 # =========================================================
 # LOGGING
@@ -698,6 +707,7 @@ def analyze_signal(df_1h, df_4h, df_1d, btc):
     stop_loss = price - risk
     target_1 = price + risk * TP1_R
     target_2 = price + risk * TP2_R
+    extra = compute_extra_metrics(df_1h, price, atr_value, risk, body_atr_mult) if hunter_signal else {}
 
     return {
         "price": price, "candle_ts": int(last["timestamp"]), "rsi": rsi_value, "rvol": rvol,
@@ -712,8 +722,88 @@ def analyze_signal(df_1h, df_4h, df_1d, btc):
         "dist_to_ema200_pct": dist_to_ema200_pct, "sweep_age": sweep_age, "sweep_age_str": sweep_age_str,
         "sweep_depth_pct": sweep_depth_pct, "bars_since_squeeze": bars_since_squeeze, "body_atr_mult": body_atr_mult,
         "bos_now": bos_now, "range_break": range_break, "support_dist": (dist_to_support_pct if np.isfinite(dist_to_support_pct) else 999.0),
-        "rise_before": rise_before, "diag": diag
+        "rise_before": rise_before, "diag": diag,
+        "extra": extra, "above_ema20_1h": bool(ema20 > 0 and price > ema20)
     }
+
+# =========================================================
+# V25.9 DATA-ONLY METRICS (logged to CSV, never used for signals)
+# =========================================================
+
+def compute_extra_metrics(df, price, atr_value, risk, body_atr_mult):
+    out = {}
+    try:
+        last = df.iloc[-1]
+        o, h, l, c = (safe_float(last["open"]), safe_float(last["high"]), safe_float(last["low"]), safe_float(last["close"]))
+        rng = h - l
+        out["upper_wick_pct"] = round((h - max(o, c)) / rng * 100.0, 1) if rng > 0 else ""
+        out["body_atr"] = round(float(body_atr_mult), 2)
+        ema20 = safe_float(last["ema20"])
+        out["ext_ema20_atr"] = round((price - ema20) / atr_value, 2) if (atr_value > 0 and ema20 > 0) else ""
+
+        # nearest resistance above price: swing highs (3 bars each side) of the last 200 bars + highs of the 3 bars before the signal bar
+        highs = df["high"].to_numpy(dtype=float)[-201:-1]
+        w, cands = 3, []
+        for i in range(w, len(highs) - w):
+            if highs[i] == highs[i - w:i + w + 1].max() and highs[i] > price * 1.0001:
+                cands.append(highs[i])
+        for hv in highs[-w:]:
+            if hv > price * 1.0001: cands.append(hv)
+        out["dist_resist_R"] = round((min(cands) - price) / risk, 2) if (cands and risk > 0) else ""
+
+        ts = pd.to_numeric(df["timestamp"], errors="coerce").to_numpy(dtype=float)
+        tp = ((df["high"] + df["low"] + df["close"]) / 3.0).to_numpy(dtype=float)
+        vol = df["volume"].to_numpy(dtype=float)
+        day_start = (int(ts[-1]) // 86_400_000) * 86_400_000
+        m = ts >= day_start
+        v_sum = vol[m].sum()
+        vwap_d = (tp[m] * vol[m]).sum() / v_sum if v_sum > 0 else np.nan
+        if np.isfinite(vwap_d) and vwap_d > 0:
+            out["dist_vwap_pct"] = round((price / vwap_d - 1) * 100.0, 2)
+            out["above_vwap"] = int(price > vwap_d)
+            ema9 = float(df["close"].ewm(span=9, adjust=False).mean().iloc[-1])
+            out["ema9_above_vwap"] = int(ema9 > vwap_d)
+        v24 = vol[-24:].sum()
+        vwap_24 = (tp[-24:] * vol[-24:]).sum() / v24 if v24 > 0 else np.nan
+        out["dist_vwap24_atr"] = round((price - vwap_24) / atr_value, 2) if (np.isfinite(vwap_24) and atr_value > 0) else ""
+        out["hour_utc"] = int(((int(ts[-1]) + TF_MS["1H"]) // TF_MS["1H"]) % 24)
+    except Exception as exc:
+        logger.warning("EXTRA METRICS ERROR: %s", exc)
+    return out
+
+def fetch_derivative_context(symbol):
+    out = {"funding": "", "oi_chg_1h": "", "oi_chg_4h": ""}
+    try:
+        d = get_json(f"{OKX_BASE}/api/v5/public/funding-rate", {"instId": symbol}, retries=2)
+        rows = rows_from_response(d)
+        if rows and rows[0].get("fundingRate") not in (None, ""):
+            out["funding"] = round(safe_float(rows[0].get("fundingRate")) * 100.0, 4)
+    except Exception as exc:
+        logger.warning("FUNDING ERROR | %s | %s", symbol, exc)
+    try:
+        d = get_json(f"{OKX_BASE}/api/v5/rubik/stat/contracts/open-interest-history", {"instId": symbol, "period": "1H", "limit": "6"}, retries=2)
+        rows = rows_from_response(d)  # newest first: [ts, oi, oiCcy, oiUsd]
+        if rows and len(rows) >= 2:
+            cur, p1 = safe_float(rows[0][1]), safe_float(rows[1][1])
+            if cur > 0 and p1 > 0: out["oi_chg_1h"] = round((cur / p1 - 1) * 100.0, 2)
+            if len(rows) >= 5:
+                p4 = safe_float(rows[4][1])
+                if cur > 0 and p4 > 0: out["oi_chg_4h"] = round((cur / p4 - 1) * 100.0, 2)
+    except Exception as exc:
+        logger.warning("OI ERROR | %s | %s", symbol, exc)
+    return out
+
+def backfill_scan_context(run_rows, breadth_pct):
+    if not run_rows: return
+    df = load_log()
+    if df.empty: return
+    ts_num = pd.to_numeric(df["candle_ts"], errors="coerce")
+    n = len(run_rows)
+    for symbol, cts in run_rows:
+        mask = (df["symbol"].astype(str) == symbol) & (ts_num == cts)
+        df.loc[mask, "n_signals_hour"] = n
+        df.loc[mask, "breadth_pct"] = (round(breadth_pct, 1) if breadth_pct is not None else np.nan)
+    save_log(df)
 
 # =========================================================
 # STRENGTH
@@ -761,6 +851,15 @@ def format_price(value):
 
 
 
+
+
+TAG_HIGH_QUALITY = "HQ"
+TAG_RSI_HIGH = "RSI75"
+TAG_LOW_VOL = "LOWVOL"
+TAG_STAR2 = "STAR2"
+TAG_FIRST = "FIRST"
+
+STRONG_SIGNALS = {"HUNTER"}
 
 
 def compute_tags(result):
@@ -931,7 +1030,7 @@ def load_logged_keys():
         except Exception: continue
     return keys
 
-def build_log_row(symbol, result, delivery):
+def _build_log_row_base(symbol, result, delivery):
     return {
         "logged_at": time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime()), "symbol": symbol,
         "candle_ts": result["candle_ts"], "signals": "+".join(result["signals"]), "price": result["price"],
@@ -943,6 +1042,15 @@ def build_log_row(symbol, result, delivery):
         "scan_lag_s": (round(SCAN_LAG_SEC, 1) if SCAN_LAG_SEC is not None else ""),
         "tag": ",".join(compute_tags(result)), "inst_category": inst_category_name(symbol)
     }
+
+def build_log_row(symbol, result, delivery):
+    row = _build_log_row_base(symbol, result, delivery)
+    ex = result.get("extra") or {}
+    for col in EXTRA_LOG_COLUMNS: row[col] = ex.get(col, "")
+    row["turnover_24h"] = round(safe_float(result.get("volume_24h")))
+    row["n_signals_hour"] = ""
+    row["breadth_pct"] = ""
+    return row
 
 def upsert_log(symbol, result, delivery="sent"):
     row = build_log_row(symbol, result, delivery)
@@ -1218,6 +1326,7 @@ def main():
     logged_keys = load_logged_keys() if DEDUPE_BY_CANDLE else set()
     diag_counts, signal_summary = Counter(), Counter()
     analyzed, rejected, sent, failed_delivery, below_strength, duplicates = 0, 0, 0, 0, 0, 0
+    breadth_total, breadth_up, run_rows = 0, 0, []
 
     with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
         futures = {executor.submit(analyze_symbol, symbol, tickers[symbol], btc): symbol for symbol in selected if symbol in tickers}
@@ -1227,6 +1336,7 @@ def main():
                 item = future.result()
                 if item is None: rejected += 1; continue
                 result = item["result"]; analyzed += 1
+                breadth_total += 1; breadth_up += int(bool(result.get("above_ema20_1h", False)))
                 diag_counts.update(result["diag"])
                 signals = result["signals"]
                 if not signals: continue
@@ -1244,6 +1354,8 @@ def main():
                 result["history_24h"] = get_symbol_history_24h(symbol, safe_float(result["price"]))
                 message = build_telegram_message(symbol, result)
                 delivery_ok = send_telegram(message)
+                try: result["extra"].update(fetch_derivative_context(symbol))
+                except Exception as exc: logger.warning("DERIVATIVE CONTEXT ERROR | %s | %s", symbol, exc)
                 if delivery_ok:
                     upsert_log(symbol, result, delivery="sent")
                     for signal in signals: logged_keys.add(make_key(symbol, result["candle_ts"], signal))
@@ -1251,10 +1363,14 @@ def main():
                 else:
                     upsert_log(symbol, result, delivery="failed")
                     failed_delivery += 1
+                run_rows.append((symbol, int(result["candle_ts"])))
                 time.sleep(0.15)
             except Exception as exc:
                 rejected += 1
                 logger.warning("FUTURE ERROR | %s | %s", symbol, exc)
+
+    try: backfill_scan_context(run_rows, (breadth_up / breadth_total * 100.0) if breadth_total else None)
+    except Exception as exc: logger.warning("SCAN CONTEXT BACKFILL ERROR: %s", exc)
 
     elapsed = time.time() - started
     logger.info("")
