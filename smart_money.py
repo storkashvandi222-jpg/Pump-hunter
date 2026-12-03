@@ -21,7 +21,7 @@ import pandas as pd
 # sending Telegram messages.
 # ============================================================
 
-VERSION = "SMC HUNTER V3 + BASE BREAK"
+VERSION = "SMC HUNTER V3 + BASE BREAK + FVG"
 BASE_URL = "https://www.okx.com"
 
 # ---------------- configuration ----------------
@@ -63,6 +63,11 @@ BASE_MIN_CLOSE_POS = 0.70
 BASE_LATE_MOVE_PCT = 15.0   # message warning only
 BASE_COOLDOWN_BARS = 24
 
+# ---- FVG (display + log only; never used in any signal rule) ----
+FVG_LOOKBACK = 30
+FVG_MIN_PCT = 0.10      # ignore gaps smaller than 0.10% of price
+FVG_COLUMNS = ["fvg_bottom", "fvg_top", "fvg_dist_pct", "fvg_bars_ago", "fvg_touched", "fvg_retest", "fvg_retest_bar"]
+
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "").strip()
 
@@ -74,6 +79,7 @@ BASE_COLUMNS = [
     "base_range_pct", "move_pct", "body_atr", "rvol", "rsi", "change_24h", "turnover_24h",
     "btc_score", "hour_utc", "upper_wick_pct", "ext_ema20_atr", "dist_vwap_pct", "above_vwap",
     "n_signals_hour", "delivery", "status", "bars_tracked", "r1h", "r4h", "r24h", "r72h", "mfe", "mae",
+    "fvg_bottom", "fvg_top", "fvg_dist_pct", "fvg_bars_ago", "fvg_touched", "fvg_retest", "fvg_retest_bar",
 ]
 
 H1 = 3_600_000
@@ -83,6 +89,7 @@ CSV_COLUMNS = [
     "oi_rising", "sweep_bars_ago", "sweep_level", "choch_level", "change_24h",
     "nth_today", "delivery", "status", "bars_tracked", "r1h", "r4h", "r24h", "r72h",
     "mfe", "mae", "first_hit",
+    "fvg_bottom", "fvg_top", "fvg_dist_pct", "fvg_bars_ago", "fvg_touched", "fvg_retest", "fvg_retest_bar",
 ]
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
@@ -426,6 +433,7 @@ def analyze_symbol(item, expected_ts, oi_now, state, expected_close_ms):
             "choch_level": float(choch["level"]), "candle_ts": candle_ts,
             "candle_time": datetime.fromtimestamp((candle_ts + H1) / 1000, tz=timezone.utc).strftime("%Y-%m-%d %H:%M"),
             "above50_4h": above50,
+            "fvg": find_fvg(df1, entry),
         }
     except Exception as exc:
         STATS["exception"] += 1
@@ -495,6 +503,7 @@ def csv_row(sig, delivery, nth):
         "change_24h": round(sig["change_24h"], 2), "nth_today": nth, "delivery": delivery,
         "status": "pending", "bars_tracked": 0, "r1h": np.nan, "r4h": np.nan, "r24h": np.nan,
         "r72h": np.nan, "mfe": np.nan, "mae": np.nan, "first_hit": "",
+        **fvg_fields(sig),
     }
 
 
@@ -513,6 +522,7 @@ def evaluate_outcome(row, bars):
         out[name] = round((closes[k - 1] / entry - 1) * 100, 2) if n >= k else np.nan
     out["mfe"] = round((bars["high"].max() / entry - 1) * 100, 2)
     out["mae"] = round((bars["low"].min() / entry - 1) * 100, 2)
+    out.update(fvg_retest_fields(row, bars))
     first_hit = ""
     for _, b in bars.iterrows():
         if b["low"] <= stop:                       # conservative: stop first if both touched in one bar
@@ -562,6 +572,61 @@ def update_outcomes(df):
     return df
 
 
+# ---------------- FVG (information only) ----------------
+def find_fvg(df, price):
+    """Most recent bullish Fair Value Gap in the last FVG_LOOKBACK bars that is not fully filled
+    and whose bottom is below the current price. Gap = high[i-2] < low[i]; zone = [high[i-2], low[i]]."""
+    try:
+        highs = df["high"].to_numpy(dtype=float)
+        lows = df["low"].to_numpy(dtype=float)
+        last = len(df) - 1
+        for i in range(last, max(2, last - FVG_LOOKBACK) - 1, -1):
+            bottom, top = float(highs[i - 2]), float(lows[i])
+            if top <= bottom or price <= 0:
+                continue
+            if (top - bottom) / price * 100.0 < FVG_MIN_PCT:
+                continue
+            if bottom >= price:
+                continue
+            later = lows[i + 1:]
+            if len(later) and float(later.min()) <= bottom:
+                continue                                   # fully filled
+            touched = bool(len(later) and float(later.min()) <= top)
+            return {"bottom": bottom, "top": top, "bars_ago": last - i,
+                    "dist_pct": (price / top - 1) * 100.0, "touched": touched}
+    except Exception as exc:
+        log.warning("FVG ERROR: %s", exc)
+    return None
+
+
+def fvg_line(fvg):
+    if not fvg:
+        return "🟦 FVG: ندارد"
+    where = ("قیمت داخل منطقه" if fvg["dist_pct"] < 0 else f"{fvg['dist_pct']:.1f}% زیر قیمت")
+    age = "همین کندل" if fvg["bars_ago"] == 0 else f"{fvg['bars_ago']} کندل قبل"
+    touched = " · لمس‌شده" if fvg["touched"] else ""
+    return (f"🟦 FVG: <code>{format_price(fvg['bottom'])}</code> – <code>{format_price(fvg['top'])}</code> "
+            f"({where} | {age}{touched})")
+
+
+def fvg_fields(sig):
+    f = sig.get("fvg")
+    if not f:
+        return {"fvg_bottom": "", "fvg_top": "", "fvg_dist_pct": "", "fvg_bars_ago": "", "fvg_touched": "",
+                "fvg_retest": np.nan, "fvg_retest_bar": np.nan}
+    return {"fvg_bottom": f["bottom"], "fvg_top": f["top"], "fvg_dist_pct": round(f["dist_pct"], 2),
+            "fvg_bars_ago": f["bars_ago"], "fvg_touched": int(f["touched"]),
+            "fvg_retest": np.nan, "fvg_retest_bar": np.nan}
+
+
+def fvg_retest_fields(row, bars):
+    top = safe_float(row.get("fvg_top"), 0.0)
+    if top <= 0 or len(bars) == 0:
+        return {}
+    hit = np.flatnonzero(bars["low"].to_numpy(dtype=float) <= top)
+    return {"fvg_retest": int(len(hit) > 0), "fvg_retest_bar": (int(hit[0]) + 1 if len(hit) else np.nan)}
+
+
 # ---------------- telegram ----------------
 def format_price(value):
     value = safe_float(value)
@@ -593,6 +658,7 @@ def build_message(sig, nth):
         f"💪 قدرت <b>{sig['score']}/{MAX_SCORE}</b>",
         f"📅 4H {dot(sig['above50_4h'])} | روزانه {dot(sig['daily_bull'])} | هفتگی {dot(sig['weekly_bull'])}",
         f"🛡 فاصله تا حمایت (کف sweep): <b>{sig['support_dist']:.1f}%</b>",
+        fvg_line(sig.get("fvg")),
         f"🛑 حد ضرر: <code>{format_price(sig['stop'])}</code> ({sl_pct:.1f}%)",
     ]
     return "\n".join(lines)
@@ -681,6 +747,7 @@ def detect_base_break(df, item):
         "ext_ema20_atr": ((close - ema20) / atr_v) if (atr_v > 0 and ema20 > 0) else np.nan,
         "dist_vwap_pct": ((close / vwap - 1) * 100.0) if (np.isfinite(vwap) and vwap > 0) else np.nan,
         "above_vwap": int(np.isfinite(vwap) and close > vwap),
+        "fvg": find_fvg(df, close),
     }
 
 
@@ -718,6 +785,7 @@ def build_base_message(sig, btc):
         f"💰 <code>{format_price(sig['price'])}</code>  ({'🟢 +' if ch >= 0 else '🔴 '}{ch:.1f}% در ۲۴ ساعت)",
         f"🚀 حرکت کندل: <b>+{sig['move_pct']:.1f}%</b> | حجم <b>{rvol_text}</b> | RSI <b>{sig['rsi']:.1f}</b>",
         f"🧱 پایه ۲۴ ساعته: دامنه <b>{sig['base_range_pct']:.1f}%</b> | سقف پایه (سطح ریتست): <code>{format_price(sig['base_high'])}</code>",
+        fvg_line(sig.get("fvg")),
         f"₿ <b>وضعیت بیت‌کوین:</b> {btc_status_text(btc.get('regime'))}",
     ]
     if sig["move_pct"] > BASE_LATE_MOVE_PCT:
@@ -760,6 +828,7 @@ def base_csv_row(sig, delivery, btc, n_hour):
         "dist_vwap_pct": r(sig["dist_vwap_pct"], 2), "above_vwap": sig["above_vwap"],
         "n_signals_hour": n_hour, "delivery": delivery, "status": "pending", "bars_tracked": 0,
         "r1h": np.nan, "r4h": np.nan, "r24h": np.nan, "r72h": np.nan, "mfe": np.nan, "mae": np.nan,
+        **fvg_fields(sig),
     }
 
 
@@ -775,6 +844,7 @@ def evaluate_base_outcome(row, bars):
         out[name] = round((closes[k - 1] / entry - 1) * 100, 2) if n >= k else np.nan
     out["mfe"] = round((bars["high"].max() / entry - 1) * 100, 2)
     out["mae"] = round((bars["low"].min() / entry - 1) * 100, 2)
+    out.update(fvg_retest_fields(row, bars))
     return out
 
 
