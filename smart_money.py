@@ -21,7 +21,7 @@ import pandas as pd
 # sending Telegram messages.
 # ============================================================
 
-VERSION = "SMC HUNTER V3"
+VERSION = "SMC HUNTER V3 + BASE BREAK"
 BASE_URL = "https://www.okx.com"
 
 # ---------------- configuration ----------------
@@ -50,11 +50,31 @@ TP2_R = 3.0
 OI_RISE_PCT = float(os.getenv("OI_RISE_PCT", "0.5"))
 TRACK_BARS = 72
 
+# ---- BASE BREAK (flat base -> explosive breakout). No SL/TP by design. ----
+BASE_ENABLED = os.getenv("BASE_ENABLED", "1").strip() == "1"
+BASE_DRY_RUN = DRY_RUN or os.getenv("BASE_DRY_RUN", "0").strip() == "1"
+BASE_BARS = int(os.getenv("BASE_BARS", "24"))
+BASE_MAX_RANGE_PCT = float(os.getenv("BASE_MAX_RANGE_PCT", "6.0"))
+BASE_CALM_ATR = float(os.getenv("BASE_CALM_ATR", "2.0"))        # no base candle with body > 2 ATR
+BASE_MIN_BODY_ATR = float(os.getenv("BASE_MIN_BODY_ATR", "3.0"))
+BASE_MIN_MOVE_PCT = float(os.getenv("BASE_MIN_MOVE_PCT", "4.0"))  # signal candle body >= 4% of open
+BASE_MIN_RVOL = float(os.getenv("BASE_MIN_RVOL", "3.0"))
+BASE_MIN_CLOSE_POS = 0.70
+BASE_LATE_MOVE_PCT = 15.0   # message warning only
+BASE_COOLDOWN_BARS = 24
+
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "").strip()
 
 CSV_FILE = os.getenv("SMC_CSV", "smc_hunter_v2_signals.csv")
 STATE_FILE = os.getenv("SMC_STATE", "smc_hunter_v2_state.json")
+BASE_CSV_FILE = os.getenv("BASE_CSV", "base_break_signals.csv")
+BASE_COLUMNS = [
+    "logged_at", "symbol", "candle_ts", "candle_time", "price", "base_high", "base_low",
+    "base_range_pct", "move_pct", "body_atr", "rvol", "rsi", "change_24h", "turnover_24h",
+    "btc_score", "hour_utc", "upper_wick_pct", "ext_ema20_atr", "dist_vwap_pct", "above_vwap",
+    "n_signals_hour", "delivery", "status", "bars_tracked", "r1h", "r4h", "r24h", "r72h", "mfe", "mae",
+]
 
 H1 = 3_600_000
 CSV_COLUMNS = [
@@ -72,6 +92,7 @@ session = requests.Session()
 session.headers.update({"User-Agent": "SMC-HUNTER-V3/1.0", "Accept": "application/json"})
 
 STATS = Counter()
+BASE_CANDIDATES = []
 
 EXCLUDED_NON_CRYPTO_BASES = {
     "WTI", "BRENT", "OIL", "CRUDE", "USOIL", "UKOIL", "XTI", "XBR", "NATGAS", "NG", "GAS", "LNG",
@@ -317,6 +338,15 @@ def analyze_symbol(item, expected_ts, oi_now, state, expected_close_ms):
             return None
         df1 = add_indicators(df1)
 
+        if BASE_ENABLED:
+            try:
+                base_sig = detect_base_break(df1, item)
+                if base_sig:
+                    BASE_CANDIDATES.append(base_sig)
+            except Exception as exc:
+                STATS["base_exception"] += 1
+                log.warning("BASE ERROR | %s | %s", sym, exc)
+
         sweep = find_recent_sweep(df1)
         if sweep is None:
             STATS["no_sweep"] += 1
@@ -410,9 +440,10 @@ def load_state():
             data = json.load(f)
             data.setdefault("oi", {})
             data.setdefault("sent", {})
+            data.setdefault("base_sent", {})
             return data
     except (FileNotFoundError, json.JSONDecodeError, OSError):
-        return {"oi": {}, "sent": {}}
+        return {"oi": {}, "sent": {}, "base_sent": {}}
 
 
 def save_state(state):
@@ -594,6 +625,219 @@ def telegram_send(message):
     return False
 
 
+# ---------------- BASE BREAK ----------------
+def detect_base_break(df, item):
+    """Flat 24-bar base, then the FIRST explosive candle closing above the base high.
+    No RSI cap and no distance-from-support cap (those would reject exactly this pattern)."""
+    n = BASE_BARS
+    if len(df) < n + 30:
+        return None
+    last, prev = df.iloc[-1], df.iloc[-2]
+    base = df.iloc[-(n + 1):-1]
+    base_high, base_low = float(base["high"].max()), float(base["low"].min())
+    close, open_ = float(last["close"]), float(last["open"])
+    if base_low <= 0 or close <= base_high:
+        return None
+    range_pct = (base_high - base_low) / base_low * 100.0
+    calm = not bool(((base["close"] - base["open"]).abs() > BASE_CALM_ATR * base["atr"]).any())
+    if range_pct > BASE_MAX_RANGE_PCT or not calm:
+        STATS["base_not_flat"] += 1
+        return None
+    prev_atr = safe_float(prev["atr"])
+    high, low = float(last["high"]), float(last["low"])
+    rng = max(high - low, 1e-12)
+    body = close - open_
+    close_pos = (close - low) / rng
+    if not (prev_atr > 0 and body >= BASE_MIN_BODY_ATR * prev_atr and close_pos >= BASE_MIN_CLOSE_POS):
+        STATS["base_weak_candle"] += 1
+        return None
+    move_pct = body / open_ * 100.0 if open_ > 0 else 0.0
+    if move_pct < BASE_MIN_MOVE_PCT:
+        STATS["base_small_move"] += 1
+        return None
+    rvol = safe_float(last["rvol"])
+    if rvol < BASE_MIN_RVOL:
+        STATS["base_low_rvol"] += 1
+        return None
+
+    atr_v = safe_float(last["atr"])
+    ema20 = safe_float(last["ema20"])
+    ts = df["ts"].to_numpy(dtype=float)
+    tp = ((df["high"] + df["low"] + df["close"]) / 3.0).to_numpy(dtype=float)
+    vol = df["volume"].to_numpy(dtype=float)
+    day_start = (int(ts[-1]) // 86_400_000) * 86_400_000
+    m = ts >= day_start
+    v_sum = vol[m].sum()
+    vwap = (tp[m] * vol[m]).sum() / v_sum if v_sum > 0 else np.nan
+    candle_ts = int(last["ts"])
+    return {
+        "symbol": item["symbol"], "turnover": item["turnover"], "change_24h": item["change_24h"],
+        "price": close, "base_high": base_high, "base_low": base_low, "base_range_pct": range_pct,
+        "move_pct": move_pct, "body_atr": body / prev_atr, "rvol": rvol, "rsi": safe_float(last["rsi"], 50.0),
+        "candle_ts": candle_ts,
+        "candle_time": datetime.fromtimestamp((candle_ts + H1) / 1000, tz=timezone.utc).strftime("%Y-%m-%d %H:%M"),
+        "hour_utc": int(((candle_ts + H1) // H1) % 24),
+        "upper_wick_pct": (high - max(open_, close)) / rng * 100.0,
+        "ext_ema20_atr": ((close - ema20) / atr_v) if (atr_v > 0 and ema20 > 0) else np.nan,
+        "dist_vwap_pct": ((close / vwap - 1) * 100.0) if (np.isfinite(vwap) and vwap > 0) else np.nan,
+        "above_vwap": int(np.isfinite(vwap) and close > vwap),
+    }
+
+
+def btc_context():
+    """BTC regime 0..3 = 1H/4H/1D close above EMA50 (same labels as HUNTER)."""
+    try:
+        score = 0
+        for bar, limit in (("1H", 100), ("4H", 100), ("1D", 120)):
+            d = get_candles("BTC-USDT-SWAP", bar, limit)
+            if d is None:
+                return {"score": None, "regime": "UNAVAILABLE"}
+            score += int(d["close"].iloc[-1] > ema(d["close"], 50).iloc[-1])
+        return {"score": score, "regime": {3: "BULLISH", 2: "MIXED-BULLISH", 1: "WEAK", 0: "BEARISH"}[score]}
+    except Exception as exc:
+        log.warning("BTC CONTEXT ERROR: %s", exc)
+        return {"score": None, "regime": "UNAVAILABLE"}
+
+
+def btc_status_text(regime):
+    return {
+        "BULLISH": "🟢 صعودی قوی (۳/۳)",
+        "MIXED-BULLISH": "🟡 صعودی ضعیف (۲/۳) - با احتیاط",
+        "WEAK": "🟠 ضعیف (۱/۳) - ریسک بالا",
+        "BEARISH": "🔴 نزولی (۰/۳) - ریسک بسیار بالا",
+    }.get(regime, "⚪ نامشخص")
+
+
+def build_base_message(sig, btc):
+    rvol = sig["rvol"]
+    rvol_text = f"{rvol:.1f}x" if rvol < 10 else f"{rvol:.0f}x"
+    ch = sig["change_24h"]
+    lines = [
+        "💥 <b>BASE BREAK</b> · انفجار از پایه",
+        f"<b>{sig['symbol'].replace('-USDT-SWAP', '')}</b>",
+        f"💰 <code>{format_price(sig['price'])}</code>  ({'🟢 +' if ch >= 0 else '🔴 '}{ch:.1f}% در ۲۴ ساعت)",
+        f"🚀 حرکت کندل: <b>+{sig['move_pct']:.1f}%</b> | حجم <b>{rvol_text}</b> | RSI <b>{sig['rsi']:.1f}</b>",
+        f"🧱 پایه ۲۴ ساعته: دامنه <b>{sig['base_range_pct']:.1f}%</b> | سقف پایه (سطح ریتست): <code>{format_price(sig['base_high'])}</code>",
+        f"₿ <b>وضعیت بیت‌کوین:</b> {btc_status_text(btc.get('regime'))}",
+    ]
+    if sig["move_pct"] > BASE_LATE_MOVE_PCT:
+        lines.append("⚠️ حرکت کندل بزرگ است؛ ورود دیر و ریسک برگشت بالا")
+    return "\n".join(lines)
+
+
+def load_base_csv():
+    if not os.path.exists(BASE_CSV_FILE):
+        return pd.DataFrame(columns=BASE_COLUMNS)
+    try:
+        df = pd.read_csv(BASE_CSV_FILE, encoding="utf-8-sig")
+    except Exception as exc:
+        log.warning("BASE CSV READ ERROR: %s", exc)
+        return pd.DataFrame(columns=BASE_COLUMNS)
+    for col in BASE_COLUMNS:
+        if col not in df.columns:
+            df[col] = np.nan
+    return df[BASE_COLUMNS]
+
+
+def save_base_csv(df):
+    tmp = BASE_CSV_FILE + ".tmp"
+    df[BASE_COLUMNS].to_csv(tmp, index=False, encoding="utf-8-sig")
+    os.replace(tmp, BASE_CSV_FILE)
+
+
+def base_csv_row(sig, delivery, btc, n_hour):
+    def r(v, d):
+        return round(float(v), d) if v is not None and np.isfinite(v) else ""
+    return {
+        "logged_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+        "symbol": sig["symbol"], "candle_ts": sig["candle_ts"], "candle_time": sig["candle_time"],
+        "price": sig["price"], "base_high": sig["base_high"], "base_low": sig["base_low"],
+        "base_range_pct": r(sig["base_range_pct"], 2), "move_pct": r(sig["move_pct"], 2),
+        "body_atr": r(sig["body_atr"], 2), "rvol": r(sig["rvol"], 2), "rsi": r(sig["rsi"], 1),
+        "change_24h": r(sig["change_24h"], 2), "turnover_24h": round(sig["turnover"]),
+        "btc_score": ("" if btc.get("score") is None else btc["score"]), "hour_utc": sig["hour_utc"],
+        "upper_wick_pct": r(sig["upper_wick_pct"], 1), "ext_ema20_atr": r(sig["ext_ema20_atr"], 2),
+        "dist_vwap_pct": r(sig["dist_vwap_pct"], 2), "above_vwap": sig["above_vwap"],
+        "n_signals_hour": n_hour, "delivery": delivery, "status": "pending", "bars_tracked": 0,
+        "r1h": np.nan, "r4h": np.nan, "r24h": np.nan, "r72h": np.nan, "mfe": np.nan, "mae": np.nan,
+    }
+
+
+def evaluate_base_outcome(row, bars):
+    entry = float(row["price"])
+    bars = bars.iloc[:TRACK_BARS]
+    n = len(bars)
+    out = {"bars_tracked": n}
+    if n == 0:
+        return out
+    closes = bars["close"].to_numpy()
+    for k, name in ((1, "r1h"), (4, "r4h"), (24, "r24h"), (72, "r72h")):
+        out[name] = round((closes[k - 1] / entry - 1) * 100, 2) if n >= k else np.nan
+    out["mfe"] = round((bars["high"].max() / entry - 1) * 100, 2)
+    out["mae"] = round((bars["low"].min() / entry - 1) * 100, 2)
+    return out
+
+
+def update_base_outcomes(df):
+    if df.empty:
+        return df
+    pending = df[(df["status"] == "pending") & (df["delivery"].isin(["SENT", "DRY"]))]
+    cache = {}
+    for idx, row in pending.iterrows():
+        sym = row["symbol"]
+        try:
+            if sym not in cache:
+                cache[sym] = get_candles(sym, "1H", 100)
+            candles = cache[sym]
+            if candles is None:
+                continue
+            ts = int(row["candle_ts"])
+            age_bars = (utc_now_ms() - ts) // H1
+            after = candles[candles["ts"] > ts]
+            if age_bars > 95 and len(after) < TRACK_BARS:
+                df.at[idx, "status"] = "expired"
+                continue
+            res = evaluate_base_outcome(row, after)
+            for k, v in res.items():
+                df.at[idx, k] = v
+            if res.get("bars_tracked", 0) >= TRACK_BARS:
+                df.at[idx, "status"] = "done"
+        except Exception as exc:
+            log.warning("BASE OUTCOME ERROR | %s | %s", sym, exc)
+    return df
+
+
+def process_base_break(state, expected_ts):
+    """Returns (found, sent). Independent of the SMC flow: any failure here is contained."""
+    found = sent = 0
+    try:
+        base_df = load_base_csv()
+        cands = sorted(BASE_CANDIDATES, key=lambda x: x["move_pct"], reverse=True)
+        base_sent = state["base_sent"]
+        fresh = [c for c in cands if (int(c["candle_ts"]) - int(safe_float(base_sent.get(c["symbol"], 0)))) >= BASE_COOLDOWN_BARS * H1]
+        found = len(fresh)
+        if fresh:
+            btc = btc_context()
+            rows = []
+            for sig in fresh:
+                delivery = "DRY" if BASE_DRY_RUN else ("SENT" if telegram_send(build_base_message(sig, btc)) else "FAILED")
+                rows.append(base_csv_row(sig, delivery, btc, found))
+                if delivery in ("SENT", "DRY"):
+                    sent += 1
+                    base_sent[sig["symbol"]] = str(sig["candle_ts"])
+                    log.info("BASE %s: %s | move=%.1f%% | rvol=%.1f", delivery, sig["symbol"], sig["move_pct"], sig["rvol"])
+                time.sleep(0.3)
+            base_df = pd.concat([base_df, pd.DataFrame(rows, columns=BASE_COLUMNS)], ignore_index=True)
+        base_df = update_base_outcomes(base_df)
+        if len(base_df) or os.path.exists(BASE_CSV_FILE):
+            save_base_csv(base_df)
+        cutoff = expected_ts - 3 * 24 * H1
+        state["base_sent"] = {s: k for s, k in base_sent.items() if safe_float(k) >= cutoff}
+    except Exception as exc:
+        log.warning("BASE PROCESS ERROR: %s", exc)
+    return found, sent
+
+
 # ---------------- main ----------------
 def fetch_open_interest():
     """One bulk call for every SWAP: {instId: contracts}."""
@@ -661,6 +905,8 @@ def main():
     if len(df) or os.path.exists(CSV_FILE):
         save_csv(df)
 
+    base_found, base_sent_n = (process_base_break(state, expected_ts) if BASE_ENABLED else (0, 0))
+
     now_ms = utc_now_ms()
     state["oi"] = {s: {"v": v, "t": now_ms} for s, v in oi_now.items() if v > 0}
     cutoff = expected_ts - 3 * 24 * H1
@@ -675,6 +921,7 @@ def main():
             f"📡 <b>{VERSION}</b> ({elapsed:.0f}s)\n"
             f"🔍 {analyzed}/{len(universe)} | 📨 {sent} | ♻️ {dup} | ❌ {failed}\n"
             f"🕒 lag {lag_min:.1f} دقیقه"
+            + (f"\n💥 BASE: {base_found} | 📨 {base_sent_n}" if BASE_ENABLED else "")
         )
 
 
