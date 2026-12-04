@@ -1,16 +1,16 @@
-name: PUMP HUNTER AUTO SCAN
+name: OKX HUNTER + FAKE BREAKOUT AUTO SCAN
 
 on:
   workflow_dispatch:
   schedule:
-    - cron: "5 * * * *"
+    - cron: "5 * * * *" # هر ساعت، ۵ دقیقه بعد از بسته شدن کندل
 
 permissions:
   contents: write
 
 # جلوگیری از اجرای هم‌زمان دو اسکن
 concurrency:
-  group: pump-hunter-auto-scan
+  group: okx-hunter-fake-breakout-scan
   cancel-in-progress: false
 
 jobs:
@@ -54,10 +54,14 @@ jobs:
           fi
 
       # RUN SCANNER
-      - name: Run PUMP HUNTER scanner
+      - name: Run OKX HUNTER + FAKE BREAKOUT scanner
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          # HUNT_MODE و MIN_STRENGTH_TO_SEND در کد مقدار پیش‌فرض دارند
+          # اگر می‌خواهید تنظیمات خاصی برای FAKE_BREAKOUT اضافه کنید، اینجا تعریف کنید:
+          # FB_MIN_RVOL: "1.5"
+          # FB_MIN_BODY_ATR: "0.5"
         run: python scanner.py
 
       # UPLOAD DIAGNOSTICS
@@ -65,7 +69,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: pump-hunter-diagnostics
+          name: okx-hunter-fake-breakout-diagnostics
           path: diagnostics.csv
           if-no-files-found: ignore
           retention-days: 14
@@ -90,7 +94,7 @@ jobs:
           fi
 
           if ! git diff --cached --quiet; then
-            git commit -m "Update pump hunter scanner data"
+            git commit -m "Update OKX HUNTER + FAKE BREAKOUT scanner data"
 
             for i in 1 2 3; do
               git pull --rebase --autostash origin main && git push origin HEAD:main && break
