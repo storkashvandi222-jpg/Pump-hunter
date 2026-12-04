@@ -21,7 +21,7 @@ import pandas as pd
 # sending Telegram messages.
 # ============================================================
 
-VERSION = "SMC HUNTER V3 + BASE BREAK + FVG"
+VERSION = "SMC HUNTER V3.1 + BASE BREAK + FVG"
 BASE_URL = "https://www.okx.com"
 
 # ---------------- configuration ----------------
@@ -45,6 +45,7 @@ MAX_SCORE = 6
 
 SL_ATR_BUFFER = 0.20
 MAX_SL_PCT = 0.08
+ALLOW_WIDE_STOP = os.getenv("ALLOW_WIDE_STOP", "1").strip() == "1"   # 1 = send signals whose structural stop is > MAX_SL_PCT with a warning; 0 = skip them (old behaviour)
 TP1_R = 1.5
 TP2_R = 3.0
 OI_RISE_PCT = float(os.getenv("OI_RISE_PCT", "0.5"))
@@ -90,6 +91,7 @@ CSV_COLUMNS = [
     "nth_today", "delivery", "status", "bars_tracked", "r1h", "r4h", "r24h", "r72h",
     "mfe", "mae", "first_hit",
     "fvg_bottom", "fvg_top", "fvg_dist_pct", "fvg_bars_ago", "fvg_touched", "fvg_retest", "fvg_retest_bar",
+    "wide_stop",
 ]
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
@@ -383,9 +385,12 @@ def analyze_symbol(item, expected_ts, oi_now, state, expected_close_ms):
         entry = float(last["close"])
         stop = float(sweep["sweep_low"]) - SL_ATR_BUFFER * atr_v
         risk = entry - stop
-        if risk <= 0 or risk / entry > MAX_SL_PCT:
+        wide_stop = bool(risk > 0 and risk / entry > MAX_SL_PCT)
+        if risk <= 0 or (wide_stop and not ALLOW_WIDE_STOP):
             STATS["stop_too_far"] += 1          # structural stop too wide: skip, do not clamp
             return None
+        if wide_stop:
+            STATS["wide_stop_allowed"] += 1     # sent with a warning; flagged in the CSV
 
         df4 = get_candles(sym, "4H", 100)
         if df4 is None:
@@ -434,6 +439,7 @@ def analyze_symbol(item, expected_ts, oi_now, state, expected_close_ms):
             "candle_time": datetime.fromtimestamp((candle_ts + H1) / 1000, tz=timezone.utc).strftime("%Y-%m-%d %H:%M"),
             "above50_4h": above50,
             "fvg": find_fvg(df1, entry),
+            "wide_stop": wide_stop,
         }
     except Exception as exc:
         STATS["exception"] += 1
@@ -503,6 +509,7 @@ def csv_row(sig, delivery, nth):
         "change_24h": round(sig["change_24h"], 2), "nth_today": nth, "delivery": delivery,
         "status": "pending", "bars_tracked": 0, "r1h": np.nan, "r4h": np.nan, "r24h": np.nan,
         "r72h": np.nan, "mfe": np.nan, "mae": np.nan, "first_hit": "",
+        "wide_stop": int(bool(sig.get("wide_stop"))),
         **fvg_fields(sig),
     }
 
@@ -661,6 +668,8 @@ def build_message(sig, nth):
         fvg_line(sig.get("fvg")),
         f"🛑 حد ضرر: <code>{format_price(sig['stop'])}</code> ({sl_pct:.1f}%)",
     ]
+    if sig.get("wide_stop"):
+        lines.append(f"⚠️ حد ضرر ساختاری دور ({abs(sl_pct):.0f}٪)؛ ورود دیر و ریسک برگشت بالا")
     return "\n".join(lines)
 
 
