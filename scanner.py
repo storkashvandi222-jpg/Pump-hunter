@@ -10,11 +10,11 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 # =========================================================
-# OKX HUNTER ONLY PRO V25.9
+# OKX HUNTER + FAKE BREAKOUT PRO V26.0
 # OKX USDT PERPETUAL | LONG ONLY
 # =========================================================
 
-VERSION = "OKX HUNTER ONLY PRO V25.9"
+VERSION = "OKX HUNTER + FAKE BREAKOUT PRO V26.0"
 OKX_BASE = "https://www.okx.com"
 
 HUNT_MODE = os.getenv("HUNT_MODE", "1").strip() == "1"
@@ -91,6 +91,16 @@ HUNTER_SQUEEZE_BARS = int(os.getenv("HUNTER_SQUEEZE_BARS", "10"))
 HUNTER_NEED_TREND = os.getenv("HUNTER_NEED_TREND", "0").strip() == "1"
 
 # =========================================================
+# FAKE BREAKOUT SETTINGS (NEW)
+# =========================================================
+
+FB_MIN_RVOL = 1.5
+FB_MIN_BODY_ATR = 0.5
+FB_MIN_CLOSE_POS = 0.6
+FB_SWEEP_LOOKBACK = 20
+FB_SQUEEZE_BARS = 10
+
+# =========================================================
 # BTC / RELATIVE STRENGTH
 # =========================================================
 
@@ -137,8 +147,6 @@ LOG_COLUMNS = [
     "status", "delivery", "candle_time", "scan_lag_s", "tag", "inst_category"
 ]
 
-# V25.9: DATA-ONLY columns. They are written to the CSV for later analysis
-# and are NOT used by any signal rule or by the Telegram message.
 EXTRA_LOG_COLUMNS = [
     "dist_resist_R", "upper_wick_pct", "ext_ema20_atr", "body_atr",
     "oi_chg_1h", "oi_chg_4h", "funding", "hour_utc",
@@ -151,7 +159,7 @@ LOG_COLUMNS = LOG_COLUMNS + EXTRA_LOG_COLUMNS + ["turnover_24h", "n_signals_hour
 # =========================================================
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
-logger = logging.getLogger("OKX_HUNTER_ONLY")
+logger = logging.getLogger("OKX_HUNTER_FB")
 
 # =========================================================
 # TELEGRAM
@@ -165,7 +173,7 @@ TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "").strip()
 # =========================================================
 
 SESSION = requests.Session()
-SESSION.headers.update({"User-Agent": "PumpHunterOKX/25.8", "Accept": "application/json"})
+SESSION.headers.update({"User-Agent": "PumpHunterOKX/26.0", "Accept": "application/json"})
 
 WAIT_FOR_CANDLE_SEC = int(os.getenv("WAIT_FOR_CANDLE_SEC", "150"))
 SCAN_REF_MS = None
@@ -699,15 +707,44 @@ def analyze_signal(df_1h, df_4h, df_1d, btc):
         ("BTC_SOFT", strong_btc_ok)
     ])
 
+    # =====================================================
+    # 2. FAKE BREAKOUT HUNTER SIGNAL (NEW)
+    # =====================================================
+    fb_signal = False
+    if not hunter_signal:  # فقط اگر HUNTER سیگنال نده، FB بررسی می‌شه
+        fb_squeeze = bool(recent_compression)
+        fb_sweep = bool(last_sweep_idx >= 0 and (last_idx - last_sweep_idx) <= FB_SWEEP_LOOKBACK)
+        fb_sweep_level = safe_float(last["sweep_low"], np.nan)
+        fb_rejection = bool(np.isfinite(fb_sweep_level) and price > fb_sweep_level * 1.005)
+        fb_body = abs(price - safe_float(last["open"]))
+        fb_body_atr = fb_body / atr_value if atr_value > 0 else 0
+        fb_strong_body = fb_body_atr >= FB_MIN_BODY_ATR
+        fb_close_pos = close_pos >= FB_MIN_CLOSE_POS
+        fb_volume = rvol >= FB_MIN_RVOL
+        fb_trend = price > safe_float(last["ema50"])
+        fb_bullish = bullish
+
+        fb_signal = run_gates(diag, "FAKE_BREAKOUT", [
+            ("SQUEEZE", fb_squeeze),
+            ("SWEEP", fb_sweep),
+            ("REJECTION", fb_rejection),
+            ("STRONG_BODY", fb_strong_body),
+            ("CLOSE_POS", fb_close_pos),
+            ("VOLUME", fb_volume),
+            ("TREND", fb_trend),
+            ("BULLISH", fb_bullish),
+        ])
+
     signals = []
     if hunter_signal: signals.append("HUNTER")
+    if fb_signal: signals.append("FAKE_BREAKOUT")
 
     max_risk = price * MAX_SL_PCT
     risk = min(atr_value * SL_ATR_MULT, max_risk) if atr_value > 0 else max_risk
     stop_loss = price - risk
     target_1 = price + risk * TP1_R
     target_2 = price + risk * TP2_R
-    extra = compute_extra_metrics(df_1h, price, atr_value, risk, body_atr_mult) if hunter_signal else {}
+    extra = compute_extra_metrics(df_1h, price, atr_value, risk, body_atr_mult) if signals else {}
 
     return {
         "price": price, "candle_ts": int(last["timestamp"]), "rsi": rsi_value, "rvol": rvol,
@@ -741,7 +778,6 @@ def compute_extra_metrics(df, price, atr_value, risk, body_atr_mult):
         ema20 = safe_float(last["ema20"])
         out["ext_ema20_atr"] = round((price - ema20) / atr_value, 2) if (atr_value > 0 and ema20 > 0) else ""
 
-        # nearest resistance above price: swing highs (3 bars each side) of the last 200 bars + highs of the 3 bars before the signal bar
         highs = df["high"].to_numpy(dtype=float)[-201:-1]
         w, cands = 3, []
         for i in range(w, len(highs) - w):
@@ -782,7 +818,7 @@ def fetch_derivative_context(symbol):
         logger.warning("FUNDING ERROR | %s | %s", symbol, exc)
     try:
         d = get_json(f"{OKX_BASE}/api/v5/rubik/stat/contracts/open-interest-history", {"instId": symbol, "period": "1H", "limit": "6"}, retries=2)
-        rows = rows_from_response(d)  # newest first: [ts, oi, oiCcy, oiUsd]
+        rows = rows_from_response(d)
         if rows and len(rows) >= 2:
             cur, p1 = safe_float(rows[0][1]), safe_float(rows[1][1])
             if cur > 0 and p1 > 0: out["oi_chg_1h"] = round((cur / p1 - 1) * 100.0, 2)
@@ -810,7 +846,7 @@ def backfill_scan_context(run_rows, breadth_pct):
 # =========================================================
 
 def calculate_signal_strength(result):
-    weights = {"HUNTER": 25}
+    weights = {"HUNTER": 25, "FAKE_BREAKOUT": 20}
     signals = result["signals"]
     score = sum(weights.get(s, 0) for s in signals)
     rvol, adx = safe_float(result["rvol"]), safe_float(result["adx"])
@@ -850,84 +886,48 @@ def format_price(value):
   return f"{value:.10f}".rstrip("0").rstrip(".")
 
 
-
-
-
-TAG_HIGH_QUALITY = "HQ"
-TAG_RSI_HIGH = "RSI75"
-TAG_LOW_VOL = "LOWVOL"
-TAG_STAR2 = "STAR2"
-TAG_FIRST = "FIRST"
-
-STRONG_SIGNALS = {"HUNTER"}
-
-
-def compute_tags(result):
-  signals = set(result.get("signals") or [])
-  rvol = safe_float(result.get("rvol"))
-  rsi = safe_float(result.get("rsi"))
-  strength = safe_float(result.get("strength"))
-  tags = []
-  is_hq = rvol >= 2.0 and 0 < rsi <= 75
-  if is_hq:
-    tags.append(TAG_HIGH_QUALITY)
-  if is_hq and signals & STRONG_SIGNALS and strength >= 60:
-    tags.append(TAG_STAR2)
-  if "history_24h" in result and not result.get("history_24h"):
-    tags.append(TAG_FIRST)
-  if rsi > 75:
-    tags.append(TAG_RSI_HIGH)
-  if 0 < rvol < 0.8:
-    tags.append(TAG_LOW_VOL)
-  return tags
+# =========================================================
+# TELEGRAM MESSAGE
+# =========================================================
 
 def build_telegram_message(symbol, result):
+    signals = result["signals"]
     strength = int(result["strength"])
-    
-    # حذف -USDT-SWAP از اسم سکه برای تمیزی
     clean_symbol = symbol.replace("-USDT-SWAP", "")
-    
-    # فرمت‌بندی حجم
+
     rvol = safe_float(result.get("rvol"))
     rvol_text = f"{rvol:.1f}x" if rvol < 10 else f"{rvol:.0f}x"
 
-    # تغییر قیمت ۲۴ ساعته
     change = safe_float(result.get("change_24h"))
     change_emoji = "🟢" if change >= 0 else "🔴"
     change_sign = "+" if change >= 0 else ""
-    
-    # وضعیت تایم‌فریم‌ها (4H و روزانه و هفتگی)
+
     tf_4h = "🟢" if result['bull_4h'] else "🔴"
     tf_1d = "🟢" if result['bull_1d'] else "🔴"
     tf_1w = "🟢" if result['bull_1w'] else "🔴"
-    
-    # فاصله تا حمایت
+
     dist_support = safe_float(result.get("dist_to_support_pct"), np.nan)
     dist_text = f"{dist_support:.1f}%" if np.isfinite(dist_support) else "N/A"
 
-    # محاسبه قیمت ورود و خروج (۵٪ پایین‌تر و ۵٪ بالاتر)
     entry_price = result['price'] * 0.95
     exit_price = result['price'] * 1.05
 
-    # هشدار وضعیت بیت‌کوین
     btc_regime = str(result.get("btc_regime", "UNAVAILABLE"))
-    if btc_regime == "BULLISH":
-        btc_status = "🟢 صعودی قوی (۳/۳) - شرایط عالی"
-    elif btc_regime == "MIXED-BULLISH":
-        btc_status = "🟡 صعودی ضعیف (۲/۳) - با احتیاط"
-    elif btc_regime == "WEAK":
-        btc_status = "🟠 ضعیف (۱/۳) - ریسک بالا"
-    elif btc_regime == "BEARISH":
-        btc_status = "🔴 نزولی (۰/۳) - ریسک بسیار بالا"
-    else:
-        btc_status = "⚪ نامشخص - داده‌ای موجود نیست"
+    if btc_regime == "BULLISH": btc_status = "🟢 صعودی قوی (۳/۳)"
+    elif btc_regime == "MIXED-BULLISH": btc_status = "🟡 صعودی ضعیف (۲/۳)"
+    elif btc_regime == "WEAK": btc_status = "🟠 ضعیف (۱/۳)"
+    elif btc_regime == "BEARISH": btc_status = "🔴 نزولی (۰/۳)"
+    else: btc_status = "⚪ نامشخص"
 
-    # هشدار ورود پول (NEW)
     money_flow = result.get("money_flow_status", "⚪ نامشخص")
 
-    # ساخت پیام نهایی
+    if "HUNTER" in signals:
+        header = "🏹 <b>HUNTER</b>"
+    else:
+        header = "🪤 <b>FAKE BREAKOUT</b>"
+
     lines = [
-        "🏹 <b>HUNTER</b>",
+        header,
         f"<b>{clean_symbol}</b>",
         f"💰 سیگنال: <code>{format_price(result['price'])}</code>",
         f"📊 حجم <b>{rvol_text}</b> | RSI <b>{result['rsi']:.1f}</b>",
@@ -943,8 +943,6 @@ def build_telegram_message(symbol, result):
     ]
 
     return "\n".join(lines)
-
-
 
 # =========================================================
 # TELEGRAM SEND
@@ -1286,30 +1284,20 @@ def write_diagnostics_csv(diag_counts, analyzed):
 
 def get_money_flow_warning(symbol):
     try:
-        # Funding rate
         funding_data = get_json(f"{OKX_BASE}/api/v5/public/funding-rate", {"instId": symbol}, retries=2)
         funding_rows = rows_from_response(funding_data)
         funding = safe_float(funding_rows[0].get("fundingRate")) if funding_rows else 0.0
-
-        # Open Interest change (1H)
         oi_data = get_json(f"{OKX_BASE}/api/v5/rubik/stat/contracts/open-interest-history", {"instId": symbol, "period": "1H", "limit": "2"}, retries=2)
         oi_rows = rows_from_response(oi_data)
         oi_chg = 0.0
         if oi_rows and len(oi_rows) >= 2:
             cur_oi = safe_float(oi_rows[0][1])
             prev_oi = safe_float(oi_rows[1][1])
-            if prev_oi > 0:
-                oi_chg = (cur_oi / prev_oi - 1) * 100.0
-
-        # تحلیل ساده
-        if oi_chg > 1.0 and funding < 0.0015:
-            return "✅ تایید شده (OI افزایشی + Funding نرمال)"
-        elif oi_chg > 1.0 and funding >= 0.0015:
-            return "⚠️ اشباع لانگ (OI افزایشی + Funding بالا)"
-        elif oi_chg < -1.0:
-            return "❌ خروج پول (OI کاهشی)"
-        else:
-            return "⚪ خنثی (تغییرات ناچیز)"
+            if prev_oi > 0: oi_chg = (cur_oi / prev_oi - 1) * 100.0
+        if oi_chg > 1.0 and funding < 0.0015: return "✅ تایید شده (OI افزایشی + Funding نرمال)"
+        elif oi_chg > 1.0 and funding >= 0.0015: return "⚠️ اشباع لانگ (OI افزایشی + Funding بالا)"
+        elif oi_chg < -1.0: return "❌ خروج پول (OI کاهشی)"
+        else: return "⚪ خنثی (تغییرات ناچیز)"
     except Exception as exc:
         logger.warning("MONEY FLOW ERROR | %s | %s", symbol, exc)
         return "⚪ نامشخص"
@@ -1390,6 +1378,7 @@ def main():
                 result["repeat_24h"] = count_signal_repeats_24h(symbol, signals)
                 result["repeat_price_info"] = calculate_repeat_price_changes(symbol, result)
                 result["history_24h"] = get_symbol_history_24h(symbol, safe_float(result["price"]))
+                result["money_flow_status"] = get_money_flow_warning(symbol)
                 message = build_telegram_message(symbol, result)
                 delivery_ok = send_telegram(message)
                 try: result["extra"].update(fetch_derivative_context(symbol))
