@@ -648,7 +648,8 @@ HC_STOP_ATR = 0.2
 
 # --- RANGE_SPRING (fake breakdown below a range, quick return) ---
 RS_RANGE_BARS = int(os.getenv("RS_RANGE_BARS", "20"))
-RS_MAX_WIDTH_ATR = float(os.getenv("RS_MAX_WIDTH_ATR", "6.0"))
+RS_MAX_WIDTH_ATR = float(os.getenv("RS_MAX_WIDTH_ATR", "4.0"))
+RS_MIN_RVOL = float(os.getenv("RS_MIN_RVOL", "1.5"))  # liquidity grab needs a volume spike
 RS_MIN_PIERCE_ATR = float(os.getenv("RS_MIN_PIERCE_ATR", "0.1"))
 RS_STOP_ATR = 0.2
 
@@ -721,6 +722,7 @@ def detect_half_candle(o, h, l, c, a, e50, rvol):
 
 def detect_range_spring(o, h, l, c, a, e50, rvol):
     last = len(c) - 1
+    if rvol < RS_MIN_RVOL: return None
     for k in (0, 1):
         sidx = last - k
         r_end, r_start = sidx, sidx - RS_RANGE_BARS
@@ -1368,6 +1370,7 @@ def upsert_log(symbol, result, delivery="sent"):
     matches = df.index[mask]
     if len(matches):
         idx = matches[-1]
+        df = df.astype(object)  # newer pandas rejects '' written into float columns
         preserve = ["r1h", "r4h", "r24h", "mfe", "mae", "status"]
         for col in LOG_COLUMNS:
             if col not in preserve: df.at[idx, col] = row[col]
