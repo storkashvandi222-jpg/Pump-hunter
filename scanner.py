@@ -693,7 +693,7 @@ def detect_brk_retest(o, h, l, c, a, e50, rvol):
         if l[last] <= rh + BR_TOUCH_ATR * atr_l and c[last] > rh and _cpos(h, l, c, last) >= 0.5:
             stop = min(l[last], rh) - BR_STOP_ATR * atr_l
             return {"level": rh, "zone_low": rh, "zone_high": rh + BR_TOUCH_ATR * atr_l, "stop": stop,
-                    "detail": f"رنج {BR_RANGE_BARS} کندلی | شکست {k} کندل قبل"}
+                    "detail": f"{BR_RANGE_BARS}-bar range | broke {k} bars ago"}
     return None
 
 
@@ -716,7 +716,7 @@ def detect_half_candle(o, h, l, c, a, e50, rvol):
         if l[last] <= mid + 0.1 * atr_l and c[last] > mid:
             stop = min(o[b], l[last]) - HC_STOP_ATR * atr_l
             return {"level": mid, "zone_low": mid - 0.1 * atr_l, "zone_high": mid + 0.1 * atr_l, "stop": stop,
-                    "detail": f"کندل خروج {k} کندل قبل | بدنه {(c[b] - o[b]) / atr_b:.1f} ATR"}
+                    "detail": f"exit candle {k} bars ago | body {(c[b] - o[b]) / atr_b:.1f} ATR"}
     return None
 
 
@@ -741,7 +741,7 @@ def detect_range_spring(o, h, l, c, a, e50, rvol):
             if not (c[last] > o[last] and c[last] > c[sidx] and _cpos(h, l, c, last) >= 0.5): continue
         stop = l[sidx] - RS_STOP_ATR * atr_s
         return {"level": rl, "zone_low": l[sidx], "zone_high": rl, "stop": stop,
-                "detail": f"شکست کاذب کف رنج {RS_RANGE_BARS} کندلی | عمق {(rl - l[sidx]) / atr_s:.1f} ATR"}
+                "detail": f"fake break of {RS_RANGE_BARS}-bar range low | depth {(rl - l[sidx]) / atr_s:.1f} ATR"}
     return None
 
 
@@ -764,7 +764,7 @@ def detect_node_pullback(o, h, l, c, a, e50, rvol):
         if l[last] <= nh + 0.2 * atr_l and c[last] >= nl and _cpos(h, l, c, last) >= 0.5:
             stop = nl - NP_STOP_ATR * atr_l
             return {"level": nh, "zone_low": nl, "zone_high": nh, "stop": stop,
-                    "detail": f"گره {NP_NODE_BARS} کندلی | {last - e} کندل پیش"}
+                    "detail": f"{NP_NODE_BARS}-bar node | {last - e} bars ago"}
     return None
 
 
@@ -791,7 +791,7 @@ def detect_asc_triangle(o, h, l, c, a, e50, rvol):
     if (c[last] - top) > 1.5 * atr: return None
     stop = ll[pl_idx[-1]] - AT_STOP_ATR * atr
     return {"level": top, "zone_low": top - tol, "zone_high": top + tol, "stop": stop,
-            "detail": f"{len(touches)} برخورد به سقف | کف‌های بالاتر"}
+            "detail": f"{len(touches)} touches on top | higher lows"}
 
 
 NEW_SETUP_DETECTORS = {
@@ -1100,10 +1100,19 @@ def format_price(value):
   if value <= 0:
     return "N/A"
   if value >= 1000:
-    return f"{value:,.2f}"
+    return f"{value:,.1f}"
   if value >= 1:
-    return f"{value:.5f}".rstrip("0").rstrip(".")
-  return f"{value:.10f}".rstrip("0").rstrip(".")
+    return f"{value:.4f}".rstrip("0").rstrip(".")
+  return f"{value:.4g}" if value >= 1e-4 else f"{value:.3e}"
+
+
+def mf_circle(text):
+    """Money flow display only: green = inflow confirmed, white = none. Logic untouched."""
+    t = str(text)
+    if t.startswith("✅"): return "🟢 Inflow"
+    if t.startswith("⚠️"): return "🟡 Overheated"
+    if t.startswith("❌"): return "🔴 Outflow"
+    return "⚪ None"
 
 
 # =========================================================
@@ -1124,15 +1133,15 @@ def build_new_setup_lines(symbol, result, names):
         det = (result.get("new_setups") or {}).get(name)
         if not info or not det: continue
         out += [
-            f"{info['emoji']} <b>{info['title']}</b> | {info['fa']}",
-            f"📍 ناحیه ورود: <code>{format_price(det['zone_low'])}</code> تا <code>{format_price(det['zone_high'])}</code>",
+            f"{info['emoji']} <b>{info['title']}</b>",
+            f"📍 Zone: <code>{format_price(det['zone_low'])}</code> – <code>{format_price(det['zone_high'])}</code>",
             f"📝 {det['detail']}",
             ""
         ]
     out += [
-        f"🛑 حد ضرر: <code>{format_price(stop)}</code> (−{stop_pct:.1f}%)",
-        f"🎯 هدف ۱: <code>{format_price(t1)}</code> (+{t1_pct:.1f}%) | 1.5R",
-        f"🎯 هدف ۲: <code>{format_price(t2)}</code> (+{t2_pct:.1f}%) | {TP2_R:g}R",
+        f"🛑 SL: <code>{format_price(stop)}</code> (−{stop_pct:.1f}%)",
+        f"🎯 TP1: <code>{format_price(t1)}</code> (+{t1_pct:.1f}%) | 1.5R",
+        f"🎯 TP2: <code>{format_price(t2)}</code> (+{t2_pct:.1f}%) | {TP2_R:g}R",
     ]
     return out
 
@@ -1146,24 +1155,24 @@ def build_new_setup_message(symbol, result, names):
     tf_1d = "🟢" if result["bull_1d"] else "🔴"
     tf_1w = "🟢" if result["bull_1w"] else "🔴"
     btc_regime = str(result.get("btc_regime", "UNAVAILABLE"))
-    btc_map = {"BULLISH": "🟢 صعودی قوی (۳/۳)", "MIXED-BULLISH": "🟡 صعودی ضعیف (۲/۳)",
-               "WEAK": "🟠 ضعیف (۱/۳)", "BEARISH": "🔴 نزولی (۰/۳)"}
-    btc_status = btc_map.get(btc_regime, "⚪ نامشخص")
-    money_flow = result.get("money_flow_status", "⚪ نامشخص")
+    btc_map = {"BULLISH": "🟢 Bullish (3/3)", "MIXED-BULLISH": "🟡 Mild bull (2/3)",
+               "WEAK": "🟠 Weak (1/3)", "BEARISH": "🔴 Bearish (0/3)"}
+    btc_status = btc_map.get(btc_regime, "⚪ N/A")
+    money_flow = mf_circle(result.get("money_flow_status", ""))
     first = NEW_SETUP_INFO[names[0]]
     lines = [
         f"{first['emoji']} <b>{' + '.join(NEW_SETUP_INFO[n]['title'] for n in names)}</b>",
-        f"<b>{clean_symbol}</b> | ۱ ساعته | لانگ",
-        f"💰 قیمت سیگنال: <code>{format_price(result['price'])}</code>",
+        f"<b>{clean_symbol}</b> | 1H | LONG",
+        f"💰 Price: <code>{format_price(result['price'])}</code>",
         ""
     ]
     lines += build_new_setup_lines(symbol, result, names)
     lines += [
         "",
-        f"📊 حجم <b>{rvol_text}</b> | RSI <b>{result['rsi']:.1f}</b> | قدرت <b>{strength}/100</b>",
-        f"📅 4H {tf_4h} | روزانه {tf_1d} | هفتگی {tf_1w}",
-        f"₿ بیت‌کوین: {btc_status}",
-        f"💰 ورود پول: {money_flow}",
+        f"📊 Vol <b>{rvol_text}</b> | RSI <b>{result['rsi']:.1f}</b> | Score <b>{strength}/100</b>",
+        f"📅 4H {tf_4h} | 1D {tf_1d} | 1W {tf_1w}",
+        f"₿ BTC: {btc_status}",
+        f"💵 Money flow: {money_flow}",
     ]
     return "\n".join(lines)
 
@@ -1194,13 +1203,13 @@ def build_telegram_message(symbol, result):
     exit_price = result['price'] * 1.05
 
     btc_regime = str(result.get("btc_regime", "UNAVAILABLE"))
-    if btc_regime == "BULLISH": btc_status = "🟢 صعودی قوی (۳/۳)"
-    elif btc_regime == "MIXED-BULLISH": btc_status = "🟡 صعودی ضعیف (۲/۳)"
-    elif btc_regime == "WEAK": btc_status = "🟠 ضعیف (۱/۳)"
-    elif btc_regime == "BEARISH": btc_status = "🔴 نزولی (۰/۳)"
-    else: btc_status = "⚪ نامشخص"
+    if btc_regime == "BULLISH": btc_status = "🟢 Bullish (3/3)"
+    elif btc_regime == "MIXED-BULLISH": btc_status = "🟡 Mild bull (2/3)"
+    elif btc_regime == "WEAK": btc_status = "🟠 Weak (1/3)"
+    elif btc_regime == "BEARISH": btc_status = "🔴 Bearish (0/3)"
+    else: btc_status = "⚪ N/A"
 
-    money_flow = result.get("money_flow_status", "⚪ نامشخص")
+    money_flow = mf_circle(result.get("money_flow_status", ""))
 
     if "HUNTER" in signals:
         header = "🏹 <b>HUNTER</b>"
@@ -1210,17 +1219,16 @@ def build_telegram_message(symbol, result):
     lines = [
         header,
         f"<b>{clean_symbol}</b>",
-        f"💰 سیگنال: <code>{format_price(result['price'])}</code>",
-        f"📊 حجم <b>{rvol_text}</b> | RSI <b>{result['rsi']:.1f}</b>",
-        f"💪 قدرت <b>{strength}/100</b>",
-        f"📅 4H {tf_4h} | روزانه {tf_1d} | هفتگی {tf_1w}",
-        f"🛡 فاصله تا حمایت: <b>{dist_text}</b>",
+        f"💰 Price: <code>{format_price(result['price'])}</code>",
+        f"📊 Vol <b>{rvol_text}</b> | RSI <b>{result['rsi']:.1f}</b> | Score <b>{strength}/100</b>",
+        f"📅 4H {tf_4h} | 1D {tf_1d} | 1W {tf_1w}",
+        f"🛡 Dist to support: <b>{dist_text}</b>",
         "",
-        f"₿ <b>وضعیت بیت‌کوین:</b> {btc_status}",
-        f"💰 <b>ورود پول:</b> {money_flow}",
+        f"₿ BTC: {btc_status}",
+        f"💵 Money flow: {money_flow}",
         "",
-        f"🟢 پیشنهاد ورود: <code>{format_price(entry_price)}</code> (۵٪ پایین‌تر)",
-        f"🔴 پیشنهاد خروج: <code>{format_price(exit_price)}</code> (۵٪ بالاتر)"
+        f"🟢 Entry: <code>{format_price(entry_price)}</code> (-5%)",
+        f"🔴 Exit: <code>{format_price(exit_price)}</code> (+5%)"
     ]
 
     if new_names:  # old + new signal on the same candle: append the new setup block
