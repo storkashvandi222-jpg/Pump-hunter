@@ -10,11 +10,11 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 # =========================================================
-# OKX HUNTER + FAKE BREAKOUT PRO V26.0
+# OKX HUNTER + FAKE BREAKOUT PRO V27.0
 # OKX USDT PERPETUAL | LONG ONLY
 # =========================================================
 
-VERSION = "OKX HUNTER + FAKE BREAKOUT PRO V26.0"
+VERSION = "OKX HUNTER + FAKE BREAKOUT PRO V27.0"
 OKX_BASE = "https://www.okx.com"
 
 HUNT_MODE = os.getenv("HUNT_MODE", "1").strip() == "1"
@@ -173,7 +173,7 @@ TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "").strip()
 # =========================================================
 
 SESSION = requests.Session()
-SESSION.headers.update({"User-Agent": "PumpHunterOKX/26.0", "Accept": "application/json"})
+SESSION.headers.update({"User-Agent": "PumpHunterOKX/27.0", "Accept": "application/json"})
 
 WAIT_FOR_CANDLE_SEC = int(os.getenv("WAIT_FOR_CANDLE_SEC", "150"))
 SCAN_REF_MS = None
