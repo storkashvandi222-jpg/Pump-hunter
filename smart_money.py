@@ -11,7 +11,7 @@ import numpy as np
 import pandas as pd
 
 # ============================================================
-# SMC HUNTER V3 - OKX USDT PERPETUAL LONG SCANNER
+# SMC HUNTER V3.2 - OKX USDT PERPETUAL LONG SCANNER
 # Main TF: 1H | Confirmation TF: 4H, 1D
 # Logic: Liquidity Sweep -> CHoCH -> candle/volume/RSI/4H gates
 #        -> optional-quality score -> compact Telegram message
@@ -21,7 +21,7 @@ import pandas as pd
 # sending Telegram messages.
 # ============================================================
 
-VERSION = "SMC HUNTER V3.1 + BASE BREAK + FVG"
+VERSION = "SMC HUNTER V3.2 + BASE BREAK + FVG"
 BASE_URL = "https://www.okx.com"
 
 # ---------------- configuration ----------------
@@ -40,33 +40,31 @@ MIN_RVOL = float(os.getenv("MIN_RVOL", "1.5"))
 MIN_BODY_ATR = float(os.getenv("MIN_BODY_ATR", "0.5"))
 MIN_CLOSE_POS = float(os.getenv("MIN_CLOSE_POS", "0.60"))
 RSI_MIN, RSI_MAX = 40.0, 75.0
-MIN_SCORE = int(os.getenv("SMC_MIN_SCORE", "2"))   # score is 0..6 (optional factors only)
+MIN_SCORE = int(os.getenv("SMC_MIN_SCORE", "2"))
 MAX_SCORE = 6
 
 SL_ATR_BUFFER = 0.20
 MAX_SL_PCT = 0.08
-ALLOW_WIDE_STOP = os.getenv("ALLOW_WIDE_STOP", "1").strip() == "1"   # 1 = send signals whose structural stop is > MAX_SL_PCT with a warning; 0 = skip them (old behaviour)
+ALLOW_WIDE_STOP = os.getenv("ALLOW_WIDE_STOP", "1").strip() == "1"
 TP1_R = 1.5
 TP2_R = 3.0
 OI_RISE_PCT = float(os.getenv("OI_RISE_PCT", "0.5"))
 TRACK_BARS = 72
 
-# ---- BASE BREAK (flat base -> explosive breakout). No SL/TP by design. ----
 BASE_ENABLED = os.getenv("BASE_ENABLED", "1").strip() == "1"
 BASE_DRY_RUN = DRY_RUN or os.getenv("BASE_DRY_RUN", "0").strip() == "1"
 BASE_BARS = int(os.getenv("BASE_BARS", "24"))
 BASE_MAX_RANGE_PCT = float(os.getenv("BASE_MAX_RANGE_PCT", "6.0"))
-BASE_CALM_ATR = float(os.getenv("BASE_CALM_ATR", "2.0"))        # no base candle with body > 2 ATR
+BASE_CALM_ATR = float(os.getenv("BASE_CALM_ATR", "2.0"))
 BASE_MIN_BODY_ATR = float(os.getenv("BASE_MIN_BODY_ATR", "3.0"))
-BASE_MIN_MOVE_PCT = float(os.getenv("BASE_MIN_MOVE_PCT", "4.0"))  # signal candle body >= 4% of open
+BASE_MIN_MOVE_PCT = float(os.getenv("BASE_MIN_MOVE_PCT", "4.0"))
 BASE_MIN_RVOL = float(os.getenv("BASE_MIN_RVOL", "3.0"))
 BASE_MIN_CLOSE_POS = 0.70
-BASE_LATE_MOVE_PCT = 15.0   # message warning only
+BASE_LATE_MOVE_PCT = 15.0
 BASE_COOLDOWN_BARS = 24
 
-# ---- FVG (display + log only; never used in any signal rule) ----
 FVG_LOOKBACK = 30
-FVG_MIN_PCT = 0.10      # ignore gaps smaller than 0.10% of price
+FVG_MIN_PCT = 0.10
 FVG_COLUMNS = ["fvg_bottom", "fvg_top", "fvg_dist_pct", "fvg_bars_ago", "fvg_touched", "fvg_retest", "fvg_retest_bar"]
 
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
@@ -107,15 +105,14 @@ EXCLUDED_NON_CRYPTO_BASES = {
     "WTI", "BRENT", "OIL", "CRUDE", "USOIL", "UKOIL", "XTI", "XBR", "NATGAS", "NG", "GAS", "LNG",
     "AAPL", "TSLA", "NVDA", "MSFT", "AMZN", "META", "GOOGL", "GOOG", "NFLX", "COIN", "MSTR",
     "AMD", "INTC", "ORCL", "IBM", "CRM", "AVGO", "QCOM", "MU", "ADBE", "CSCO", "PYPL", "SHOP",
-    "UBER", "ABNB", "DIS", "NKE", "BA", "JPM", "BAC", "WFC", "C", "GS", "MS", "V", "MA", "XOM",
-    "CVX", "PFE", "MRNA", "JNJ", "LLY", "UNH", "COST", "WMT", "KO", "PEP", "MCD", "SBUX", "T",
-    "VZ", "F", "GM", "CAT", "GE", "PLTR", "SNOW", "PANW", "CRWD", "ARM", "SMCI", "DELL", "SPX",
-    "SP500", "NDX", "NASDAQ", "DJI", "DJIA", "US30", "US500", "US100", "DAX", "FTSE", "NIKKEI",
-    "HSI", "XAU", "XAG", "SPCX",
+    "UBER", "ABNB", "DIS", "NKE", "BA", "JPM", "BAC", "WFC", "C", "GS", "MS", "V", "MA",
+    "XOM", "CVX", "PFE", "MRNA", "JNJ", "LLY", "UNH", "COST", "WMT", "KO", "PEP", "MCD",
+    "SBUX", "T", "VZ", "F", "GM", "CAT", "GE", "PLTR", "SNOW", "PANW", "CRWD", "ARM",
+    "SMCI", "DELL", "SPX", "SP500", "NDX", "NASDAQ", "DJI", "DJIA", "US30", "US500",
+    "US100", "DAX", "FTSE", "NIKKEI", "HSI", "XAU", "XAG", "SPCX",
 }
 
 
-# ---------------- helpers ----------------
 def safe_float(value, default=0.0):
     try:
         result = float(value)
@@ -168,7 +165,6 @@ def get_universe():
             continue
         if inst.get("settleCcy") != "USDT":
             continue
-        # instCategory 3-6 = stocks / commodities / forex / bonds: not crypto
         if str(inst.get("instCategory", "") or "") in ("3", "4", "5", "6"):
             STATS["non_crypto_category"] += 1
             continue
@@ -190,25 +186,21 @@ def get_candles(inst_id, bar, limit):
     raw = okx_get("/api/v5/market/candles", {"instId": inst_id, "bar": bar, "limit": str(limit)})
     if not raw:
         return None
-    raw = list(reversed(raw))                      # chronological
+    raw = list(reversed(raw))
     rows = []
     for r in raw:
-        if len(r) < 9 or str(r[8]) != "1":         # confirmed candles only
+        if len(r) < 9 or str(r[8]) != "1":
             continue
-        rows.append({
-            "ts": int(safe_float(r[0])), "open": safe_float(r[1]), "high": safe_float(r[2]),
-            "low": safe_float(r[3]), "close": safe_float(r[4]), "volume": safe_float(r[5]),
-        })
+        rows.append({"ts": int(safe_float(r[0])), "open": safe_float(r[1]), "high": safe_float(r[2]), "low": safe_float(r[3]), "close": safe_float(r[4]), "volume": safe_float(r[5])})
     if len(rows) < 40:
         return None
     return pd.DataFrame(rows).reset_index(drop=True)
 
 
 def wait_for_candle_close(max_wait=WAIT_FOR_CANDLE_SEC):
-    """Return the open timestamp (ms) of the newest 1H candle that must be closed now."""
     now = utc_now_ms()
     to_boundary = H1 - (now % H1)
-    if to_boundary <= 180_000:                      # started just before the hour: wait for it
+    if to_boundary <= 180_000:
         expected_close = (now // H1) * H1 + H1
         extra_wait = to_boundary / 1000.0
     else:
@@ -235,7 +227,6 @@ def wait_for_candle_close(max_wait=WAIT_FOR_CANDLE_SEC):
     return expected_ts - H1
 
 
-# ---------------- indicators ----------------
 def ema(series, period):
     return series.ewm(span=period, adjust=False).mean()
 
@@ -252,8 +243,7 @@ def rsi(series, period=14):
 
 def atr(df, period=14):
     prev_close = df["close"].shift(1)
-    tr = pd.concat([df["high"] - df["low"], (df["high"] - prev_close).abs(),
-                    (df["low"] - prev_close).abs()], axis=1).max(axis=1)
+    tr = pd.concat([df["high"] - df["low"], (df["high"] - prev_close).abs(), (df["low"] - prev_close).abs()], axis=1).max(axis=1)
     return tr.ewm(alpha=1 / period, min_periods=period, adjust=False).mean()
 
 
@@ -268,14 +258,12 @@ def add_indicators(df):
 
 
 def weekly_bull(df_1d, expected_close_ms):
-    """Last COMPLETED weekly close above weekly EMA10."""
     try:
         if df_1d is None or len(df_1d) < 60:
             return False
         w = df_1d.copy()
         w.index = pd.to_datetime(w["ts"], unit="ms", utc=True)
-        weekly = w.resample("W-SUN").agg({"open": "first", "high": "max", "low": "min",
-                                          "close": "last", "volume": "sum"}).dropna()
+        weekly = w.resample("W-SUN").agg({"open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"}).dropna()
         now_ts = pd.Timestamp(expected_close_ms, unit="ms", tz="UTC")
         current_week = pd.Series([0], index=[now_ts]).resample("W-SUN").max().index[-1]
         weekly = weekly[weekly.index < current_week]
@@ -287,11 +275,7 @@ def weekly_bull(df_1d, expected_close_ms):
         return False
 
 
-# ---------------- SMC logic ----------------
 def find_recent_sweep(df, max_bars=SWEEP_BARS):
-    """Most recent bullish sweep in the last max_bars + current candle: wick below the prior
-    20-bar low, close back above it, bullish candle closing in the upper half. A sweep is
-    discarded if price has since made a lower low than the sweep low (setup already failed)."""
     last_idx = len(df) - 1
     first_idx = max(SWEEP_LOOKBACK, last_idx - max_bars)
     for i in range(last_idx, first_idx - 1, -1):
@@ -311,7 +295,6 @@ def find_recent_sweep(df, max_bars=SWEEP_BARS):
 
 
 def detect_choch(df):
-    """Fresh close above the prior 10-bar structure high (previous candle had not closed above)."""
     if len(df) < 20:
         return None
     last, prev = df.iloc[-1], df.iloc[-2]
@@ -329,8 +312,7 @@ def htf_4h_score(df4):
     last, prev = df4.iloc[-1], df4.iloc[-2]
     above50 = bool(last["close"] > last["ema50"])
     score = int(above50)
-    if above50 and (last["ema20"] > last["ema50"] or
-                    (last["close"] > prev["close"] and last["ema20"] >= prev["ema20"])):
+    if above50 and (last["ema20"] > last["ema50"] or (last["close"] > prev["close"] and last["ema20"] >= prev["ema20"])):
         score += 1
     return score, above50
 
@@ -387,10 +369,10 @@ def analyze_symbol(item, expected_ts, oi_now, state, expected_close_ms):
         risk = entry - stop
         wide_stop = bool(risk > 0 and risk / entry > MAX_SL_PCT)
         if risk <= 0 or (wide_stop and not ALLOW_WIDE_STOP):
-            STATS["stop_too_far"] += 1          # structural stop too wide: skip, do not clamp
+            STATS["stop_too_far"] += 1
             return None
         if wide_stop:
-            STATS["wide_stop_allowed"] += 1     # sent with a warning; flagged in the CSV
+            STATS["wide_stop_allowed"] += 1
 
         df4 = get_candles(sym, "4H", 100)
         if df4 is None:
@@ -403,8 +385,7 @@ def analyze_symbol(item, expected_ts, oi_now, state, expected_close_ms):
             return None
 
         df1d = get_candles(sym, "1D", 120)
-        daily_bull = bool(df1d is not None and
-                          df1d["close"].iloc[-1] > ema(df1d["close"], 50).iloc[-1])
+        daily_bull = bool(df1d is not None and df1d["close"].iloc[-1] > ema(df1d["close"], 50).iloc[-1])
         weekly = weekly_bull(df1d, expected_close_ms)
 
         oi_val = oi_now.get(sym)
@@ -447,7 +428,6 @@ def analyze_symbol(item, expected_ts, oi_now, state, expected_close_ms):
         return None
 
 
-# ---------------- state / csv ----------------
 def load_state():
     try:
         with open(STATE_FILE, "r", encoding="utf-8") as f:
@@ -514,9 +494,7 @@ def csv_row(sig, delivery, nth):
     }
 
 
-# ---------------- outcome tracking ----------------
 def evaluate_outcome(row, bars):
-    """bars = DataFrame of confirmed 1H candles strictly after the signal candle (chronological)."""
     entry, stop = float(row["price"]), float(row["stop"])
     tp1, tp2 = float(row["tp1"]), float(row["tp2"])
     bars = bars.iloc[:TRACK_BARS]
@@ -532,7 +510,7 @@ def evaluate_outcome(row, bars):
     out.update(fvg_retest_fields(row, bars))
     first_hit = ""
     for _, b in bars.iterrows():
-        if b["low"] <= stop:                       # conservative: stop first if both touched in one bar
+        if b["low"] <= stop:
             first_hit = "SL"
             break
         if b["high"] >= tp2:
@@ -564,7 +542,7 @@ def update_outcomes(df):
             ts = int(row["candle_ts"])
             age_bars = (utc_now_ms() - ts) // H1
             after = candles[candles["ts"] > ts]
-            if age_bars > 95 and len(after) < TRACK_BARS:   # history no longer reachable
+            if age_bars > 95 and len(after) < TRACK_BARS:
                 df.at[idx, "status"] = "expired"
                 continue
             res = evaluate_outcome(row, after)
@@ -579,10 +557,7 @@ def update_outcomes(df):
     return df
 
 
-# ---------------- FVG (information only) ----------------
 def find_fvg(df, price):
-    """Most recent bullish Fair Value Gap in the last FVG_LOOKBACK bars that is not fully filled
-    and whose bottom is below the current price. Gap = high[i-2] < low[i]; zone = [high[i-2], low[i]]."""
     try:
         highs = df["high"].to_numpy(dtype=float)
         lows = df["low"].to_numpy(dtype=float)
@@ -597,10 +572,9 @@ def find_fvg(df, price):
                 continue
             later = lows[i + 1:]
             if len(later) and float(later.min()) <= bottom:
-                continue                                   # fully filled
+                continue
             touched = bool(len(later) and float(later.min()) <= top)
-            return {"bottom": bottom, "top": top, "bars_ago": last - i,
-                    "dist_pct": (price / top - 1) * 100.0, "touched": touched}
+            return {"bottom": bottom, "top": top, "bars_ago": last - i, "dist_pct": (price / top - 1) * 100.0, "touched": touched}
     except Exception as exc:
         log.warning("FVG ERROR: %s", exc)
     return None
@@ -612,18 +586,14 @@ def fvg_line(fvg):
     where = ("قیمت داخل منطقه" if fvg["dist_pct"] < 0 else f"{fvg['dist_pct']:.1f}% زیر قیمت")
     age = "همین کندل" if fvg["bars_ago"] == 0 else f"{fvg['bars_ago']} کندل قبل"
     touched = " · لمس‌شده" if fvg["touched"] else ""
-    return (f"🟦 FVG: <code>{format_price(fvg['bottom'])}</code> – <code>{format_price(fvg['top'])}</code> "
-            f"({where} | {age}{touched})")
+    return (f"🟦 FVG: <code>{format_price(fvg['bottom'])}</code> – <code>{format_price(fvg['top'])}</code> ({where} | {age}{touched})")
 
 
 def fvg_fields(sig):
     f = sig.get("fvg")
     if not f:
-        return {"fvg_bottom": "", "fvg_top": "", "fvg_dist_pct": "", "fvg_bars_ago": "", "fvg_touched": "",
-                "fvg_retest": np.nan, "fvg_retest_bar": np.nan}
-    return {"fvg_bottom": f["bottom"], "fvg_top": f["top"], "fvg_dist_pct": round(f["dist_pct"], 2),
-            "fvg_bars_ago": f["bars_ago"], "fvg_touched": int(f["touched"]),
-            "fvg_retest": np.nan, "fvg_retest_bar": np.nan}
+        return {"fvg_bottom": "", "fvg_top": "", "fvg_dist_pct": "", "fvg_bars_ago": "", "fvg_touched": "", "fvg_retest": np.nan, "fvg_retest_bar": np.nan}
+    return {"fvg_bottom": f["bottom"], "fvg_top": f["top"], "fvg_dist_pct": round(f["dist_pct"], 2), "fvg_bars_ago": f["bars_ago"], "fvg_touched": int(f["touched"]), "fvg_retest": np.nan, "fvg_retest_bar": np.nan}
 
 
 def fvg_retest_fields(row, bars):
@@ -634,7 +604,6 @@ def fvg_retest_fields(row, bars):
     return {"fvg_retest": int(len(hit) > 0), "fvg_retest_bar": (int(hit[0]) + 1 if len(hit) else np.nan)}
 
 
-# ---------------- telegram ----------------
 def format_price(value):
     value = safe_float(value)
     if value <= 0:
@@ -659,7 +628,7 @@ def build_message(sig, nth):
     sl_pct = (sig["stop"] / sig["price"] - 1) * 100
     lines = [
         f"💎 <b>SMC</b> · سیگنال {nth_text} امروز",
-        f"<b>{sig['symbol'].replace('-USDT-SWAP', '')}</b>",
+        f"<code>{sig['symbol'].replace('-USDT-SWAP', '')}</code>",
         f"💰 <code>{format_price(sig['price'])}</code>  ({'🟢 +' if ch >= 0 else '🔴 '}{ch:.1f}% در ۲۴ ساعت)",
         f"📊 حجم <b>{rvol_text}</b> | RSI <b>{sig['rsi']:.1f}</b>",
         f"💪 قدرت <b>{sig['score']}/{MAX_SCORE}</b>",
@@ -680,9 +649,7 @@ def telegram_send(message):
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
     for attempt in range(3):
         try:
-            r = session.post(url, json={"chat_id": TELEGRAM_CHAT_ID, "text": message,
-                                        "parse_mode": "HTML", "disable_web_page_preview": True},
-                             timeout=REQUEST_TIMEOUT)
+            r = session.post(url, json={"chat_id": TELEGRAM_CHAT_ID, "text": message, "parse_mode": "HTML", "disable_web_page_preview": True}, timeout=REQUEST_TIMEOUT)
             if r.status_code == 429:
                 try:
                     wait = safe_float(r.json().get("parameters", {}).get("retry_after", 2), 2)
@@ -700,10 +667,7 @@ def telegram_send(message):
     return False
 
 
-# ---------------- BASE BREAK ----------------
 def detect_base_break(df, item):
-    """Flat 24-bar base, then the FIRST explosive candle closing above the base high.
-    No RSI cap and no distance-from-support cap (those would reject exactly this pattern)."""
     n = BASE_BARS
     if len(df) < n + 30:
         return None
@@ -761,7 +725,6 @@ def detect_base_break(df, item):
 
 
 def btc_context():
-    """BTC regime 0..3 = 1H/4H/1D close above EMA50 (same labels as HUNTER)."""
     try:
         score = 0
         for bar, limit in (("1H", 100), ("4H", 100), ("1D", 120)):
@@ -776,12 +739,7 @@ def btc_context():
 
 
 def btc_status_text(regime):
-    return {
-        "BULLISH": "🟢 صعودی قوی (۳/۳)",
-        "MIXED-BULLISH": "🟡 صعودی ضعیف (۲/۳) - با احتیاط",
-        "WEAK": "🟠 ضعیف (۱/۳) - ریسک بالا",
-        "BEARISH": "🔴 نزولی (۰/۳) - ریسک بسیار بالا",
-    }.get(regime, "⚪ نامشخص")
+    return {"BULLISH": "🟢 صعودی قوی (۳/۳)", "MIXED-BULLISH": "🟡 صعودی ضعیف (۲/۳) - با احتیاط", "WEAK": "🟠 ضعیف (۱/۳) - ریسک بالا", "BEARISH": "🔴 نزولی (۰/۳) - ریسک بسیار بالا"}.get(regime, "⚪ نامشخص")
 
 
 def build_base_message(sig, btc):
@@ -790,7 +748,7 @@ def build_base_message(sig, btc):
     ch = sig["change_24h"]
     lines = [
         "💥 <b>BASE BREAK</b> · انفجار از پایه",
-        f"<b>{sig['symbol'].replace('-USDT-SWAP', '')}</b>",
+        f"<code>{sig['symbol'].replace('-USDT-SWAP', '')}</code>",
         f"💰 <code>{format_price(sig['price'])}</code>  ({'🟢 +' if ch >= 0 else '🔴 '}{ch:.1f}% در ۲۴ ساعت)",
         f"🚀 حرکت کندل: <b>+{sig['move_pct']:.1f}%</b> | حجم <b>{rvol_text}</b> | RSI <b>{sig['rsi']:.1f}</b>",
         f"🧱 پایه ۲۴ ساعته: دامنه <b>{sig['base_range_pct']:.1f}%</b> | سقف پایه (سطح ریتست): <code>{format_price(sig['base_high'])}</code>",
@@ -887,7 +845,6 @@ def update_base_outcomes(df):
 
 
 def process_base_break(state, expected_ts):
-    """Returns (found, sent). Independent of the SMC flow: any failure here is contained."""
     found = sent = 0
     try:
         base_df = load_base_csv()
@@ -917,9 +874,7 @@ def process_base_break(state, expected_ts):
     return found, sent
 
 
-# ---------------- main ----------------
 def fetch_open_interest():
-    """One bulk call for every SWAP: {instId: contracts}."""
     try:
         data = okx_get("/api/v5/public/open-interest", {"instType": "SWAP"})
         return {x.get("instId"): safe_float(x.get("oi")) for x in data if x.get("instId")}
@@ -963,8 +918,7 @@ def main():
         if sent_state.get(sig["symbol"]) == key:
             dup += 1
             continue
-        nth = count_signals_24h(pd.concat([df, pd.DataFrame(new_rows, columns=CSV_COLUMNS)]) if new_rows else df,
-                                sig["symbol"]) + 1
+        nth = count_signals_24h(pd.concat([df, pd.DataFrame(new_rows, columns=CSV_COLUMNS)]) if new_rows else df, sig["symbol"]) + 1
         if DRY_RUN:
             delivery = "DRY"
         else:
@@ -993,8 +947,7 @@ def main():
     save_state(state)
 
     elapsed = time.time() - started
-    log.info("SCAN COMPLETED | Candidates: %s | Sent: %s | Dup: %s | Failed: %s | %.1fs | rejects=%s",
-             len(candidates), sent, dup, failed, elapsed, dict(STATS))
+    log.info("SCAN COMPLETED | Candidates: %s | Sent: %s | Dup: %s | Failed: %s | %.1fs | rejects=%s", len(candidates), sent, dup, failed, elapsed, dict(STATS))
     if SEND_STATUS and not DRY_RUN:
         telegram_send(
             f"📡 <b>{VERSION}</b> ({elapsed:.0f}s)\n"
