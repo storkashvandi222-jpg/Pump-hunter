@@ -1314,6 +1314,27 @@ def load_logged_keys():
         except Exception: continue
     return keys
 
+def compute_tags(result):
+    """Short descriptive tags stored in the 'tag' log column (data only, never used for signals)."""
+    tags = []
+    try:
+        regime = str(result.get("btc_regime", "") or "")
+        if regime and regime != "UNAVAILABLE": tags.append("btc_" + regime.lower().replace("-", "_"))
+        if result.get("rs_strong"): tags.append("rs_strong")
+        if result.get("htf_bull_1h"): tags.append("above_ema200_1h")
+        if result.get("bull_4h"): tags.append("bull_4h")
+        if result.get("bull_1d"): tags.append("bull_1d")
+        if result.get("bull_1w"): tags.append("bull_1w")
+        res_status = str(result.get("res_status", "") or "")
+        if res_status and res_status != "NO": tags.append("res_" + res_status.lower())
+        if result.get("bos_now"): tags.append("bos")
+        if result.get("range_break"): tags.append("range_break")
+        for name in result.get("new_setups") or {}: tags.append("new_" + name.lower())
+    except Exception as exc:
+        logger.warning("TAGS ERROR: %s", exc)
+    return tags
+
+
 def _build_log_row_base(symbol, result, delivery):
     return {
         "logged_at": time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime()), "symbol": symbol,
