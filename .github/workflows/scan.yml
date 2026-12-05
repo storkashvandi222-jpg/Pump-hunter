@@ -35,6 +35,12 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
+      # SCANNER VERSION CHECK
+      - name: Show scanner version
+        run: |
+          grep -m1 '^VERSION' scanner.py || echo "VERSION line not found"
+          grep -c 'NEW_SETUP_INFO' scanner.py | sed 's/^/new setups markers: /'
+
       # TELEGRAM SECRETS CHECK
       - name: Check Telegram Secrets
         env:
@@ -59,9 +65,13 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           # HUNT_MODE و MIN_STRENGTH_TO_SEND در کد مقدار پیش‌فرض دارند
-          # اگر می‌خواهید تنظیمات خاصی برای FAKE_BREAKOUT اضافه کنید، اینجا تعریف کنید:
-          # FB_MIN_RVOL: "1.5"
-          # FB_MIN_BODY_ATR: "0.5"
+          # تنظیمات اختیاری سیگنال‌های جدید (مقدارها همان پیش‌فرض کد هستند):
+          # RS_MIN_RVOL: "1.5"        # RANGE_SPRING حداقل حجم
+          # RS_MAX_WIDTH_ATR: "4.0"   # RANGE_SPRING حداکثر عرض رنج
+          # BR_MAX_AGE: "8"           # BRK_RETEST حداکثر فاصله از کندل شکست
+          # HC_BODY_ATR: "1.5"        # HALF_CANDLE حداقل بدنه کندل بزرگ
+          # NP_IMPULSE_ATR: "3.0"     # NODE_PULLBACK حداقل قدرت صعود قبل از گره
+          # AT_MIN_RVOL: "1.2"        # ASC_TRIANGLE حداقل حجم شکست
         run: python scanner.py
 
       # UPLOAD DIAGNOSTICS
