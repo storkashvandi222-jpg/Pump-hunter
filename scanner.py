@@ -616,6 +616,212 @@ def print_diagnostic_report(diag_counts, analyzed):
         logger.info("%-38s : %s", key, diag_counts[key])
 
 # =========================================================
+# NEW LONG SETUPS (V27)
+# Separate signals with their own names / rules / messages.
+# They never touch HUNTER or FAKE_BREAKOUT logic.
+# Entry happens on the CLOSED 1H candle that touches the zone,
+# so one alert = the entry moment (no state file needed).
+# =========================================================
+
+NEW_SETUP_INFO = {
+    "BRK_RETEST":    {"emoji": "🔁", "title": "BREAKOUT RETEST",    "fa": "شکست رنج + پولبک",           "weight": 20},
+    "HALF_CANDLE":   {"emoji": "✂️", "title": "HALF CANDLE",        "fa": "۵۰٪ کندل خروج از فشردگی",    "weight": 18},
+    "RANGE_SPRING":  {"emoji": "🐋", "title": "RANGE SPRING",       "fa": "فیک‌اوت کف رنج (نهنگ)",      "weight": 20},
+    "NODE_PULLBACK": {"emoji": "📍", "title": "NODE PULLBACK",      "fa": "برگشت به گره در مسیر صعود",  "weight": 18},
+    "ASC_TRIANGLE":  {"emoji": "📐", "title": "ASCENDING TRIANGLE", "fa": "شکست مثلث صعودی",            "weight": 20},
+}
+
+# --- BRK_RETEST (range breakout + pullback) ---
+BR_RANGE_BARS = int(os.getenv("BR_RANGE_BARS", "12"))
+BR_MAX_WIDTH_ATR = float(os.getenv("BR_MAX_WIDTH_ATR", "4.0"))
+BR_BREAK_BODY_ATR = float(os.getenv("BR_BREAK_BODY_ATR", "1.0"))
+BR_MAX_AGE = int(os.getenv("BR_MAX_AGE", "8"))
+BR_TOUCH_ATR = 0.3
+BR_STOP_ATR = 0.3
+
+# --- HALF_CANDLE (50% of the candle that exits a squeeze) ---
+HC_PRIOR_BARS = int(os.getenv("HC_PRIOR_BARS", "8"))
+HC_MAX_WIDTH_ATR = float(os.getenv("HC_MAX_WIDTH_ATR", "3.0"))
+HC_BODY_ATR = float(os.getenv("HC_BODY_ATR", "1.5"))
+HC_MAX_AGE = int(os.getenv("HC_MAX_AGE", "8"))
+HC_STOP_ATR = 0.2
+
+# --- RANGE_SPRING (fake breakdown below a range, quick return) ---
+RS_RANGE_BARS = int(os.getenv("RS_RANGE_BARS", "20"))
+RS_MAX_WIDTH_ATR = float(os.getenv("RS_MAX_WIDTH_ATR", "6.0"))
+RS_MIN_PIERCE_ATR = float(os.getenv("RS_MIN_PIERCE_ATR", "0.1"))
+RS_STOP_ATR = 0.2
+
+# --- NODE_PULLBACK (tight node inside an up-move, price returns to it) ---
+NP_NODE_BARS = int(os.getenv("NP_NODE_BARS", "6"))
+NP_MAX_WIDTH_ATR = float(os.getenv("NP_MAX_WIDTH_ATR", "1.5"))
+NP_IMPULSE_BARS = int(os.getenv("NP_IMPULSE_BARS", "10"))
+NP_IMPULSE_ATR = float(os.getenv("NP_IMPULSE_ATR", "3.0"))
+NP_LEAVE_ATR = float(os.getenv("NP_LEAVE_ATR", "2.0"))
+NP_MAX_AGE = int(os.getenv("NP_MAX_AGE", "25"))
+NP_STOP_ATR = 0.3
+
+# --- ASC_TRIANGLE (flat resistance + rising lows, breakout) ---
+AT_WINDOW = int(os.getenv("AT_WINDOW", "40"))
+AT_FLAT_TOL_ATR = float(os.getenv("AT_FLAT_TOL_ATR", "0.4"))
+AT_BREAK_BODY_ATR = float(os.getenv("AT_BREAK_BODY_ATR", "0.8"))
+AT_MIN_RVOL = float(os.getenv("AT_MIN_RVOL", "1.2"))
+AT_STOP_ATR = 0.2
+
+
+def _cpos(h, l, c, i):
+    rng = h[i] - l[i]
+    return (c[i] - l[i]) / rng if rng > 0 else 0.5
+
+
+def detect_brk_retest(o, h, l, c, a, e50, rvol):
+    last = len(c) - 1
+    for k in range(2, BR_MAX_AGE + 1):
+        b = last - k
+        s = b - BR_RANGE_BARS
+        if s < 0: break
+        atr_b = a[b]
+        if not (np.isfinite(atr_b) and atr_b > 0): continue
+        rh, rl = h[s:b].max(), l[s:b].min()
+        if (rh - rl) > BR_MAX_WIDTH_ATR * atr_b: continue
+        if not (c[b] > rh and (c[b] - o[b]) >= BR_BREAK_BODY_ATR * atr_b): continue
+        if c[b + 1:last].min() < rh - BR_TOUCH_ATR * atr_b: continue
+        if (l[b + 1:last] <= rh + BR_TOUCH_ATR * atr_b).any(): continue  # first retest only
+        atr_l = a[last]
+        if not (np.isfinite(atr_l) and atr_l > 0): continue
+        if l[last] <= rh + BR_TOUCH_ATR * atr_l and c[last] > rh and _cpos(h, l, c, last) >= 0.5:
+            stop = min(l[last], rh) - BR_STOP_ATR * atr_l
+            return {"level": rh, "zone_low": rh, "zone_high": rh + BR_TOUCH_ATR * atr_l, "stop": stop,
+                    "detail": f"رنج {BR_RANGE_BARS} کندلی | شکست {k} کندل قبل"}
+    return None
+
+
+def detect_half_candle(o, h, l, c, a, e50, rvol):
+    last = len(c) - 1
+    for k in range(1, HC_MAX_AGE + 1):
+        b = last - k
+        s = b - HC_PRIOR_BARS
+        if s < 0: break
+        atr_b = a[b]
+        if not (np.isfinite(atr_b) and atr_b > 0): continue
+        ph, pl = h[s:b].max(), l[s:b].min()
+        if (ph - pl) > HC_MAX_WIDTH_ATR * atr_b: continue
+        if (c[b] - o[b]) < HC_BODY_ATR * atr_b or _cpos(h, l, c, b) < 0.7: continue
+        if not (c[b] >= ph and o[b] <= pl + 0.25 * (ph - pl)): continue  # candle covers the squeeze
+        mid = (o[b] + c[b]) / 2.0
+        if k > 1 and (l[b + 1:last] <= mid).any(): continue  # first return only
+        atr_l = a[last]
+        if not (np.isfinite(atr_l) and atr_l > 0): continue
+        if l[last] <= mid + 0.1 * atr_l and c[last] > mid:
+            stop = min(o[b], l[last]) - HC_STOP_ATR * atr_l
+            return {"level": mid, "zone_low": mid - 0.1 * atr_l, "zone_high": mid + 0.1 * atr_l, "stop": stop,
+                    "detail": f"کندل خروج {k} کندل قبل | بدنه {(c[b] - o[b]) / atr_b:.1f} ATR"}
+    return None
+
+
+def detect_range_spring(o, h, l, c, a, e50, rvol):
+    last = len(c) - 1
+    for k in (0, 1):
+        sidx = last - k
+        r_end, r_start = sidx, sidx - RS_RANGE_BARS
+        if r_start < 0: break
+        atr_s = a[sidx]
+        if not (np.isfinite(atr_s) and atr_s > 0): continue
+        rh, rl = h[r_start:r_end].max(), l[r_start:r_end].min()
+        if (rh - rl) > RS_MAX_WIDTH_ATR * atr_s: continue
+        if (l[r_start:r_end] <= rl + 0.5 * atr_s).sum() < 2: continue
+        if not (np.isfinite(e50[r_start]) and c[r_start] < e50[r_start]): continue  # range formed after a decline
+        if not (l[sidx] < rl - RS_MIN_PIERCE_ATR * atr_s and c[sidx] > rl): continue
+        if k == 0:
+            if _cpos(h, l, c, last) < 0.5: continue
+        else:
+            if _cpos(h, l, c, sidx) >= 0.5: continue  # strong spring candle already alerted last hour
+            if not (c[last] > o[last] and c[last] > c[sidx] and _cpos(h, l, c, last) >= 0.5): continue
+        stop = l[sidx] - RS_STOP_ATR * atr_s
+        return {"level": rl, "zone_low": l[sidx], "zone_high": rl, "stop": stop,
+                "detail": f"شکست کاذب کف رنج {RS_RANGE_BARS} کندلی | عمق {(rl - l[sidx]) / atr_s:.1f} ATR"}
+    return None
+
+
+def detect_node_pullback(o, h, l, c, a, e50, rvol):
+    last = len(c) - 1
+    for e in range(last - 3, last - NP_MAX_AGE - 1, -1):
+        st = e - NP_NODE_BARS + 1
+        base = st - 1 - NP_IMPULSE_BARS
+        if base < 0: break
+        atr_e = a[e]
+        if not (np.isfinite(atr_e) and atr_e > 0): continue
+        nh, nl = h[st:e + 1].max(), l[st:e + 1].min()
+        if (nh - nl) > NP_MAX_WIDTH_ATR * atr_e: continue
+        if (c[st - 1] - c[base]) < NP_IMPULSE_ATR * atr_e: continue      # impulse into the node
+        if (h[e + 1:last].max() - nh) < NP_LEAVE_ATR * atr_e: continue   # price left the node upward
+        if (l[e + 2:last] <= nh + 0.2 * atr_e).any(): continue           # first return only (bar e+1 starts the leg, may touch the node edge)
+        if c[e + 1:last + 1].min() < nl - 0.2 * atr_e: continue
+        atr_l = a[last]
+        if not (np.isfinite(atr_l) and atr_l > 0): continue
+        if l[last] <= nh + 0.2 * atr_l and c[last] >= nl and _cpos(h, l, c, last) >= 0.5:
+            stop = nl - NP_STOP_ATR * atr_l
+            return {"level": nh, "zone_low": nl, "zone_high": nh, "stop": stop,
+                    "detail": f"گره {NP_NODE_BARS} کندلی | {last - e} کندل پیش"}
+    return None
+
+
+def detect_asc_triangle(o, h, l, c, a, e50, rvol):
+    last = len(c) - 1
+    if last < AT_WINDOW + 6: return None
+    atr = a[last]
+    if not (np.isfinite(atr) and atr > 0): return None
+    w0 = last - AT_WINDOW
+    hh, ll = h[w0:last], l[w0:last]
+    piv = 3
+    ph_idx = [i for i in range(piv, len(hh) - piv) if hh[i] == hh[i - piv:i + piv + 1].max()]
+    pl_idx = [i for i in range(piv, len(ll) - piv) if ll[i] == ll[i - piv:i + piv + 1].min()]
+    if len(ph_idx) < 2 or len(pl_idx) < 2: return None
+    top = max(hh[i] for i in ph_idx)
+    tol = AT_FLAT_TOL_ATR * atr
+    touches = [i for i in ph_idx if top - hh[i] <= tol]
+    if len(touches) < 2 or touches[-1] - touches[0] < 5: return None
+    if hh.max() > top + tol: return None
+    if not (ll[pl_idx[-1]] > ll[pl_idx[-2]] and pl_idx[-1] > touches[0]): return None
+    if not (c[last] > top and c[last - 1] <= top + tol): return None
+    if (c[last] - o[last]) < AT_BREAK_BODY_ATR * atr or _cpos(h, l, c, last) < 0.6: return None
+    if rvol < AT_MIN_RVOL: return None
+    if (c[last] - top) > 1.5 * atr: return None
+    stop = ll[pl_idx[-1]] - AT_STOP_ATR * atr
+    return {"level": top, "zone_low": top - tol, "zone_high": top + tol, "stop": stop,
+            "detail": f"{len(touches)} برخورد به سقف | کف‌های بالاتر"}
+
+
+NEW_SETUP_DETECTORS = {
+    "BRK_RETEST": detect_brk_retest,
+    "HALF_CANDLE": detect_half_candle,
+    "RANGE_SPRING": detect_range_spring,
+    "NODE_PULLBACK": detect_node_pullback,
+    "ASC_TRIANGLE": detect_asc_triangle,
+}
+
+
+def detect_new_setups(df):
+    out = {}
+    try:
+        o, h, l, c = (df[x].to_numpy(dtype=float) for x in ("open", "high", "low", "close"))
+        a = df["atr"].to_numpy(dtype=float)
+        e50 = df["ema50"].to_numpy(dtype=float)
+        rv = safe_float(df["rvol"].iloc[-1])
+        for name, fn in NEW_SETUP_DETECTORS.items():
+            try:
+                res = fn(o, h, l, c, a, e50, rv)
+            except Exception as exc:
+                logger.warning("NEW SETUP ERROR | %s | %s", name, exc)
+                res = None
+            if res and np.isfinite(res.get("stop", np.nan)) and res["stop"] > 0:
+                out[name] = res
+    except Exception as exc:
+        logger.warning("NEW SETUPS ERROR: %s", exc)
+    return out
+
+
+# =========================================================
 # SIGNAL ANALYSIS
 # =========================================================
 
@@ -739,8 +945,18 @@ def analyze_signal(df_1h, df_4h, df_1d, btc):
     if hunter_signal: signals.append("HUNTER")
     if fb_signal: signals.append("FAKE_BREAKOUT")
 
+    # NEW V27 setups: independent signals, own names (never alter HUNTER / FAKE_BREAKOUT)
+    new_setups = detect_new_setups(df_1h)
+    for name in new_setups:
+        signals.append(name)
+        diag[f"NEW_SETUP.{name}"] += 1
+
     max_risk = price * MAX_SL_PCT
     risk = min(atr_value * SL_ATR_MULT, max_risk) if atr_value > 0 else max_risk
+    if new_setups and not (hunter_signal or fb_signal) and atr_value > 0:
+        structural_risk = price - min(v["stop"] for v in new_setups.values())
+        if structural_risk > 0:
+            risk = min(max(structural_risk, 0.5 * atr_value), max_risk)
     stop_loss = price - risk
     target_1 = price + risk * TP1_R
     target_2 = price + risk * TP2_R
@@ -760,7 +976,8 @@ def analyze_signal(df_1h, df_4h, df_1d, btc):
         "sweep_depth_pct": sweep_depth_pct, "bars_since_squeeze": bars_since_squeeze, "body_atr_mult": body_atr_mult,
         "bos_now": bos_now, "range_break": range_break, "support_dist": (dist_to_support_pct if np.isfinite(dist_to_support_pct) else 999.0),
         "rise_before": rise_before, "diag": diag,
-        "extra": extra, "above_ema20_1h": bool(ema20 > 0 and price > ema20)
+        "extra": extra, "above_ema20_1h": bool(ema20 > 0 and price > ema20),
+        "new_setups": new_setups
     }
 
 # =========================================================
@@ -847,6 +1064,7 @@ def backfill_scan_context(run_rows, breadth_pct):
 
 def calculate_signal_strength(result):
     weights = {"HUNTER": 25, "FAKE_BREAKOUT": 20}
+    weights.update({k: v["weight"] for k, v in NEW_SETUP_INFO.items()})
     signals = result["signals"]
     score = sum(weights.get(s, 0) for s in signals)
     rvol, adx = safe_float(result["rvol"]), safe_float(result["adx"])
@@ -890,8 +1108,69 @@ def format_price(value):
 # TELEGRAM MESSAGE
 # =========================================================
 
+def build_new_setup_lines(symbol, result, names):
+    """Own message format for the V27 setups: zone, structural stop, targets, rule details."""
+    price = safe_float(result["price"])
+    stop = safe_float(result["stop_loss"])
+    t1, t2 = safe_float(result["target_1"]), safe_float(result["target_2"])
+    stop_pct = ((price - stop) / price * 100.0) if price > 0 else 0.0
+    t1_pct = ((t1 - price) / price * 100.0) if price > 0 else 0.0
+    t2_pct = ((t2 - price) / price * 100.0) if price > 0 else 0.0
+    out = []
+    for name in names:
+        info = NEW_SETUP_INFO.get(name)
+        det = (result.get("new_setups") or {}).get(name)
+        if not info or not det: continue
+        out += [
+            f"{info['emoji']} <b>{info['title']}</b> | {info['fa']}",
+            f"📍 ناحیه ورود: <code>{format_price(det['zone_low'])}</code> تا <code>{format_price(det['zone_high'])}</code>",
+            f"📝 {det['detail']}",
+            ""
+        ]
+    out += [
+        f"🛑 حد ضرر: <code>{format_price(stop)}</code> (−{stop_pct:.1f}%)",
+        f"🎯 هدف ۱: <code>{format_price(t1)}</code> (+{t1_pct:.1f}%) | 1.5R",
+        f"🎯 هدف ۲: <code>{format_price(t2)}</code> (+{t2_pct:.1f}%) | {TP2_R:g}R",
+    ]
+    return out
+
+
+def build_new_setup_message(symbol, result, names):
+    strength = int(result["strength"])
+    clean_symbol = symbol.replace("-USDT-SWAP", "")
+    rvol = safe_float(result.get("rvol"))
+    rvol_text = f"{rvol:.1f}x" if rvol < 10 else f"{rvol:.0f}x"
+    tf_4h = "🟢" if result["bull_4h"] else "🔴"
+    tf_1d = "🟢" if result["bull_1d"] else "🔴"
+    tf_1w = "🟢" if result["bull_1w"] else "🔴"
+    btc_regime = str(result.get("btc_regime", "UNAVAILABLE"))
+    btc_map = {"BULLISH": "🟢 صعودی قوی (۳/۳)", "MIXED-BULLISH": "🟡 صعودی ضعیف (۲/۳)",
+               "WEAK": "🟠 ضعیف (۱/۳)", "BEARISH": "🔴 نزولی (۰/۳)"}
+    btc_status = btc_map.get(btc_regime, "⚪ نامشخص")
+    money_flow = result.get("money_flow_status", "⚪ نامشخص")
+    first = NEW_SETUP_INFO[names[0]]
+    lines = [
+        f"{first['emoji']} <b>{' + '.join(NEW_SETUP_INFO[n]['title'] for n in names)}</b>",
+        f"<b>{clean_symbol}</b> | ۱ ساعته | لانگ",
+        f"💰 قیمت سیگنال: <code>{format_price(result['price'])}</code>",
+        ""
+    ]
+    lines += build_new_setup_lines(symbol, result, names)
+    lines += [
+        "",
+        f"📊 حجم <b>{rvol_text}</b> | RSI <b>{result['rsi']:.1f}</b> | قدرت <b>{strength}/100</b>",
+        f"📅 4H {tf_4h} | روزانه {tf_1d} | هفتگی {tf_1w}",
+        f"₿ بیت‌کوین: {btc_status}",
+        f"💰 ورود پول: {money_flow}",
+    ]
+    return "\n".join(lines)
+
+
 def build_telegram_message(symbol, result):
     signals = result["signals"]
+    new_names = [s for s in signals if s in NEW_SETUP_INFO]
+    if new_names and len(new_names) == len(signals):
+        return build_new_setup_message(symbol, result, new_names)
     strength = int(result["strength"])
     clean_symbol = symbol.replace("-USDT-SWAP", "")
 
@@ -941,6 +1220,9 @@ def build_telegram_message(symbol, result):
         f"🟢 پیشنهاد ورود: <code>{format_price(entry_price)}</code> (۵٪ پایین‌تر)",
         f"🔴 پیشنهاد خروج: <code>{format_price(exit_price)}</code> (۵٪ بالاتر)"
     ]
+
+    if new_names:  # old + new signal on the same candle: append the new setup block
+        lines += [""] + build_new_setup_lines(symbol, result, new_names)
 
     return "\n".join(lines)
 
