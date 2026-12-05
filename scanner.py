@@ -10,11 +10,11 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 # =========================================================
-# OKX HUNTER + FAKE BREAKOUT PRO V27.0
+# OKX HUNTER + FAKE BREAKOUT PRO V27.1
 # OKX USDT PERPETUAL | LONG ONLY
 # =========================================================
 
-VERSION = "OKX HUNTER + FAKE BREAKOUT PRO V27.0"
+VERSION = "OKX HUNTER + FAKE BREAKOUT PRO V27.1"
 OKX_BASE = "https://www.okx.com"
 
 HUNT_MODE = os.getenv("HUNT_MODE", "1").strip() == "1"
@@ -173,7 +173,7 @@ TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "").strip()
 # =========================================================
 
 SESSION = requests.Session()
-SESSION.headers.update({"User-Agent": "PumpHunterOKX/27.0", "Accept": "application/json"})
+SESSION.headers.update({"User-Agent": "PumpHunterOKX/27.1", "Accept": "application/json"})
 
 WAIT_FOR_CANDLE_SEC = int(os.getenv("WAIT_FOR_CANDLE_SEC", "150"))
 SCAN_REF_MS = None
@@ -1162,7 +1162,7 @@ def build_new_setup_message(symbol, result, names):
     first = NEW_SETUP_INFO[names[0]]
     lines = [
         f"{first['emoji']} <b>{' + '.join(NEW_SETUP_INFO[n]['title'] for n in names)}</b>",
-        f"<b>{clean_symbol}</b> | 1H | LONG",
+        f"<code>{clean_symbol}</code> | 1H | LONG",
         f"💰 Price: <code>{format_price(result['price'])}</code>",
         ""
     ]
@@ -1218,7 +1218,7 @@ def build_telegram_message(symbol, result):
 
     lines = [
         header,
-        f"<b>{clean_symbol}</b>",
+        f"<code>{clean_symbol}</code>",
         f"💰 Price: <code>{format_price(result['price'])}</code>",
         f"📊 Vol <b>{rvol_text}</b> | RSI <b>{result['rsi']:.1f}</b> | Score <b>{strength}/100</b>",
         f"📅 4H {tf_4h} | 1D {tf_1d} | 1W {tf_1w}",
