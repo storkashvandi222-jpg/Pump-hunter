@@ -2085,7 +2085,7 @@ def analyze_symbol(symbol, ticker, btc):
         result = analyze_signal(df_1h, df_4h, df_1d, btc)
         if result is None: return None
         ticker_price, candle_price = safe_float(ticker.get("price")), safe_float(result["price"])
-        if ticker_price <= 0 orcandle_price <= 0: bump("bad_ticker_price"); return None
+        if ticker_price <= 0 or candle_price <= 0: bump("bad_ticker_price"); return None
         gap = abs(ticker_price - candle_price) / candle_price
         if gap > PRICE_GAP_LIMIT: bump("price_gap"); return None
         result["change_24h"] = safe_float(ticker.get("change_24h"))
