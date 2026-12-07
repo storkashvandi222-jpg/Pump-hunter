@@ -3,12 +3,11 @@ name: OKX HUNTER + FAKE BREAKOUT AUTO SCAN
 on:
   workflow_dispatch:
   schedule:
-    - cron: "5 * * * *" # هر ساعت، ۵ دقیقه بعد از بسته شدن کندل
+    - cron: "5 * * * *"
 
 permissions:
   contents: write
 
-# جلوگیری از اجرای هم‌زمان دو اسکن
 concurrency:
   group: okx-hunter-fake-breakout-scan
   cancel-in-progress: false
@@ -16,7 +15,7 @@ concurrency:
 jobs:
   scan:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
 
     steps:
       - name: Checkout
@@ -35,82 +34,67 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      # SCANNER VERSION CHECK
       - name: Show scanner version
         run: |
           grep -m1 '^VERSION' scanner.py || echo "VERSION line not found"
           grep -c 'NEW_SETUP_INFO' scanner.py | sed 's/^/new setups markers: /'
 
-      # TELEGRAM SECRETS CHECK
       - name: Check Telegram Secrets
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
-          if [ -n "$TELEGRAM_BOT_TOKEN" ]; then
-            echo "TELEGRAM TOKEN: PRESENT"
-          else
-            echo "TELEGRAM TOKEN: MISSING"
-          fi
+          if [ -n "$TELEGRAM_BOT_TOKEN" ]; then echo "TELEGRAM TOKEN: PRESENT"; else echo "TELEGRAM TOKEN: MISSING"; fi
+          if [ -n "$TELEGRAM_CHAT_ID" ]; then echo "TELEGRAM CHAT ID: PRESENT"; else echo "TELEGRAM CHAT ID: MISSING"; fi
 
-          if [ -n "$TELEGRAM_CHAT_ID" ]; then
-            echo "TELEGRAM CHAT ID: PRESENT"
-          else
-            echo "TELEGRAM CHAT ID: MISSING"
-          fi
-
-      # RUN SCANNER
       - name: Run OKX HUNTER + FAKE BREAKOUT scanner
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          # HUNT_MODE و MIN_STRENGTH_TO_SEND در کد مقدار پیش‌فرض دارند
-          # تنظیمات اختیاری سیگنال‌های جدید (مقدارها همان پیش‌فرض کد هستند):
-          # RS_MIN_RVOL: "1.5"        # RANGE_SPRING حداقل حجم
-          # RS_MAX_WIDTH_ATR: "4.0"   # RANGE_SPRING حداکثر عرض رنج
-          # BR_MAX_AGE: "8"           # BRK_RETEST حداکثر فاصله از کندل شکست
-          # HC_BODY_ATR: "1.5"        # HALF_CANDLE حداقل بدنه کندل بزرگ
-          # NP_IMPULSE_ATR: "3.0"     # NODE_PULLBACK حداقل قدرت صعود قبل از گره
-          # AT_MIN_RVOL: "1.2"        # ASC_TRIANGLE حداقل حجم شکست
         run: python scanner.py
 
-      # UPLOAD DIAGNOSTICS
-      - name: Upload diagnostics CSV
+      - name: Upload diagnostics and research analytics
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: okx-hunter-fake-breakout-diagnostics
-          path: diagnostics.csv
+          name: okx-hunter-fake-breakout-research
+          path: |
+            diagnostics.csv
+            signal_analytics.csv
+            golden_hours_report.csv
           if-no-files-found: ignore
-          retention-days: 14
+          retention-days: 30
 
-      # SAVE SIGNAL HISTORY AND STATE
       - name: Save scanner data
         if: always()
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          if [ -f signals_log.csv ]; then
-            git add signals_log.csv
-            echo "signals_log.csv found."
-          else
-            echo "signals_log.csv not found."
-          fi
-
-          if [ -f signal_state.json ]; then
-            git add signal_state.json
-            echo "signal_state.json found."
-          fi
+          for file in signals_log.csv signal_analytics.csv golden_hours_report.csv; do
+            if [ -f "$file" ]; then
+              git add "$file"
+              echo "$file found and staged."
+            else
+              echo "$file not found."
+            fi
+          done
 
           if ! git diff --cached --quiet; then
-            git commit -m "Update OKX HUNTER + FAKE BREAKOUT scanner data"
-
+            git commit -m "Update OKX HUNTER scanner and research analytics"
+            pushed=0
             for i in 1 2 3; do
-              git pull --rebase --autostash origin main && git push origin HEAD:main && break
+              if git pull --rebase --autostash origin main && git push origin HEAD:main; then
+                pushed=1
+                break
+              fi
               echo "push retry $i"
               sleep 3
             done
+            if [ "$pushed" -ne 1 ]; then
+              echo "ERROR: unable to persist scanner data after 3 attempts"
+              exit 1
+            fi
           else
             echo "No scanner data changes."
           fi
