@@ -153,7 +153,9 @@ EXTRA_LOG_COLUMNS = [
     "oi_chg_1h", "oi_chg_4h", "funding", "hour_utc",
     "dist_vwap_pct", "above_vwap", "dist_vwap24_atr", "ema9_above_vwap"
 ]
-LOG_COLUMNS = LOG_COLUMNS + EXTRA_LOG_COLUMNS + ["turnover_24h", "n_signals_hour", "breadth_pct"]
+# V29: what happened after the signal, per horizon: SL / TP1 / TP2 / TP1>SL / none  (+ the bar of the first event)
+OUT_COLUMNS = ["out_1h", "out_4h", "out_24h", "bars_to_hit"]
+LOG_COLUMNS = LOG_COLUMNS + EXTRA_LOG_COLUMNS + ["turnover_24h", "n_signals_hour", "breadth_pct"] + OUT_COLUMNS
 
 # =========================================================
 # LOGGING
@@ -1895,6 +1897,7 @@ def build_log_row(symbol, result, delivery):
     row["turnover_24h"] = round(safe_float(result.get("volume_24h")))
     row["n_signals_hour"] = ""
     row["breadth_pct"] = ""
+    for col in OUT_COLUMNS: row[col] = ""
     return row
 
 def upsert_log(symbol, result, delivery="sent"):
@@ -1909,7 +1912,7 @@ def upsert_log(symbol, result, delivery="sent"):
     if len(matches):
         idx = matches[-1]
         df = df.astype(object)  # newer pandas rejects '' written into float columns
-        preserve = ["r1h", "r4h", "r24h", "mfe", "mae", "status"]
+        preserve = ["r1h", "r4h", "r24h", "mfe", "mae", "status"] + OUT_COLUMNS
         for col in LOG_COLUMNS:
             if col not in preserve: df.at[idx, col] = row[col]
     else:
@@ -1995,11 +1998,31 @@ def get_symbol_history_24h(symbol, currenth_price):
 # OUTCOME TRACKING
 # =========================================================
 
+def classify_outcome(after, stop, tp1, tp2, horizon):
+    """Look at the first `horizon` closed 1H bars after the signal and say what happened:
+    SL = stop touched first (a bar touching both counts as SL), TP1 / TP2 = target reached,
+    TP1>SL = TP1 was reached and the stop was touched afterwards, none = neither touched.
+    Returns (label, bar number of the first event or None)."""
+    hi = after["high"].to_numpy(dtype=float)[:horizon]
+    lo = after["low"].to_numpy(dtype=float)[:horizon]
+    reached_at = None
+    for k in range(len(hi)):
+        if reached_at is None:
+            if lo[k] <= stop: return "SL", k + 1
+            if hi[k] >= tp2: return "TP2", k + 1
+            if hi[k] >= tp1: reached_at = k + 1
+        else:
+            if hi[k] >= tp2: return "TP2", reached_at
+            if lo[k] <= stop: return "TP1>SL", reached_at
+    return ("TP1", reached_at) if reached_at else ("none", None)
+
+
 def update_outcomes():
     df = load_log()
     if df.empty: return
     numeric_cols = ["candle_ts", "price", "r1h", "r4h", "r24h", "mfe", "mae"]
     for col in numeric_cols: df[col] = pd.to_numeric(df[col], errors="coerce")
+    for col in OUT_COLUMNS: df[col] = df[col].astype(object)
     now = utc_now_ms()
     cache = {}
     changed = False
@@ -2032,10 +2055,18 @@ def update_outcomes():
         window = after.iloc[:24]
         df.at[idx, "mfe"] = round((window["high"].max() / entry - 1) * 100, 2)
         df.at[idx, "mae"] = round((window["low"].min() / entry - 1) * 100, 2)
+        stop_, tp1_, tp2_ = safe_float(row["stop"]), safe_float(row["tp1"]), safe_float(row["tp2"])
+        if stop_ > 0 and tp1_ > 0 and tp2_ > 0:
+            for hrs, col in ((1, "out_1h"), (4, "out_4h"), (24, "out_24h")):
+                if len(after) >= hrs:
+                    label, at = classify_outcome(after, stop_, tp1_, tp2_, hrs)
+                    df.at[idx, col] = label
+                    if hrs == 24: df.at[idx, "bars_to_hit"] = ("" if at is None else int(at))
         df.at[idx, "status"] = "done" if len(after) >= 24 else "pending"
         changed = True
     if changed:
         save_log(df)
+   
         logger.info("OUTCOMES UPDATED")
 
 # =========================================================
@@ -2054,7 +2085,7 @@ def analyze_symbol(symbol, ticker, btc):
         result = analyze_signal(df_1h, df_4h, df_1d, btc)
         if result is None: return None
         ticker_price, candle_price = safe_float(ticker.get("price")), safe_float(result["price"])
-        if ticker_price <= 0 or candle_price <= 0: bump("bad_ticker_price"); return None
+        if ticker_price <= 0 orcandle_price <= 0: bump("bad_ticker_price"); return None
         gap = abs(ticker_price - candle_price) / candle_price
         if gap > PRICE_GAP_LIMIT: bump("price_gap"); return None
         result["change_24h"] = safe_float(ticker.get("change_24h"))
@@ -2087,7 +2118,6 @@ def wait_for_candle_close(max_wait=WAIT_FOR_CANDLE_SEC):
         logger.info("CANDLE SYNC | late start: %.1f min after candle close", since_close / 60)
         return expected_close
     deadline = time.time() + extra_wait + max_wait
-    
     confirmed = False
     while True:
         data = get_json(f"{OKX_BASE}/api/v5/market/candles", {"instId": BTC_INST_ID, "bar": "1H", "limit": "3"}, retries=2)
