@@ -1,6 +1,7 @@
 import os
 import time
 import threading
+from html import escape as html_escape
 import logging
 import requests
 import numpy as np
@@ -629,7 +630,22 @@ NEW_SETUP_INFO = {
     "RANGE_SPRING":  {"emoji": "🐋", "title": "RANGE SPRING",       "fa": "فیک‌اوت کف رنج (نهنگ)",      "weight": 20},
     "NODE_PULLBACK": {"emoji": "📍", "title": "NODE PULLBACK",      "fa": "برگشت به گره در مسیر صعود",  "weight": 18},
     "ASC_TRIANGLE":  {"emoji": "📐", "title": "ASCENDING TRIANGLE", "fa": "شکست مثلث صعودی",            "weight": 20},
+    # V28 additions (long only, own stop AND own targets)
+    "VALID_LOW":     {"emoji": "🟩", "title": "VALID LOW",          "fa": "کف معتبر (بسته‌شدن زیر کف و بازگشت)", "weight": 18},
+    "DOUBLE_SWEEP":  {"emoji": "🌀", "title": "DOUBLE SWEEP",       "fa": "کف اصلاح لگ اول + جمع‌آوری نقدینگی",  "weight": 20},
+    "ABCD_COLLAR":   {"emoji": "🧥", "title": "ABCD COLLAR",        "fa": "AB=CD + جمع‌آوری نقدینگی (یقه)",     "weight": 20},
+    "FVG_CHANNEL":   {"emoji": "🧲", "title": "FVG CHANNEL",        "fa": "FVG سقف لگ اول + کانال نزولی",        "weight": 18},
+    # V29 additions (ported from the second scanner, with structural entry / stop / targets)
+    "SWEEP_CHOCH":   {"emoji": "💎", "title": "SWEEP CHOCH",        "fa": "جمع‌آوری نقدینگی کف + CHoCH",         "weight": 20},
+    "BASE_BREAK":    {"emoji": "💥", "title": "BASE BREAK",         "fa": "شکست پایه فشرده با کندل بزرگ",        "weight": 18},
 }
+
+# every signal of the scanner (2 original + 11 new) with its own emoji
+SIGNAL_INFO = {
+    "HUNTER":        {"emoji": "🏹", "title": "HUNTER"},
+    "FAKE_BREAKOUT": {"emoji": "🪤", "title": "FAKE BREAKOUT"},
+}
+SIGNAL_INFO.update({k: {"emoji": v["emoji"], "title": v["title"]} for k, v in NEW_SETUP_INFO.items()})
 
 # --- BRK_RETEST (range breakout + pullback) ---
 BR_RANGE_BARS = int(os.getenv("BR_RANGE_BARS", "12"))
@@ -693,6 +709,7 @@ def detect_brk_retest(o, h, l, c, a, e50, rvol):
         if l[last] <= rh + BR_TOUCH_ATR * atr_l and c[last] > rh and _cpos(h, l, c, last) >= 0.5:
             stop = min(l[last], rh) - BR_STOP_ATR * atr_l
             return {"level": rh, "zone_low": rh, "zone_high": rh + BR_TOUCH_ATR * atr_l, "stop": stop,
+                    "tp_hint": [rh + (rh - rl), rh + 2 * (rh - rl)],
                     "detail": f"{BR_RANGE_BARS}-bar range | broke {k} bars ago"}
     return None
 
@@ -716,6 +733,7 @@ def detect_half_candle(o, h, l, c, a, e50, rvol):
         if l[last] <= mid + 0.1 * atr_l and c[last] > mid:
             stop = min(o[b], l[last]) - HC_STOP_ATR * atr_l
             return {"level": mid, "zone_low": mid - 0.1 * atr_l, "zone_high": mid + 0.1 * atr_l, "stop": stop,
+                    "tp_hint": [h[b], c[b] + (c[b] - o[b])],
                     "detail": f"exit candle {k} bars ago | body {(c[b] - o[b]) / atr_b:.1f} ATR"}
     return None
 
@@ -741,6 +759,7 @@ def detect_range_spring(o, h, l, c, a, e50, rvol):
             if not (c[last] > o[last] and c[last] > c[sidx] and _cpos(h, l, c, last) >= 0.5): continue
         stop = l[sidx] - RS_STOP_ATR * atr_s
         return {"level": rl, "zone_low": l[sidx], "zone_high": rl, "stop": stop,
+                "tp_hint": [rl + (rh - rl) / 2.0, rh],
                 "detail": f"fake break of {RS_RANGE_BARS}-bar range low | depth {(rl - l[sidx]) / atr_s:.1f} ATR"}
     return None
 
@@ -764,6 +783,7 @@ def detect_node_pullback(o, h, l, c, a, e50, rvol):
         if l[last] <= nh + 0.2 * atr_l and c[last] >= nl and _cpos(h, l, c, last) >= 0.5:
             stop = nl - NP_STOP_ATR * atr_l
             return {"level": nh, "zone_low": nl, "zone_high": nh, "stop": stop,
+                    "tp_hint": [h[e + 1:last].max()],
                     "detail": f"{NP_NODE_BARS}-bar node | {last - e} bars ago"}
     return None
 
@@ -791,7 +811,442 @@ def detect_asc_triangle(o, h, l, c, a, e50, rvol):
     if (c[last] - top) > 1.5 * atr: return None
     stop = ll[pl_idx[-1]] - AT_STOP_ATR * atr
     return {"level": top, "zone_low": top - tol, "zone_high": top + tol, "stop": stop,
+            "tp_hint": [top + (top - ll[pl_idx[0]])],
             "detail": f"{len(touches)} touches on top | higher lows"}
+
+
+# =========================================================
+# V28 ADDITIONS: four more LONG setups.
+# Unlike the V27 setups, each one also supplies its OWN targets (tp1 / tp2)
+# taken from its own structure.
+#   VALID_LOW     a candle closes below a low, the next candle closes back above it
+#   DOUBLE_SWEEP  leg 1 + correction + break of leg-1 high + return to correction low, sweep + confirm
+#   ABCD_COLLAR   AB=CD legs, liquidity-sweep "collar" at D, entry on pullback to D
+#   FVG_CHANNEL   FVG at leg-1 high, descending channel, fake break, reaction from the FVG
+# All numbers below are my own working assumptions (not taken from the videos) and can be overridden by env vars.
+# =========================================================
+
+PIV = 3  # bars on each side of a confirmed swing pivot
+
+# --- VALID_LOW ---
+VL_LOOKBACK = int(os.getenv("VL_LOOKBACK", "100"))
+VL_DOWN_BARS = int(os.getenv("VL_DOWN_BARS", "60"))
+VL_RISE_ATR = float(os.getenv("VL_RISE_ATR", "4.0"))        # rally before the decline
+VL_MIN_DROP_ATR = float(os.getenv("VL_MIN_DROP_ATR", "3.0"))  # decline from the swing high to the low
+VL_MIN_BROKEN = int(os.getenv("VL_MIN_BROKEN", "2"))        # lows broken during the decline
+VL_MAX_DEPTH_ATR = float(os.getenv("VL_MAX_DEPTH_ATR", "1.5"))
+VL_STOP_ATR = 0.2
+VL_CONF_BODY_ATR = float(os.getenv("VL_CONF_BODY_ATR", "0.3"))   # the confirmation candle must be a real green candle
+VL_CONF_CPOS = float(os.getenv("VL_CONF_CPOS", "0.5"))
+
+# --- DOUBLE_SWEEP ---
+DS_LOOKBACK = int(os.getenv("DS_LOOKBACK", "140"))
+DS_MAX_C_AGE = int(os.getenv("DS_MAX_C_AGE", "60"))
+DS_LEG_SPAN = int(os.getenv("DS_LEG_SPAN", "80"))
+DS_LEG1_ATR = float(os.getenv("DS_LEG1_ATR", "3.0"))
+DS_MIN_PULL_ATR = float(os.getenv("DS_MIN_PULL_ATR", "1.5"))
+DS_BREAK_ATR = float(os.getenv("DS_BREAK_ATR", "0.1"))
+DS_MIN_DROP_ATR = float(os.getenv("DS_MIN_DROP_ATR", "2.0"))
+DS_MIN_PIERCE_ATR = float(os.getenv("DS_MIN_PIERCE_ATR", "0.05"))
+DS_MAX_PIERCE_ATR = float(os.getenv("DS_MAX_PIERCE_ATR", "2.0"))
+DS_STOP_ATR = 0.2
+DS_CONF_BODY_ATR = float(os.getenv("DS_CONF_BODY_ATR", "0.3"))
+DS_CONF_CPOS = float(os.getenv("DS_CONF_CPOS", "0.5"))
+
+# --- ABCD_COLLAR ---
+AC_LOOKBACK = int(os.getenv("AC_LOOKBACK", "140"))
+AC_MAX_D_AGE = int(os.getenv("AC_MAX_D_AGE", "40"))
+AC_LEG_SPAN = int(os.getenv("AC_LEG_SPAN", "80"))
+AC_MIN_LEG_ATR = float(os.getenv("AC_MIN_LEG_ATR", "3.0"))
+AC_LEG_TOL = float(os.getenv("AC_LEG_TOL", "0.15"))         # |CD - AB| <= 15% of AB
+AC_NODE_ATR = float(os.getenv("AC_NODE_ATR", "2.0"))
+AC_MIN_SHOULDER_ATR = float(os.getenv("AC_MIN_SHOULDER_ATR", "0.5"))
+AC_SHOULDER_RATIO = float(os.getenv("AC_SHOULDER_RATIO", "0.5"))
+AC_MIN_DIP_ATR = float(os.getenv("AC_MIN_DIP_ATR", "0.1"))
+AC_MAX_DIP_ATR = float(os.getenv("AC_MAX_DIP_ATR", "2.5"))
+AC_MAX_DIP_BARS = int(os.getenv("AC_MAX_DIP_BARS", "6"))
+AC_TOUCH_ATR = 0.2
+AC_STOP_ATR = 0.2
+
+# --- FVG_CHANNEL ---
+FC_LOOKBACK = int(os.getenv("FC_LOOKBACK", "140"))
+FC_H2_MIN_AGE = int(os.getenv("FC_H2_MIN_AGE", "6"))
+FC_H2_MAX_AGE = int(os.getenv("FC_H2_MAX_AGE", "70"))
+FC_LEG_SPAN = int(os.getenv("FC_LEG_SPAN", "80"))
+FC_LEG1_ATR = float(os.getenv("FC_LEG1_ATR", "3.0"))
+FC_BREAK_ATR = float(os.getenv("FC_BREAK_ATR", "0.1"))
+FC_FVG_TOL_ATR = float(os.getenv("FC_FVG_TOL_ATR", "1.0"))
+FC_MIN_GAP_ATR = float(os.getenv("FC_MIN_GAP_ATR", "0.1"))
+FC_BREAK_BARS = int(os.getenv("FC_BREAK_BARS", "6"))
+FC_FAKE_ATR = 0.05
+FC_REACT_BODY_ATR = float(os.getenv("FC_REACT_BODY_ATR", "0.8"))
+FC_REACT_CPOS = float(os.getenv("FC_REACT_CPOS", "0.7"))
+FC_CONS_BARS = int(os.getenv("FC_CONS_BARS", "4"))
+FC_CONS_MAX_ATR = float(os.getenv("FC_CONS_MAX_ATR", "1.5"))
+FC_TOUCH_ATR = 0.3
+FC_STOP_ATR = 0.2
+
+
+def _ok(x):
+    return bool(np.isfinite(x) and x > 0)
+
+
+def _pivots(h, l, upto, lookback, piv=PIV):
+    """Confirmed swing pivots (piv bars each side) using only bars <= upto."""
+    start = max(piv, upto - lookback)
+    ph, pl = [], []
+    for i in range(start, upto - piv + 1):
+        wh, wl = h[i - piv:i + piv + 1], l[i - piv:i + piv + 1]
+        if h[i] >= wh.max() and (h[i - piv:i] < h[i]).all(): ph.append(i)
+        if l[i] <= wl.min() and (l[i - piv:i] > l[i]).all(): pl.append(i)
+    return ph, pl
+
+
+def detect_valid_low(o, h, l, c, a, e50, rvol):
+    last = len(c) - 1
+    r = last - 1                                   # the red candle that closed below the low
+    atr = a[last]
+    if last < 80 or not _ok(atr): return None
+    if not (c[r] < o[r] and c[last] > c[r]): return None
+    if not ((c[last] - o[last]) >= VL_CONF_BODY_ATR * atr and _cpos(h, l, c, last) >= VL_CONF_CPOS): return None
+    ph, pl = _pivots(h, l, r - 1, VL_LOOKBACK)
+    if len(pl) < 2: return None
+    ws = max(0, r - VL_DOWN_BARS)
+    p = ws + int(np.argmax(h[ws:r]))               # swing high where the decline started
+    if p < 5 or r - p < 8: return None
+    atr_p = a[p] if _ok(a[p]) else atr
+    base = l[max(0, p - 40):p]
+    if base.size == 0 or (h[p] - base.min()) < VL_RISE_ATR * atr_p: return None   # there was a rise first
+    price = c[last]
+    for i in reversed(pl):
+        L = l[i]
+        if i > r - 2: continue
+        if c[i + 1:r].size and c[i + 1:r].min() < L: continue      # level not already lost by a close
+        if not (c[r] < L < c[last]): continue                       # closed below, next candle back above
+        if c[r - 1] < L: continue                                   # only ONE candle closed below
+        if (L - c[r]) > VL_MAX_DEPTH_ATR * atr: continue
+        if (h[p] - L) < VL_MIN_DROP_ATR * atr: continue
+        broken = [j for j in pl if j > p and j != i and (l[j + 1:r + 1] < l[j]).any()]
+        if len(broken) < VL_MIN_BROKEN: continue                    # staircase of broken lows
+        tp1 = None
+        for j in reversed(ph):                                      # last bounce high above price
+            if j >= p and h[j] > price + 0.5 * atr:
+                tp1 = h[j]
+                break
+        if tp1 is None and h[p] > price + 0.5 * atr: tp1 = h[p]
+        tp2 = None
+        if tp1 is not None:
+            lv = sorted(l[j] for j in broken if l[j] > tp1 + 0.25 * atr)   # a previously broken low
+            if lv: tp2 = lv[0]
+            elif h[p] > tp1 + 0.25 * atr: tp2 = h[p]
+        stop = min(l[r], l[last]) - VL_STOP_ATR * atr
+        return {"level": L, "zone_low": min(l[r], l[last]), "zone_high": L, "stop": stop,
+                "tp1": tp1, "tp2": tp2,
+                "detail": f"closed below low {format_price(L)} then reclaimed | {len(broken)} lows broken before"}
+    return None
+
+
+def detect_double_sweep(o, h, l, c, a, e50, rvol):
+    last = len(c) - 1
+    s = last - 1                                   # sweep candle; the last candle confirms
+    atr = a[last]
+    if last < 80 or not _ok(atr): return None
+    if not ((c[last] - o[last]) >= DS_CONF_BODY_ATR * atr and _cpos(h, l, c, last) >= DS_CONF_CPOS): return None
+    ph, pl = _pivots(h, l, s - 1, DS_LOOKBACK)
+    for ci in reversed(ph):                        # C: the high that broke leg-1 high
+        if s - ci > DS_MAX_C_AGE: break
+        if s - ci < 3: continue
+        atr_c = a[ci]
+        if not _ok(atr_c): continue
+        ws = max(0, ci - DS_LEG_SPAN)
+        for ai in reversed([x for x in ph if ws <= x < ci - 3]):     # A candidates: leg-1 high
+            if h[ai] >= h[ci] - DS_BREAK_ATR * atr_c: continue        # C must break A
+            seg = l[ai + 1:ci]
+            if seg.size < 3: continue
+            bi = ai + 1 + int(np.argmin(seg))                         # correction low of leg 1
+            L = l[bi]
+            if h[ai] < h[ws:bi + 1].max(): continue                   # A is the top before the correction
+            base = l[max(0, ai - 40):ai]
+            if base.size == 0 or (h[ai] - base.min()) < DS_LEG1_ATR * atr_c: continue
+            if (h[ai] - L) < DS_MIN_PULL_ATR * atr_c: continue
+            if (h[ci] - L) < DS_MIN_DROP_ATR * atr: continue
+            if l[ci + 1:s].min() < L - DS_MIN_PIERCE_ATR * atr: continue    # first return to L only
+            if c[ci + 1:s].min() < L: continue                              # no earlier close below L
+            pierce = L - l[s]
+            if not (DS_MIN_PIERCE_ATR * atr <= pierce <= DS_MAX_PIERCE_ATR * atr): continue
+            if c[last] <= L: continue
+            price = c[last]
+            tp1 = h[ai] if h[ai] > price + 0.25 * atr else None
+            tp2 = h[ci] if h[ci] > price + 0.25 * atr else None
+            stop = min(l[s], l[last]) - DS_STOP_ATR * atr
+            return {"level": L, "zone_low": min(l[s], l[last]), "zone_high": L, "stop": stop,
+                    "tp1": tp1, "tp2": tp2,
+                    "detail": f"leg-1 high {format_price(h[ai])} broken, back to correction low {format_price(L)}, swept & confirmed"}
+    return None
+
+
+def detect_abcd_collar(o, h, l, c, a, e50, rvol):
+    last = len(c) - 1
+    atr = a[last]
+    if last < 80 or not _ok(atr): return None
+    ph, pl = _pivots(h, l, last - 1, AC_LOOKBACK)
+    for di in reversed(pl):                        # D: end of leg 2 (first touch of the line)
+        if last - di > AC_MAX_D_AGE: break
+        prev_h = [x for x in ph if x < di]
+        if not prev_h: continue
+        ci = prev_h[-1]                            # C: top of the correction (node)
+        if di - ci < 3: continue
+        atr_c = a[ci]
+        if not _ok(atr_c): continue
+        ws = max(0, ci - AC_LEG_SPAN)
+        found = None
+        for ai in reversed([x for x in ph if ws <= x < ci - 2]):     # A candidates: top of leg 1
+            if h[ai] <= h[ci]: continue
+            seg = l[ai:ci]
+            if seg.size < 3: continue
+            bi = ai + int(np.argmin(seg))                             # B: bottom of leg 1
+            if h[ai:bi + 1].max() > h[ai]: continue                   # A must be the top before the drop to B
+            AB, CD = h[ai] - l[bi], h[ci] - l[di]
+            if AB < AC_MIN_LEG_ATR * atr_c: continue
+            if abs(CD - AB) > AC_LEG_TOL * AB: continue
+            found = (ai, bi, AB, CD)
+            break
+        if found is None: continue
+        ai, bi, AB, CD = found
+        n0, n1 = max(0, ci - 1), ci + 2                 # node = the 3 bars around C (before the leg-2 drop)
+        node_low, node_high = l[n0:n1].min(), h[n0:n1].max()
+        if (node_high - node_low) > AC_NODE_ATR * atr_c: continue              # a tight node at C
+        line = l[di]
+        k = None
+        for t in range(di + 2, last):              # first bar that dips below the line
+            if l[t] < line - AC_MIN_DIP_ATR * atr:
+                k = t
+                break
+        if k is None: continue
+        s1 = h[di + 1:k].max()                     # left shoulder
+        if s1 - line < AC_MIN_SHOULDER_ATR * atr: continue
+        j = None
+        for t in range(k, min(last, k + AC_MAX_DIP_BARS + 1)):   # first close back above the line
+            if c[t] > line:
+                j = t
+                break
+        if j is None or j > last - 1: continue
+        dip_low = l[k:j + 1].min()
+        if (line - dip_low) > AC_MAX_DIP_ATR * atr: continue
+        rs = h[j:last].max()                       # right shoulder
+        if rs - line < AC_MIN_SHOULDER_ATR * atr: continue
+        sh1, sh2 = s1 - line, rs - line
+        if min(sh1, sh2) / max(sh1, sh2) < AC_SHOULDER_RATIO: continue
+        if j + 1 < last and (l[j + 1:last] <= line + AC_TOUCH_ATR * atr).any(): continue   # first pullback only
+        if not (l[last] <= line + AC_TOUCH_ATR * atr and c[last] > line): continue         # pullback to D that holds
+        price = c[last]
+        tp1 = node_low if node_low > price + 0.25 * atr else None
+        tp2 = node_high if (tp1 is not None and node_high > tp1) else None
+        stop = dip_low - AC_STOP_ATR * atr
+        return {"level": line, "zone_low": line, "zone_high": line + AC_TOUCH_ATR * atr, "stop": stop,
+                "tp1": tp1, "tp2": tp2,
+                "detail": f"AB={format_price(AB)} CD={format_price(CD)} | entry line D {format_price(line)} | target: node"}
+    return None
+
+
+def _fc_try(o, h, l, c, a, ph, pl, hi, ai, atr):
+    """FVG_CHANNEL check for one (leg-2 top, leg-1 top) pair. Returns a setup dict or None."""
+    last = len(c) - 1
+    atr_h = a[hi]
+    bi = ai + int(np.argmin(l[ai:hi]))             # correction low between the legs
+    gaps = []
+    for j in range(bi + 1, hi):                    # bullish FVGs made while leg 2 crossed A
+        gl, gh = h[j - 1], l[j + 1]
+        if gh - gl < FC_MIN_GAP_ATR * atr_h: continue
+        if gh >= h[ai] - FC_FVG_TOL_ATR * atr_h and gl <= h[ai] + FC_FVG_TOL_ATR * atr_h:
+            gaps.append((abs((gl + gh) / 2.0 - h[ai]), gl, gh, j))
+    if not gaps: return None
+    gaps.sort()                                    # closest to the leg-1 high first
+    hs = [x for x in ph if x >= hi]
+    ls = [x for x in pl if x > hi]
+    if len(hs) < 2 or len(ls) < 2: return None     # needs a descending channel
+    i1, i2 = hs[-2], hs[-1]
+    if not (h[i2] < h[i1]): return None
+    fb_low = None
+    for t in range(last - FC_BREAK_BARS + 1, last + 1):                     # fake break of the lower channel line
+        lt = [x for x in ls if x < t]              # only pivots that existed before bar t (the break itself is not one)
+        if len(lt) < 2: continue
+        j1, j2 = lt[-2], lt[-1]
+        if not (l[j2] < l[j1]): continue           # descending lows
+        line_t = l[j2] + (l[j2] - l[j1]) / (j2 - j1) * (t - j2)
+        if l[t] < line_t - FC_FAKE_ATR * atr and c[t] >= line_t:
+            fb_low = l[t] if fb_low is None else min(fb_low, l[t])
+    if fb_low is None: return None
+    case = None
+    if ((c[last] - o[last]) >= FC_REACT_BODY_ATR * atr and _cpos(h, l, c, last) >= FC_REACT_CPOS):
+        case = "strong reaction candle"
+    else:
+        cs = slice(last - FC_CONS_BARS, last)
+        if (h[cs].max() - l[cs].min()) <= FC_CONS_MAX_ATR * atr and c[last] > h[cs].max() and c[last] > o[last]:
+            case = "consolidation break"
+    if case is None: return None
+    price = c[last]
+    for _, gl, gh, gj in gaps:
+        if c[gj + 2:last + 1].min() < gl - FC_TOUCH_ATR * atr: continue            # FVG lost
+        if l[last - 5:last + 1].min() > gh + FC_TOUCH_ATR * atr: continue          # price not at this FVG
+        if case == "strong reaction candle" and l[last - 1:last + 1].min() > gh + FC_TOUCH_ATR * atr: continue
+        if case == "consolidation break" and l[last - FC_CONS_BARS:last].min() > gh + FC_TOUCH_ATR * atr: continue
+        tp1 = h[i2] if h[i2] > price + 0.25 * atr else None
+        tp2 = h[hi] if (tp1 is not None and h[hi] > tp1) else None
+        stop = min(gl, fb_low) - FC_STOP_ATR * atr
+        return {"level": gh, "zone_low": gl, "zone_high": gh, "stop": stop, "tp1": tp1, "tp2": tp2,
+                "detail": f"{case} from FVG {format_price(gl)}-{format_price(gh)} | channel fake break"}
+    return None
+
+
+def detect_fvg_channel(o, h, l, c, a, e50, rvol):
+    last = len(c) - 1
+    atr = a[last]
+    if last < 80 or not _ok(atr): return None
+    ph, pl = _pivots(h, l, last - 1, FC_LOOKBACK)
+    for hi in reversed(ph):                        # H2: top of leg 2
+        age = last - hi
+        if age < FC_H2_MIN_AGE: continue
+        if age > FC_H2_MAX_AGE: break
+        atr_h = a[hi]
+        if not _ok(atr_h): continue
+        ws = max(0, hi - FC_LEG_SPAN)
+        for ai in reversed([x for x in ph if ws <= x < hi - 3]):    # A candidates: leg-1 high
+            if h[ai] >= h[hi] - FC_BREAK_ATR * atr_h: continue      # leg 2 must break A
+            seg = l[ai:hi]
+            bi = ai + int(np.argmin(seg))
+            if h[ai] < h[ws:bi + 1].max(): continue                 # A is the top before the correction
+            base = l[max(0, ai - 40):ai]
+            if base.size == 0 or (h[ai] - base.min()) < FC_LEG1_ATR * atr_h: continue
+            res = _fc_try(o, h, l, c, a, ph, pl, hi, ai, atr)
+            if res: return res
+    return None
+
+
+# --- SWEEP_CHOCH (from the second scanner): liquidity sweep of a 20-bar low, then CHoCH ---
+SC_LOOKBACK = int(os.getenv("SC_LOOKBACK", "20"))
+SC_SWEEP_BARS = int(os.getenv("SC_SWEEP_BARS", "5"))
+SC_CHOCH_BARS = int(os.getenv("SC_CHOCH_BARS", "10"))
+SC_MIN_RVOL = float(os.getenv("SC_MIN_RVOL", "1.5"))
+SC_MIN_BODY_ATR = float(os.getenv("SC_MIN_BODY_ATR", "0.5"))
+SC_MIN_CPOS = float(os.getenv("SC_MIN_CPOS", "0.60"))
+SC_RSI_MIN, SC_RSI_MAX = 40.0, 75.0
+SC_STOP_ATR = 0.2
+SC_MAX_RISK_ATR = float(os.getenv("SC_MAX_RISK_ATR", "5.0"))   # entry too far from the sweep low = late entry
+
+# --- BASE_BREAK (from the second scanner): flat 24-bar base, huge candle closes above it ---
+BB_BARS = int(os.getenv("BB_BARS", "24"))
+BB_MAX_RANGE_PCT = float(os.getenv("BB_MAX_RANGE_PCT", "6.0"))
+BB_CALM_ATR = float(os.getenv("BB_CALM_ATR", "2.0"))
+BB_BODY_ATR = float(os.getenv("BB_BODY_ATR", "3.0"))
+BB_MIN_MOVE_PCT = float(os.getenv("BB_MIN_MOVE_PCT", "4.0"))
+BB_LATE_MOVE_PCT = float(os.getenv("BB_LATE_MOVE_PCT", "15.0"))  # above this the entry is too late -> no signal
+BB_MIN_RVOL = float(os.getenv("BB_MIN_RVOL", "3.0"))
+BB_MIN_CPOS = 0.70
+BB_STOP_ATR = 0.2
+
+
+def _rsi_last(c, period=14):
+    d = np.diff(c)
+    if d.size < period + 1: return 50.0
+    ag = pd.Series(np.clip(d, 0, None)).ewm(alpha=1.0 / period, min_periods=period, adjust=False).mean().iloc[-1]
+    al = pd.Series(np.clip(-d, 0, None)).ewm(alpha=1.0 / period, min_periods=period, adjust=False).mean().iloc[-1]
+    if not (np.isfinite(ag) and np.isfinite(al)): return 50.0
+    if al == 0: return 100.0 if ag > 0 else 50.0
+    return float(100.0 - 100.0 / (1.0 + ag / al))
+
+
+def detect_sweep_choch(o, h, l, c, a, e50, rvol):
+    last = len(c) - 1
+    atr = a[last]
+    if last < 60 or not _ok(atr): return None
+    sweep = None
+    for i in range(last, max(SC_LOOKBACK, last - SC_SWEEP_BARS) - 1, -1):
+        ref_low = l[i - SC_LOOKBACK:i].min()
+        if ref_low <= 0: continue
+        if not (c[i] > o[i] and l[i] < ref_low < c[i] and _cpos(h, l, c, i) >= 0.5): continue
+        if i < last and l[i + 1:].min() < l[i]: continue          # the sweep low must still hold
+        sweep = (i, ref_low, l[i])
+        break
+    if sweep is None: return None
+    si, ref_low, sweep_low = sweep
+    ref_high = h[last - SC_CHOCH_BARS - 1:last - 1].max()
+    if not (c[last - 1] <= ref_high < c[last]): return None        # CHoCH: this candle closes above the recent high
+    if not ((c[last] - o[last]) >= SC_MIN_BODY_ATR * atr and _cpos(h, l, c, last) >= SC_MIN_CPOS): return None
+    if rvol < SC_MIN_RVOL: return None
+    if not (SC_RSI_MIN <= _rsi_last(c) <= SC_RSI_MAX): return None
+    e200 = pd.Series(c).ewm(span=200, adjust=False).mean().iloc[-1]   # ~ 4H EMA50 on the 1H chart
+    if not c[last] > e200: return None
+    stop = sweep_low - SC_STOP_ATR * atr
+    if (c[last] - stop) > SC_MAX_RISK_ATR * atr: return None
+    return {"level": ref_low, "zone_low": sweep_low, "zone_high": ref_low, "stop": stop,
+            "detail": f"swept 20-bar low {format_price(ref_low)} ({last - si} bars ago) | CHoCH above {format_price(ref_high)}"}
+
+
+def detect_base_break(o, h, l, c, a, e50, rvol):
+    last = len(c) - 1
+    n = BB_BARS
+    if last < n + 30: return None
+    bh, bl = h[last - n:last].max(), l[last - n:last].min()
+    if bl <= 0 or c[last] <= bh: return None
+    range_pct = (bh - bl) / bl * 100.0
+    if range_pct > BB_MAX_RANGE_PCT: return None
+    ba = a[last - n:last]
+    if not np.isfinite(ba).all(): return None
+    if (np.abs(c[last - n:last] - o[last - n:last]) > BB_CALM_ATR * ba).any(): return None   # base must be calm
+    patr, atr = a[last - 1], a[last]
+    body = c[last] - o[last]
+    if not (_ok(patr) and _ok(atr) and body >= BB_BODY_ATR * patr and _cpos(h, l, c, last) >= BB_MIN_CPOS): return None
+    move = body / o[last] * 100.0 if o[last] > 0 else 0.0
+    if move < BB_MIN_MOVE_PCT or move > BB_LATE_MOVE_PCT: return None
+    if rvol < BB_MIN_RVOL: return None
+    stop = min(l[last], bh) - BB_STOP_ATR * atr      # back inside the base = the breakout failed
+    height = bh - bl
+    return {"level": bh, "zone_low": bh, "zone_high": c[last], "stop": stop,
+            "tp_hint": [bh + height, bh + 2 * height],
+            "detail": f"24-bar base {range_pct:.1f}% wide, base high {format_price(bh)} | candle +{move:.1f}% | body {body / patr:.1f} ATR"}
+
+
+TP1_MIN_R = 1.2     # nearest structural target must pay at least this much to be used as TP1
+TP1_MAX_R = 3.0     # a structural level further than this is not a realistic first target
+OWN_TP1_MIN_R = 1.0  # setups that bring their own TP1: below this the trade is not worth taking
+
+
+def _struct_targets(price, stop, atr, h, l, hints=None, own1=None, own2=None):
+    """Entry = signal-candle close. TP1/TP2 come from structure (measured moves / swing highs);
+    R-based only as fallback. Returns (tp1, tp2) or None when the setup's own TP1 pays < 1R."""
+    risk = price - stop
+    if risk <= 0: return None
+    cands = [float(v) for v in (hints or []) if v is not None and np.isfinite(v) and v > price + 0.3 * atr]
+    try:
+        ph, _ = _pivots(h, l, len(h) - 1, 120)
+        cands += [float(h[i]) for i in ph if h[i] > price + 0.3 * atr]
+    except Exception:
+        pass
+    cands = sorted(set(cands))
+    if own1 is not None and np.isfinite(own1) and own1 > price:
+        if (own1 - price) < OWN_TP1_MIN_R * risk: return None
+        t1 = float(own1)
+    else:
+        t1 = next((v for v in cands if price + TP1_MIN_R * risk <= v <= price + TP1_MAX_R * risk), None)
+        if t1 is None: t1 = price + TP1_R * risk
+    if own2 is not None and np.isfinite(own2) and own2 > t1:
+        t2 = float(own2)
+    else:
+        t2 = next((v for v in cands if v >= t1 + 0.5 * risk), None)
+        if t2 is None: t2 = max(price + TP2_R * risk, t1 + risk)
+    return t1, t2
+
+
+def _make_plan(price, stop, atr, h, l, hints=None, own1=None, own2=None, detail="", zone_low=None, zone_high=None):
+    """Returns (plan, reject_reason). The stop is structural; if it is too far the signal is REJECTED, never clamped."""
+    if not (np.isfinite(stop) and stop > 0 and price > stop): return None, "bad_stop"
+    if atr > 0: stop = min(stop, price - 0.5 * atr)        # never tighter than half an ATR (noise)
+    if (price - stop) > price * MAX_SL_PCT: return None, "sl_too_far"
+    t = _struct_targets(price, stop, atr, h, l, hints, own1, own2)
+    if t is None: return None, "low_rr"
+    return {"entry": price, "stop": float(stop), "tp1": t[0], "tp2": t[1], "detail": detail,
+            "zone_low": zone_low, "zone_high": zone_high}, None
 
 
 NEW_SETUP_DETECTORS = {
@@ -800,6 +1255,12 @@ NEW_SETUP_DETECTORS = {
     "RANGE_SPRING": detect_range_spring,
     "NODE_PULLBACK": detect_node_pullback,
     "ASC_TRIANGLE": detect_asc_triangle,
+    "VALID_LOW": detect_valid_low,
+    "DOUBLE_SWEEP": detect_double_sweep,
+    "ABCD_COLLAR": detect_abcd_collar,
+    "FVG_CHANNEL": detect_fvg_channel,
+    "SWEEP_CHOCH": detect_sweep_choch,
+    "BASE_BREAK": detect_base_break,
 }
 
 
@@ -919,7 +1380,7 @@ def analyze_signal(df_1h, df_4h, df_1d, btc):
     # 2. FAKE BREAKOUT HUNTER SIGNAL (NEW)
     # =====================================================
     fb_signal = False
-    if not hunter_signal:  # فقط اگر HUNTER سیگنال نده، FB بررسی می‌شه
+    if True:  # V29: FAKE_BREAKOUT is evaluated independently; HUNTER never blocks it
         fb_squeeze = bool(recent_compression)
         fb_sweep = bool(last_sweep_idx >= 0 and (last_idx - last_sweep_idx) <= FB_SWEEP_LOOKBACK)
         fb_sweep_level = safe_float(last["sweep_low"], np.nan)
@@ -943,22 +1404,47 @@ def analyze_signal(df_1h, df_4h, df_1d, btc):
             ("BULLISH", fb_bullish),
         ])
 
-    signals = []
-    if hunter_signal: signals.append("HUNTER")
-    if fb_signal: signals.append("FAKE_BREAKOUT")
+    # V29: every signal carries its OWN entry / stop / targets (entry = close of the signal candle).
+    signals, plans = [], {}
+    arr_h = df_1h["high"].to_numpy(dtype=float)
+    arr_l = df_1h["low"].to_numpy(dtype=float)
 
-    # NEW V27 setups: independent signals, own names (never alter HUNTER / FAKE_BREAKOUT)
+    def _accept(name, **kw):
+        plan, why = _make_plan(price, atr=atr_value, h=arr_h, l=arr_l, **kw)
+        if plan:
+            plans[name] = plan
+            signals.append(name)
+            diag[f"PLAN.{name}.OK"] += 1
+        else:
+            diag[f"PLAN.{name}.REJECT_{why}"] += 1
+
+    if hunter_signal:
+        sq_end = int(true_indices[-1])
+        sq_start = sq_end
+        while sq_start - 1 >= 0 and comp_prev[sq_start - 1]: sq_start -= 1
+        sq_high = float(arr_h[sq_start:sq_end + 1].max())
+        sq_low = float(arr_l[sq_start:len(arr_l)].min())          # squeeze low (and anything since)
+        _accept("HUNTER", stop=sq_low - 0.2 * atr_value, hints=[sq_high + (sq_high - sq_low)],
+                detail=f"squeeze {sq_end - sq_start + 1} bars | body {body_atr_mult:.1f} ATR | breakout above {format_price(range_high_10)}",
+                zone_low=sq_low, zone_high=sq_high)
+    if fb_signal:
+        fb_lo = safe_float(last["sweep_low"], np.nan)
+        rng_hi = float(arr_h[-26:-1].max())
+        _accept("FAKE_BREAKOUT", stop=fb_lo - 0.2 * atr_value, hints=[(rng_hi + fb_lo) / 2.0, rng_hi],
+                detail=f"sweep {last_idx - last_sweep_idx} bars ago | closed back above the swept low",
+                zone_low=fb_lo, zone_high=price)
+
+    # NEW setups (independent signals, own names / rules / stop / targets)
     new_setups = detect_new_setups(df_1h)
-    for name in new_setups:
-        signals.append(name)
+    for name, det in list(new_setups.items()):
         diag[f"NEW_SETUP.{name}"] += 1
+        _accept(name, stop=det["stop"], hints=det.get("tp_hint"), own1=det.get("tp1"), own2=det.get("tp2"),
+                detail=det.get("detail", ""), zone_low=det.get("zone_low"), zone_high=det.get("zone_high"))
+        if name not in plans: new_setups.pop(name, None)
 
     max_risk = price * MAX_SL_PCT
     risk = min(atr_value * SL_ATR_MULT, max_risk) if atr_value > 0 else max_risk
-    if new_setups and not (hunter_signal or fb_signal) and atr_value > 0:
-        structural_risk = price - min(v["stop"] for v in new_setups.values())
-        if structural_risk > 0:
-            risk = min(max(structural_risk, 0.5 * atr_value), max_risk)
+    if plans: risk = price - next(iter(plans.values()))["stop"]
     stop_loss = price - risk
     target_1 = price + risk * TP1_R
     target_2 = price + risk * TP2_R
@@ -979,7 +1465,7 @@ def analyze_signal(df_1h, df_4h, df_1d, btc):
         "bos_now": bos_now, "range_break": range_break, "support_dist": (dist_to_support_pct if np.isfinite(dist_to_support_pct) else 999.0),
         "rise_before": rise_before, "diag": diag,
         "extra": extra, "above_ema20_1h": bool(ema20 > 0 and price > ema20),
-        "new_setups": new_setups
+        "new_setups": new_setups, "plans": plans
     }
 
 # =========================================================
@@ -1138,12 +1624,56 @@ def build_new_setup_lines(symbol, result, names):
             f"📝 {det['detail']}",
             ""
         ]
+    risk_ = price - stop
+    _rr = lambda x: f"{x:.2f}".rstrip("0").rstrip(".")
+    r1 = (t1 - price) / risk_ if risk_ > 0 else 0.0
+    r2 = (t2 - price) / risk_ if risk_ > 0 else 0.0
     out += [
         f"🛑 SL: <code>{format_price(stop)}</code> (−{stop_pct:.1f}%)",
-        f"🎯 TP1: <code>{format_price(t1)}</code> (+{t1_pct:.1f}%) | 1.5R",
-        f"🎯 TP2: <code>{format_price(t2)}</code> (+{t2_pct:.1f}%) | {TP2_R:g}R",
+        f"🎯 TP1: <code>{format_price(t1)}</code> (+{t1_pct:.1f}%) | {_rr(r1)}R",
+        f"🎯 TP2: <code>{format_price(t2)}</code> (+{t2_pct:.1f}%) | {_rr(r2)}R",
     ]
     return out
+
+
+def symbol_link(symbol):
+    """Coin name as a link to its OKX swap page: Telegram draws links in blue (HTML cannot colour text)."""
+    base = symbol.replace("-USDT-SWAP", "")
+    return f'<a href="https://www.okx.com/trade-swap/{html_escape(symbol.lower())}">{html_escape(base)}</a>'
+
+
+def build_signal_message(symbol, result, name):
+    """One Telegram message per signal: its own emoji, blue coin name, entry / SL / TP1 / TP2 from its own plan."""
+    plan = result["plans"][name]
+    info = SIGNAL_INFO[name]
+    price, stop, t1, t2 = plan["entry"], plan["stop"], plan["tp1"], plan["tp2"]
+    risk = price - stop
+    pct = lambda x: (x / price - 1.0) * 100.0
+    rr = lambda x: f"{(x - price) / risk:.2f}".rstrip("0").rstrip(".")
+    rvol = safe_float(result.get("rvol"))
+    rvol_text = f"{rvol:.1f}x" if rvol < 10 else f"{rvol:.0f}x"
+    tf = lambda k: "🟢" if result[k] else "🔴"
+    btc_map = {"BULLISH": "🟢 Bullish (3/3)", "MIXED-BULLISH": "🟡 Mild bull (2/3)", "WEAK": "🟠 Weak (1/3)", "BEARISH": "🔴 Bearish (0/3)"}
+    lines = [
+        f"{info['emoji']} <b>{info['title']}</b> | 1H | LONG",
+        f"🔵 {symbol_link(symbol)}",
+        "",
+        f"🟢 Entry: <code>{format_price(price)}</code>",
+    ]
+    if plan.get("zone_low") and plan.get("zone_high"):
+        lines.append(f"📍 Zone: <code>{format_price(plan['zone_low'])}</code> – <code>{format_price(plan['zone_high'])}</code>")
+    if plan.get("detail"): lines.append(f"📝 {plan['detail']}")
+    lines += [
+        f"🛑 SL: <code>{format_price(stop)}</code> ({pct(stop):.1f}%)",
+        f"🎯 TP1: <code>{format_price(t1)}</code> (+{pct(t1):.1f}%) | {rr(t1)}R",
+        f"🎯 TP2: <code>{format_price(t2)}</code> (+{pct(t2):.1f}%) | {rr(t2)}R",
+        "",
+        f"📊 Vol <b>{rvol_text}</b> | RSI <b>{result['rsi']:.1f}</b> | Score <b>{int(result['strength'])}/100</b>",
+        f"📅 4H {tf('bull_4h')} | 1D {tf('bull_1d')} | 1W {tf('bull_1w')}",
+        f"₿ BTC: {btc_map.get(str(result.get('btc_regime')), '⚪ N/A')}",
+        f"💵 Money flow: {mf_circle(result.get('money_flow_status', ''))}",
+    ]
+    return "\n".join(lines)
 
 
 def build_new_setup_message(symbol, result, names):
@@ -1557,6 +2087,7 @@ def wait_for_candle_close(max_wait=WAIT_FOR_CANDLE_SEC):
         logger.info("CANDLE SYNC | late start: %.1f min after candle close", since_close / 60)
         return expected_close
     deadline = time.time() + extra_wait + max_wait
+    
     confirmed = False
     while True:
         data = get_json(f"{OKX_BASE}/api/v5/market/candles", {"instId": BTC_INST_ID, "bar": "1H", "limit": "3"}, retries=2)
@@ -1655,12 +2186,10 @@ def main():
     tickers = get_okx_tickers()
     if not symbols or not tickers:
         logger.error("NO SYMBOLS OR TICKERS")
-        send_telegram(f"⚠️ <b>{VERSION}</b>\nScan could not start: no symbols or tickers received.")
         return
     selected = select_top_symbols(symbols, tickers)
     if not selected:
         logger.error("NO SYMBOLS SELECTED")
-        send_telegram(f"⚠️ <b>{VERSION}</b>\nScan could not start: no symbols passed the volume filter.")
         return
 
     logged_keys = load_logged_keys() if DEDUPE_BY_CANDLE else set()
@@ -1680,7 +2209,6 @@ def main():
                 diag_counts.update(result["diag"])
                 signals = result["signals"]
                 if not signals: continue
-                if result["strength"] < MIN_STRENGTH_TO_SEND: below_strength += 1; continue
                 if DEDUPE_BY_CANDLE:
                     new_signals = [signal for signal in signals if make_key(symbol, result["candle_ts"], signal) not in logged_keys]
                     if not new_signals: duplicates += 1; continue
@@ -1688,22 +2216,26 @@ def main():
                     result["signals"] = new_signals
                     signals = new_signals
                 for signal in signals: signal_summary[signal] += 1
-                logger.info("SIGNAL | %s | %s | STRENGTH=%s | RS=%s | BTC=%s", symbol, ",".join(signals), result["strength"], (f"{result['rs']:.1f}%" if np.isfinite(result["rs"]) else "NA"), result["btc_regime"])
-                result["repeat_24h"] = count_signal_repeats_24h(symbol, signals)
-                result["repeat_price_info"] = calculate_repeat_price_changes(symbol, result)
-                result["history_24h"] = get_symbol_history_24h(symbol, safe_float(result["price"]))
+                logger.info("SIGNAL | %s | %s | RS=%s | BTC=%s", symbol, ",".join(signals), (f"{result['rs']:.1f}%" if np.isfinite(result["rs"]) else "NA"), result["btc_regime"])
                 result["money_flow_status"] = get_money_flow_warning(symbol)
-                message = build_telegram_message(symbol, result)
-                delivery_ok = send_telegram(message)
                 try: result["extra"].update(fetch_derivative_context(symbol))
                 except Exception as exc: logger.warning("DERIVATIVE CONTEXT ERROR | %s | %s", symbol, exc)
-                if delivery_ok:
-                    upsert_log(symbol, result, delivery="sent")
-                    for signal in signals: logged_keys.add(make_key(symbol, result["candle_ts"], signal))
-                    sent += 1
-                else:
-                    upsert_log(symbol, result, delivery="failed")
-                    failed_delivery += 1
+                for sname in signals:   # one message and one log row per signal, each with its own levels
+                    plan = result["plans"][sname]
+                    r = dict(result)
+                    r["signals"] = [sname]
+                    r["stop_loss"], r["target_1"], r["target_2"] = plan["stop"], plan["tp1"], plan["tp2"]
+                    r["new_setups"] = {k: v for k, v in (result.get("new_setups") or {}).items() if k == sname}
+                    r["strength"] = calculate_signal_strength(r)
+                    delivery_ok = send_telegram(build_signal_message(symbol, r, sname))
+                    if delivery_ok:
+                        upsert_log(symbol, r, delivery="sent")
+                        logged_keys.add(make_key(symbol, result["candle_ts"], sname))
+                        sent += 1
+                    else:
+                        upsert_log(symbol, r, delivery="failed")
+                        failed_delivery += 1
+                    time.sleep(0.15)
                 run_rows.append((symbol, int(result["candle_ts"])))
                 time.sleep(0.15)
             except Exception as exc:
@@ -1727,7 +2259,7 @@ def main():
     logger.info("REJECTION REASONS: %s", dict(STATS))
     print_diagnostic_report(diag_counts, analyzed)
     write_diagnostics_csv(diag_counts, analyzed)
-    send_scan_status(selected=len(selected), analyzed=analyzed, rejected=rejected, sent=sent, failed_delivery=failed_delivery, below_strength=below_strength, duplicates=duplicates, signal_summary=signal_summary, btc=btc, elapsed=elapsed)
+    # V29: no status / summary message to Telegram. Telegram only ever receives signals.
     logger.info("TOTAL TIME: %.1f seconds", elapsed)
 
 if __name__ == "__main__":
