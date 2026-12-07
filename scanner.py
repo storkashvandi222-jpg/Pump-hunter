@@ -298,7 +298,7 @@ def select_top_symbols(symbols, tickers):
     selected = [x[0] for x in candidates]
     logger.info("SELECTED SYMBOLS: %s", len(selected))
     return selected
-
+    
 def fetch_okx_candles(inst_id, timeframe, limit=OHLC_LIMIT, enforce_minimum=True):
     data = get_json(f"{OKX_BASE}/api/v5/market/candles", {"instId": inst_id, "bar": OKX_BAR.get(timeframe, timeframe), "limit": str(limit)})
     rows = rows_from_response(data)
@@ -534,7 +534,7 @@ def previous_period_high(df_1d, rule="W"):
         current_label = pd.Series([0], index=[now]).resample(rule).max().index[-1]
         previous = grouped[grouped.index < current_label]
         if previous.empty: return np.nan
-        return safe_float(previous.iloc[-1], np.nan)
+        return safe_float(previous.iloc[-1])
     except Exception: return np.nan
 
 def detect_resistance_status(price, high, low, df_1d):
@@ -598,6 +598,7 @@ def relative_strength(df_alt, btc_series, bars=RS_BARS):
 
 # =========================================================
 # DIAGNOSTICS
+
 # =========================================================
 
 def run_gates(diag, name, gates):
@@ -622,7 +623,8 @@ def print_diagnostic_report(diag_counts, analyzed):
             logger.info("[%s]", group)
             last_group = group
         logger.info("%-38s : %s", key, diag_counts[key])
-        # =========================================================
+
+# =========================================================
 # NEW LONG SETUPS (V27)
 # Separate signals with their own names / rules / messages.
 # They never touch HUNTER or FAKE_BREAKOUT logic.
@@ -671,7 +673,7 @@ HC_STOP_ATR = 0.2
 # --- RANGE_SPRING (fake breakdown below a range, quick return) ---
 RS_RANGE_BARS = int(os.getenv("RS_RANGE_BARS", "20"))
 RS_MAX_WIDTH_ATR = float(os.getenv("RS_MAX_WIDTH_ATR", "4.0"))
-RS_MIN_RVOL = float(os.getenv("RS_MIN_RVOL", "1.5"))
+RS_MIN_RVOL = float(os.getenv("RS_MIN_RVOL", "1.5"))  # liquidity grab needs a volume spike
 RS_MIN_PIERCE_ATR = float(os.getenv("RS_MIN_PIERCE_ATR", "0.1"))
 RS_STOP_ATR = 0.2
 
@@ -709,7 +711,7 @@ def detect_brk_retest(o, h, l, c, a, e50, rvol):
         if (rh - rl) > BR_MAX_WIDTH_ATR * atr_b: continue
         if not (c[b] > rh and (c[b] - o[b]) >= BR_BREAK_BODY_ATR * atr_b): continue
         if c[b + 1:last].min() < rh - BR_TOUCH_ATR * atr_b: continue
-        if (l[b + 1:last] <= rh + BR_TOUCH_ATR * atr_b).any(): continue
+        if (l[b + 1:last] <= rh + BR_TOUCH_ATR * atr_b).any(): continue  # first retest only
         atr_l = a[last]
         if not (np.isfinite(atr_l) and atr_l > 0): continue
         if l[last] <= rh + BR_TOUCH_ATR * atr_l and c[last] > rh and _cpos(h, l, c, last) >= 0.5:
@@ -731,9 +733,9 @@ def detect_half_candle(o, h, l, c, a, e50, rvol):
         ph, pl = h[s:b].max(), l[s:b].min()
         if (ph - pl) > HC_MAX_WIDTH_ATR * atr_b: continue
         if (c[b] - o[b]) < HC_BODY_ATR * atr_b or _cpos(h, l, c, b) < 0.7: continue
-        if not (c[b] >= ph and o[b] <= pl + 0.25 * (ph - pl)): continue
+        if not (c[b] >= ph and o[b] <= pl + 0.25 * (ph - pl)): continue  # candle covers the squeeze
         mid = (o[b] + c[b]) / 2.0
-        if k > 1 and (l[b + 1:last] <= mid).any(): continue
+        if k > 1 and (l[b + 1:last] <= mid).any(): continue  # first return only
         atr_l = a[last]
         if not (np.isfinite(atr_l) and atr_l > 0): continue
         if l[last] <= mid + 0.1 * atr_l and c[last] > mid:
@@ -756,12 +758,12 @@ def detect_range_spring(o, h, l, c, a, e50, rvol):
         rh, rl = h[r_start:r_end].max(), l[r_start:r_end].min()
         if (rh - rl) > RS_MAX_WIDTH_ATR * atr_s: continue
         if (l[r_start:r_end] <= rl + 0.5 * atr_s).sum() < 2: continue
-        if not (np.isfinite(e50[r_start]) and c[r_start] < e50[r_start]): continue
+        if not (np.isfinite(e50[r_start]) and c[r_start] < e50[r_start]): continue  # range formed after a decline
         if not (l[sidx] < rl - RS_MIN_PIERCE_ATR * atr_s and c[sidx] > rl): continue
         if k == 0:
             if _cpos(h, l, c, last) < 0.5: continue
         else:
-            if _cpos(h, l, c, sidx) >= 0.5: continue
+            if _cpos(h, l, c, sidx) >= 0.5: continue  # strong spring candle already alerted last hour
             if not (c[last] > o[last] and c[last] > c[sidx] and _cpos(h, l, c, last) >= 0.5): continue
         stop = l[sidx] - RS_STOP_ATR * atr_s
         return {"level": rl, "zone_low": l[sidx], "zone_high": rl, "stop": stop,
@@ -780,9 +782,9 @@ def detect_node_pullback(o, h, l, c, a, e50, rvol):
         if not (np.isfinite(atr_e) and atr_e > 0): continue
         nh, nl = h[st:e + 1].max(), l[st:e + 1].min()
         if (nh - nl) > NP_MAX_WIDTH_ATR * atr_e: continue
-        if (c[st - 1] - c[base]) < NP_IMPULSE_ATR * atr_e: continue
-        if (h[e + 1:last].max() - nh) < NP_LEAVE_ATR * atr_e: continue
-        if (l[e + 2:last] <= nh + 0.2 * atr_e).any(): continue
+        if (c[st - 1] - c[base]) < NP_IMPULSE_ATR * atr_e: continue      # impulse into the node
+        if (h[e + 1:last].max() - nh) < NP_LEAVE_ATR * atr_e: continue   # price left the node upward
+        if (l[e + 2:last] <= nh + 0.2 * atr_e).any(): continue           # first return only (bar e+1 starts the leg, may touch the node edge)
         if c[e + 1:last + 1].min() < nl - 0.2 * atr_e: continue
         atr_l = a[last]
         if not (np.isfinite(atr_l) and atr_l > 0): continue
@@ -823,19 +825,26 @@ def detect_asc_triangle(o, h, l, c, a, e50, rvol):
 
 # =========================================================
 # V28 ADDITIONS: four more LONG setups.
+# Unlike the V27 setups, each one also supplies its OWN targets (tp1 / tp2)
+# taken from its own structure.
+#   VALID_LOW     a candle closes below a low, the next candle closes back above it
+#   DOUBLE_SWEEP  leg 1 + correction + break of leg-1 high + return to correction low, sweep + confirm
+#   ABCD_COLLAR   AB=CD legs, liquidity-sweep "collar" at D, entry on pullback to D
+#   FVG_CHANNEL   FVG at leg-1 high, descending channel, fake break, reaction from the FVG
+# All numbers below are my own working assumptions (not taken from the videos) and can be overridden by env vars.
 # =========================================================
 
-PIV = 3
+PIV = 3  # bars on each side of a confirmed swing pivot
 
 # --- VALID_LOW ---
 VL_LOOKBACK = int(os.getenv("VL_LOOKBACK", "100"))
 VL_DOWN_BARS = int(os.getenv("VL_DOWN_BARS", "60"))
-VL_RISE_ATR = float(os.getenv("VL_RISE_ATR", "4.0"))
-VL_MIN_DROP_ATR = float(os.getenv("VL_MIN_DROP_ATR", "3.0"))
-VL_MIN_BROKEN = int(os.getenv("VL_MIN_BROKEN", "2"))
+VL_RISE_ATR = float(os.getenv("VL_RISE_ATR", "4.0"))        # rally before the decline
+VL_MIN_DROP_ATR = float(os.getenv("VL_MIN_DROP_ATR", "3.0"))  # decline from the swing high to the low
+VL_MIN_BROKEN = int(os.getenv("VL_MIN_BROKEN", "2"))        # lows broken during the decline
 VL_MAX_DEPTH_ATR = float(os.getenv("VL_MAX_DEPTH_ATR", "1.5"))
 VL_STOP_ATR = 0.2
-VL_CONF_BODY_ATR = float(os.getenv("VL_CONF_BODY_ATR", "0.3"))
+VL_CONF_BODY_ATR = float(os.getenv("VL_CONF_BODY_ATR", "0.3"))   # the confirmation candle must be a real green candle
 VL_CONF_CPOS = float(os.getenv("VL_CONF_CPOS", "0.5"))
 
 # --- DOUBLE_SWEEP ---
@@ -857,7 +866,7 @@ AC_LOOKBACK = int(os.getenv("AC_LOOKBACK", "140"))
 AC_MAX_D_AGE = int(os.getenv("AC_MAX_D_AGE", "40"))
 AC_LEG_SPAN = int(os.getenv("AC_LEG_SPAN", "80"))
 AC_MIN_LEG_ATR = float(os.getenv("AC_MIN_LEG_ATR", "3.0"))
-AC_LEG_TOL = float(os.getenv("AC_LEG_TOL", "0.15"))
+AC_LEG_TOL = float(os.getenv("AC_LEG_TOL", "0.15"))         # |CD - AB| <= 15% of AB
 AC_NODE_ATR = float(os.getenv("AC_NODE_ATR", "2.0"))
 AC_MIN_SHOULDER_ATR = float(os.getenv("AC_MIN_SHOULDER_ATR", "0.5"))
 AC_SHOULDER_RATIO = float(os.getenv("AC_SHOULDER_RATIO", "0.5"))
@@ -889,8 +898,8 @@ FC_STOP_ATR = 0.2
 def _ok(x):
     return bool(np.isfinite(x) and x > 0)
 
-
 def _pivots(h, l, upto, lookback, piv=PIV):
+    """Confirmed swing pivots (piv bars each side) using only bars <= upto."""
     start = max(piv, upto - lookback)
     ph, pl = [], []
     for i in range(start, upto - piv + 1):
@@ -1048,6 +1057,7 @@ def detect_abcd_collar(o, h, l, c, a, e50, rvol):
 
 
 def _fc_try(o, h, l, c, a, ph, pl, hi, ai, atr):
+    """FVG_CHANNEL check for one (leg-2 top, leg-1 top) pair. Returns a setup dict or None."""
     last = len(c) - 1
     atr_h = a[hi]
     bi = ai + int(np.argmin(l[ai:hi]))
@@ -1120,7 +1130,6 @@ def detect_fvg_channel(o, h, l, c, a, e50, rvol):
     return None
 
 
-# --- SWEEP_CHOCH ---
 SC_LOOKBACK = int(os.getenv("SC_LOOKBACK", "20"))
 SC_SWEEP_BARS = int(os.getenv("SC_SWEEP_BARS", "5"))
 SC_CHOCH_BARS = int(os.getenv("SC_CHOCH_BARS", "10"))
@@ -1131,7 +1140,6 @@ SC_RSI_MIN, SC_RSI_MAX = 40.0, 75.0
 SC_STOP_ATR = 0.2
 SC_MAX_RISK_ATR = float(os.getenv("SC_MAX_RISK_ATR", "5.0"))
 
-# --- BASE_BREAK ---
 BB_BARS = int(os.getenv("BB_BARS", "24"))
 BB_MAX_RANGE_PCT = float(os.getenv("BB_MAX_RANGE_PCT", "6.0"))
 BB_CALM_ATR = float(os.getenv("BB_CALM_ATR", "2.0"))
@@ -1203,13 +1211,14 @@ def detect_base_break(o, h, l, c, a, e50, rvol):
             "tp_hint": [bh + height, bh + 2 * height],
             "detail": f"24-bar base {range_pct:.1f}% wide, base high {format_price(bh)} | candle +{move:.1f}% | body {body / patr:.1f} ATR"}
 
-
 TP1_MIN_R = 1.2
 TP1_MAX_R = 3.0
 OWN_TP1_MIN_R = 1.0
 
 
 def _struct_targets(price, stop, atr, h, l, hints=None, own1=None, own2=None):
+    """Entry = signal-candle close. TP1/TP2 come from structure (measured moves / swing highs);
+    R-based only as fallback. Returns (tp1, tp2) or None when the setup's own TP1 pays < 1R."""
     risk = price - stop
     if risk <= 0: return None
     cands = [float(v) for v in (hints or []) if v is not None and np.isfinite(v) and v > price + 0.3 * atr]
@@ -1234,6 +1243,7 @@ def _struct_targets(price, stop, atr, h, l, hints=None, own1=None, own2=None):
 
 
 def _make_plan(price, stop, atr, h, l, hints=None, own1=None, own2=None, detail="", zone_low=None, zone_high=None):
+    """Returns (plan, reject_reason). The stop is structural; if it is too far the signal is REJECTED, never clamped."""
     if not (np.isfinite(stop) and stop > 0 and price > stop): return None, "bad_stop"
     if atr > 0: stop = min(stop, price - 0.5 * atr)
     if (price - stop) > price * MAX_SL_PCT: return None, "sl_too_far"
@@ -1453,9 +1463,6 @@ def analyze_signal(df_1h, df_4h, df_1d, btc):
         "extra": extra, "above_ema20_1h": bool(ema20 > 0 and price > ema20),
         "new_setups": new_setups, "plans": plans
     }
-    # =========================================================
-# V25.9 DATA-ONLY METRICS (logged to CSV, never used for signals)
-# =========================================================
 
 def compute_extra_metrics(df, price, atr_value, risk, body_atr_mult):
     out = {}
@@ -1467,7 +1474,6 @@ def compute_extra_metrics(df, price, atr_value, risk, body_atr_mult):
         out["body_atr"] = round(float(body_atr_mult), 2)
         ema20 = safe_float(last["ema20"])
         out["ext_ema20_atr"] = round((price - ema20) / atr_value, 2) if (atr_value > 0 and ema20 > 0) else ""
-
         highs = df["high"].to_numpy(dtype=float)[-201:-1]
         w, cands = 3, []
         for i in range(w, len(highs) - w):
@@ -1476,6 +1482,7 @@ def compute_extra_metrics(df, price, atr_value, risk, body_atr_mult):
         for hv in highs[-w:]:
             if hv > price * 1.0001: cands.append(hv)
         out["dist_resist_R"] = round((min(cands) - price) / risk, 2) if (cands and risk > 0) else ""
+
 
         ts = pd.to_numeric(df["timestamp"], errors="coerce").to_numpy(dtype=float)
         tp = ((df["high"] + df["low"] + df["close"]) / 3.0).to_numpy(dtype=float)
@@ -1496,6 +1503,7 @@ def compute_extra_metrics(df, price, atr_value, risk, body_atr_mult):
     except Exception as exc:
         logger.warning("EXTRA METRICS ERROR: %s", exc)
     return out
+
 
 def fetch_derivative_context(symbol):
     out = {"funding": "", "oi_chg_1h": "", "oi_chg_4h": ""}
@@ -1519,6 +1527,7 @@ def fetch_derivative_context(symbol):
         logger.warning("OI ERROR | %s | %s", symbol, exc)
     return out
 
+
 def backfill_scan_context(run_rows, breadth_pct):
     if not run_rows: return
     df = load_log()
@@ -1530,6 +1539,7 @@ def backfill_scan_context(run_rows, breadth_pct):
         df.loc[mask, "n_signals_hour"] = n
         df.loc[mask, "breadth_pct"] = (round(breadth_pct, 1) if breadth_pct is not None else np.nan)
     save_log(df)
+
 
 # =========================================================
 # STRENGTH
@@ -1563,9 +1573,11 @@ def calculate_signal_strength(result):
     if "HUNTER" in signals: score += 5
     return max(0, min(100, int(score)))
 
+
 # =========================================================
 # TELEGRAM FORMAT
 # =========================================================
+
 def format_price(value):
   value = safe_float(value)
   if value <= 0:
@@ -1578,6 +1590,7 @@ def format_price(value):
 
 
 def mf_circle(text):
+    """Money flow display only: green = inflow confirmed, white = none. Logic untouched."""
     t = str(text)
     if t.startswith("✅"): return "🟢 Inflow"
     if t.startswith("⚠️"): return "🟡 Overheated"
@@ -1590,6 +1603,7 @@ def mf_circle(text):
 # =========================================================
 
 def build_new_setup_lines(symbol, result, names):
+    """Own message format for the V27 setups: zone, structural stop, targets, rule details."""
     price = safe_float(result["price"])
     stop = safe_float(result["stop_loss"])
     t1, t2 = safe_float(result["target_1"]), safe_float(result["target_2"])
@@ -1620,11 +1634,13 @@ def build_new_setup_lines(symbol, result, names):
 
 
 def symbol_link(symbol):
+    """Coin name as a link to its OKX swap page: Telegram draws links in blue (HTML cannot colour text)."""
     base = symbol.replace("-USDT-SWAP", "")
     return f'<a href="https://www.okx.com/trade-swap/{html_escape(symbol.lower())}">{html_escape(base)}</a>'
 
 
 def build_signal_message(symbol, result, name):
+    """One Telegram message per signal: its own emoji, blue coin name, entry / SL / TP1 / TP2 from its own plan."""
     plan = result["plans"][name]
     info = SIGNAL_INFO[name]
     price, stop, t1, t2 = plan["entry"], plan["stop"], plan["tp1"], plan["tp2"]
@@ -1747,9 +1763,6 @@ def build_telegram_message(symbol, result):
 
     return "\n".join(lines)
 
-# =========================================================
-# TELEGRAM SEND
-# =========================================================
 
 def send_telegram(message):
     if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
@@ -1792,6 +1805,7 @@ def send_scan_status(selected, analyzed, rejected, sent, failed_delivery, below_
     logger.info("TELEGRAM SCAN STATUS: %s", "SENT" if ok else "FAILED")
     return ok
 
+
 # =========================================================
 # CSV LOG
 # =========================================================
@@ -1809,6 +1823,7 @@ def load_log():
         logger.warning("LOG READ ERROR: %s", exc)
         return pd.DataFrame(columns=LOG_COLUMNS)
 
+
 def prune_log(df):
     if df.empty: return df
     logged = pd.to_datetime(df["logged_at"], errors="coerce", utc=True)
@@ -1816,11 +1831,13 @@ def prune_log(df):
     keep = logged.isna() | (logged >= cutoff) | (df["status"].astype(str) == "pending")
     return df[keep]
 
+
 def save_log(df):
     df = prune_log(df)
     temp_file = LOG_FILE + ".tmp"
     df[LOG_COLUMNS].to_csv(temp_file, index=False)
     os.replace(temp_file, LOG_FILE)
+
 
 def load_logged_keys():
     df = load_log()
@@ -1835,7 +1852,9 @@ def load_logged_keys():
         except Exception: continue
     return keys
 
+
 def compute_tags(result):
+    """Short descriptive tags stored in the 'tag' log column (data only, never used for signals)."""
     tags = []
     try:
         regime = str(result.get("btc_regime", "") or "")
@@ -1868,6 +1887,7 @@ def _build_log_row_base(symbol, result, delivery):
         "tag": ",".join(compute_tags(result)), "inst_category": inst_category_name(symbol)
     }
 
+
 def build_log_row(symbol, result, delivery):
     row = _build_log_row_base(symbol, result, delivery)
     ex = result.get("extra") or {}
@@ -1877,6 +1897,7 @@ def build_log_row(symbol, result, delivery):
     row["breadth_pct"] = ""
     for col in OUT_COLUMNS: row[col] = ""
     return row
+
 
 def upsert_log(symbol, result, delivery="sent"):
     row = build_log_row(symbol, result, delivery)
@@ -1897,6 +1918,7 @@ def upsert_log(symbol, result, delivery="sent"):
         df = pd.concat([df, pd.DataFrame([row], columns=LOG_COLUMNS)], ignore_index=True)
     save_log(df)
 
+
 def count_signal_repeats_24h(symbol, signals):
     df = load_log()
     counts = {signal: 0 for signal in signals}
@@ -1914,6 +1936,7 @@ def count_signal_repeats_24h(symbol, signals):
     except Exception as exc:
         logger.warning("24H REPEAT COUNT ERROR | %s | %s", symbol, exc)
         return counts
+
 
 def get_signal_previous_prices(symbol, signals):
     df = load_log()
@@ -1936,6 +1959,7 @@ def get_signal_previous_prices(symbol, signals):
         logger.warning("PREVIOUS SIGNAL PRICE ERROR | %s | %s", symbol, exc)
         return result
 
+
 def calculate_repeat_price_changes(symbol, result):
     signals = result["signals"]
     previous_info = get_signal_previous_prices(symbol, signals)
@@ -1946,7 +1970,9 @@ def calculate_repeat_price_changes(symbol, result):
             previous_info[signal]["change_pct"] = ((current_price - previous_price) / previous_price) * 100.0
     return previous_info
 
+
 HISTORY_24H_MAX_LINES = 8
+
 
 def get_symbol_history_24h(symbol, currenth_price):
     df = load_log()
@@ -1972,11 +1998,16 @@ def get_symbol_history_24h(symbol, currenth_price):
         logger.warning("HISTORY 24H ERROR | %s | %s", symbol, exc)
         return []
 
+
 # =========================================================
 # OUTCOME TRACKING
 # =========================================================
 
 def classify_outcome(after, stop, tp1, tp2, horizon):
+    """Look at the first `horizon` closed 1H bars after the signal and say what happened:
+    SL = stop touched first (a bar touching both counts as SL), TP1 / TP2 = target reached,
+    TP1>SL = TP1 was reached and the stop was touched afterwards, none = neither touched.
+    Returns (label, bar number of the first event or None)."""
     hi = after["high"].to_numpy(dtype=float)[:horizon]
     lo = after["low"].to_numpy(dtype=float)[:horizon]
     reached_at = None
@@ -1992,7 +2023,9 @@ def classify_outcome(after, stop, tp1, tp2, horizon):
             if hit_tp2: return "TP2", reached_at
             if hit_stop: return "TP1>SL", reached_at
     return ("TP1", reached_at) if reached_at else ("none", None)
-    def update_outcomes():
+
+
+def update_outcomes():
     df = load_log()
     if df.empty: return
     numeric_cols = ["candle_ts", "price", "r1h", "r4h", "r24h", "mfe", "mae"]
@@ -2016,9 +2049,7 @@ def classify_outcome(after, stop, tp1, tp2, horizon):
             if now > ts + 100 * TF_MS["1H"]: df.at[idx, "status"] = "expired"; changed = True
             continue
         expected_ts = int(ts) + TF_MS["1H"]
-        first_ts = int(after["timestamp"].iloc[0])
-        # V30 FIX: tolerate missing candles (1-6h gap) instead of skipping forever
-        if first_ts < expected_ts or first_ts > expected_ts + 6 * TF_MS["1H"]:
+        if int(after["timestamp"].iloc[0]) != expected_ts:
             if now > ts + 100 * TF_MS["1H"]: df.at[idx, "status"] = "expired"; changed = True
             continue
         entry = safe_float(row["price"])
@@ -2044,29 +2075,6 @@ def classify_outcome(after, stop, tp1, tp2, horizon):
     if changed:
         save_log(df)
         logger.info("OUTCOMES UPDATED")
-
-
-# =========================================================
-# RESEARCH ANALYTICS (DATA ONLY - NEVER A SIGNAL FILTER)
-# =========================================================
-
-ANALYTICS_BASE_COLUMNS = [
-    "signal_id", "logged_at", "symbol", "setup", "candle_ts", "signal_time_utc",
-    "signal_hour_utc", "signal_hour_berlin", "weekday_utc", "weekday_berlin",
-    "price", "atr", "stop", "tp1", "tp2", "zone_low", "zone_high", "strength",
-    "rvol", "rsi", "adx", "htf_score", "bull_4h", "btc_regime", "btc_score",
-    "status", "bars_observed", "best_low_time_utc", "best_low_hour_utc",
-    "best_low_hour_berlin", "pullback_before_1r_pct", "bars_to_tp1", "bars_to_tp2",
-    "outcome_72h", "same_bar_ambiguity"
-]
-for _h in ANALYTICS_HORIZONS:
-    ANALYTICS_BASE_COLUMNS += [f"ret_{_h}h_pct", f"mfe_{_h}h_pct", f"mae_{_h}h_pct"]
-for _label in ("next_open", "pullback_025_atr", "pullback_050_atr", "pullback_100_atr", "zone_retest"):
-    ANALYTICS_BASE_COLUMNS += [f"{_label}_entry", f"{_label}_fill_3bars", f"{_label}_fill_6bars", f"{_label}_mfe_72h_pct", f"{_label}_mae_72h_pct"]
-    _expiries = (1,) if _label == "next_open" else (3, 6)
-    for _expiry in _expiries:
-        for _rr in ("1R", "1_5R", "2R", "3R"):
-            ANALYTICS_BASE_COLUMNS.append(f"{_label}_{_expiry}bar_{_rr}_outcome")
 
 
 def _analytics_read():
@@ -2326,50 +2334,6 @@ def _write_golden_hours_report(frame=None):
     except Exception as exc:
         logger.warning("GOLDEN HOURS REPORT ERROR: %s", exc)
 
-
-# =========================================================
-# ANALYZE ONE SYMBOL
-# =========================================================
-
-def analyze_symbol(symbol, ticker, btc):
-    try:
-        # V30 FIX: reject signals if scan ran too soon after candle close (incomplete candle)
-        if SCAN_LAG_SEC is not None and SCAN_LAG_SEC < 30:
-            bump("candle_not_ready")
-            return None
-        df_1h = fetch_okx_candles(symbol, "1H", OHLC_LIMIT)
-        df_4h = fetch_okx_candles(symbol, "4H", OHLC_LIMIT)
-        df_1d = fetch_okx_candles(symbol, "1D", DAILY_LIMIT)
-        if df_1h is None or df_4h is None or df_1d is None: bump("no_data_or_short"); return None
-        if not candles_fresh(df_1h, "1H", SCAN_REF_MS): bump("stale_1h"); return None
-        if not candles_fresh(df_4h, "4H", SCAN_REF_MS): bump("stale_4h"); return None
-        if not candles_fresh(df_1d, "1D", SCAN_REF_MS): bump("stale_1d"); return None
-        result = analyze_signal(df_1h, df_4h, df_1d, btc)
-        if result is None: return None
-        ticker_price, candle_price = safe_float(ticker.get("price")), safe_float(result["price"])
-        if ticker_price <= 0 or candle_price <= 0: bump("bad_ticker_price"); return None
-        gap = abs(ticker_price - candle_price) / candle_price
-        if gap > PRICE_GAP_LIMIT: bump("price_gap"); return None
-        result["change_24h"] = safe_float(ticker.get("change_24h"))
-        result["volume_24h"] = safe_float(ticker.get("volume_24h"))
-        result["candle_close_ms"] = int(result["candle_ts"]) + TF_MS["1H"]
-        if result["signals"]: result["strength"] = calculate_signal_strength(result)
-        return {"symbol": symbol, "result": result}
-    except Exception as exc:
-        bump("exception")
-        logger.warning("ANALYZE ERROR | %s | %s", symbol, exc)
-        return None
-
-
-# =========================================================
-# CANDLE CLOSE SYNC
-# =========================================================
-
-def wait_for_candle_close(max_wait=WAIT_FOR_CANDLE_SEC):
-    hour = TF_MS["1H"]
-    now = utc_now_ms()
-    to_boundary_ms = hour - (now % hour)
-    if to_boundary_ms <= 180_000:
         expected_close = (now // hour) * hour + hour
         extra_wait = to_boundary_ms / 1000.0
     else:
@@ -2478,7 +2442,6 @@ def main():
 
     try: update_outcomes()
     except Exception as exc: logger.warning("OUTCOME UPDATE ERROR: %s", exc)
-    # Research analytics are isolated: failures never stop market scanning or Telegram delivery.
     try: update_research_analytics()
     except Exception as exc: logger.warning("RESEARCH ANALYTICS ERROR: %s", exc)
 
@@ -2566,3 +2529,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
