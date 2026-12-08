@@ -1,2 +1,2 @@
 kind,setup,n_total,n_complete_72h,n_pending,tp1_or_better_pct,tp2_pct,sl_pct,tp1_then_sl_pct,ambiguous_pct,no_hit_72h_pct,avg_realized_R,avg_ret_24h_pct,avg_ret_72h_pct,avg_mfe_72h_pct,avg_mae_72h_pct,avg_pullback_before_tp1_pct,avg_hours_to_tp1,sample_quality
-REAL_SIGNAL,ALL,64,0,64,,,,,,,,,,,,,,EARLY_SAMPLE
+REAL_SIGNAL,ALL,65,0,65,,,,,,,,,,,,,,EARLY_SAMPLE
