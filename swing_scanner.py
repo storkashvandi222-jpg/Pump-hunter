@@ -9,8 +9,8 @@ from collections import Counter
 import scanner as main_scanner
 
 # =========================================================
-# SWING SCANNER (V1) - DAILY TIMEFRAME
-# اسکنر شکار الگوهای بزرگ در تایم‌فریم روزانه
+# SWING SCANNER (V2) - DAILY TIMEFRAME - STRICT FILTERS
+# اسکنر شکار الگوهای بزرگ در تایم‌فریم روزانه با فیلترهای سخت‌گیرانه
 # =========================================================
 
 SWING_LOG_FILE = "swing_signals_log.csv"
@@ -18,22 +18,30 @@ SWING_TIMEFRAME = "1D"
 SWING_OHLC_LIMIT = 200
 SWING_MAX_WORKERS = 5
 
-# تنظیمات مخصوص هر استراتژی
-# --- DOUBLE_BOTTOM ---
-DB_LOOKBACK = 100          # برای پیدا کردن کف‌ها
-DB_PIVOT_WINDOW = 5        # اندازه پنجره برای تشخیص کف (Pivot)
-DB_PRICE_TOLERANCE = 0.02  # اختلاف مجاز بین دو کف (۲٪)
-DB_MIN_BARS_BETWEEN = 10   # حداقل فاصله بین دو کف
+# --- تنظیمات DOUBLE_BOTTOM ---
+DB_LOOKBACK = 100
+DB_PIVOT_WINDOW = 5
+DB_PRICE_TOLERANCE = 0.01   # اختلاف مجاز بین دو کف (۱٪) - بسیار سخت‌گیرانه
+DB_MIN_BARS_BETWEEN = 15    # حداقل ۱۵ کندل فاصله بین دو کف
+DB_MIN_RVOL = 2.0           # حجم حداقل ۲ برابر
+DB_MIN_BODY_ATR = 1.0       # بدنه کندل شکست حداقل ۱ برابر ATR
 
-# --- DESCENDING_WEDGE ---
-DW_LOOKBACK = 60           # برای تشخیص گُوه
+# --- تنظیمات DESCENDING_WEDGE ---
+DW_LOOKBACK = 60
 DW_PIVOT_WINDOW = 3
+DW_MIN_PIVOTS = 3           # نیاز به ۳ سقف پایین‌تر و ۳ کف پایین‌تر
+DW_MIN_BARS_SPAN = 10       # حداقل فاصله زمانی بین اولین و آخرین سقف
+DW_MAX_BARS_SPAN = 60       # حداکثر فاصله زمانی
+DW_MAX_SQUEEZE_RATIO = 0.8  # فشردگی: ارتفاع آخر باید حداکثر ۸۰٪ ارتفاع اول باشد
+DW_MIN_RVOL = 2.0           # حجم حداقل ۲ برابر
+DW_MIN_BODY_ATR = 1.0       # بدنه کندل شکست حداقل ۱ برابر ATR
 
-# --- FLAG_BREAKOUT ---
-FB_IMPULSE_BARS = 10       # حرکت اولیه (Impulse)
-FB_FLAG_BARS = 10          # فشردگی (Flag)
-FB_MIN_IMPULSE_ATR = 3.0   # حداقل قدرت حرکت اولیه (۳ برابر ATR)
-FB_MAX_FLAG_RANGE_ATR = 2.0 # حداکثر عرض پرچم (۲ برابر ATR)
+# --- تنظیمات FLAG_BREAKOUT ---
+FB_IMPULSE_BARS = 10
+FB_FLAG_BARS = 10
+FB_MIN_IMPULSE_ATR = 4.0    # حرکت اولیه حداقل ۴ برابر ATR (سخت‌گیرانه)
+FB_MAX_FLAG_RANGE_ATR = 1.5 # حداکثر عرض پرچم ۱.۵ برابر ATR
+FB_MIN_RVOL = 2.0           # حجم حداقل ۲ برابر
 
 # =========================================================
 # HELPER FUNCTIONS
@@ -71,7 +79,7 @@ def send_swing_telegram(signal_type, symbol, entry, sl, tp1, tp2, detail):
     main_scanner.send_telegram(message)
 
 # =========================================================
-# DETECTORS (منطق سه استراتژی)
+# DETECTORS (منطق سه استراتژی با فیلترهای سخت‌گیرانه)
 # =========================================================
 
 def detect_double_bottom(df):
@@ -85,7 +93,7 @@ def detect_double_bottom(df):
     # فاصله زمانی
     if (l2_idx - l1_idx) < DB_MIN_BARS_BETWEEN: return None
     
-    # اختلاف قیمت
+    # اختلاف قیمت (بسیار کم - ۱٪)
     price_diff = abs(l1_price - l2_price) / l1_price
     if price_diff > DB_PRICE_TOLERANCE: return None
     
@@ -96,10 +104,14 @@ def detect_double_bottom(df):
     current_price = df['close'].iloc[-1]
     if current_price <= neckline: return None
     
-    # حجم
-    if df['rvol'].iloc[-1] < 1.5: return None
+    # حجم قوی
+    if df['rvol'].iloc[-1] < DB_MIN_RVOL: return None
     
-    stop = min(l1_price, l2_price) * 0.99 # کمی پایین‌تر از کف
+    # بدنه کندل شکست قوی
+    body = df['close'].iloc[-1] - df['open'].iloc[-1]
+    if body < df['atr'].iloc[-1] * DB_MIN_BODY_ATR: return None
+    
+    stop = min(l1_price, l2_price) * 0.99
     height = neckline - min(l1_price, l2_price)
     tp1 = neckline + height
     tp2 = neckline + (height * 2)
@@ -109,40 +121,58 @@ def detect_double_bottom(df):
 
 def detect_descending_wedge(df):
     highs, lows = find_pivots(df, DW_PIVOT_WINDOW)
-    if len(highs) < 2 or len(lows) < 2: return None
     
-    # دو سقف پایین‌تر
-    h1_idx, h1_price = highs[-2]
-    h2_idx, h2_price = highs[-1]
-    if not (h2_price < h1_price): return None
+    # نیاز به ۳ سقف و ۳ کف
+    if len(highs) < DW_MIN_PIVOTS or len(lows) < DW_MIN_PIVOTS: return None
     
-    # دو کف پایین‌تر
-    lo1_idx, lo1_price = lows[-2]
-    lo2_idx, lo2_price = lows[-1]
-    if not (lo2_price < lo1_price): return None
+    # ۳ سقف پایین‌تر (Lower Highs)
+    h1_idx, h1_price = highs[-3]
+    h2_idx, h2_price = highs[-2]
+    h3_idx, h3_price = highs[-1]
+    if not (h3_price < h2_price < h1_price): return None
+    
+    # ۳ کف پایین‌تر (Lower Lows)
+    lo1_idx, lo1_price = lows[-3]
+    lo2_idx, lo2_price = lows[-2]
+    lo3_idx, lo3_price = lows[-1]
+    if not (lo3_price < lo2_price < lo1_price): return None
+    
+    # فاصله زمانی منطقی
+    if (h3_idx - h1_idx) < DW_MIN_BARS_SPAN or (h3_idx - h1_idx) > DW_MAX_BARS_SPAN: return None
+    if (lo3_idx - lo1_idx) < DW_MIN_BARS_SPAN or (lo3_idx - lo1_idx) > DW_MAX_BARS_SPAN: return None
+    
+    # فشردگی: ارتفاع آخر باید کمتر از ارتفاع اول باشد
+    height_1 = h1_price - lo1_price
+    height_3 = h3_price - lo3_price
+    if height_3 >= height_1 * DW_MAX_SQUEEZE_RATIO: return None
     
     # خط بالایی گُوه
-    slope_highs = (h2_price - h1_price) / (h2_idx - h1_idx)
-    projected_high = h2_price + slope_highs * (len(df) - 1 - h2_idx)
+    slope_highs = (h3_price - h1_price) / (h3_idx - h1_idx)
+    projected_high = h3_price + slope_highs * (len(df) - 1 - h3_idx)
     
     # آیا قیمت فعلی خط بالایی را شکسته؟
     current_price = df['close'].iloc[-1]
     if current_price <= projected_high: return None
     
-    if df['rvol'].iloc[-1] < 1.5: return None
+    # حجم قوی
+    if df['rvol'].iloc[-1] < DW_MIN_RVOL: return None
     
-    stop = lo2_price * 0.99
-    height = h1_price - lo2_price
+    # بدنه کندل شکست قوی
+    body = df['close'].iloc[-1] - df['open'].iloc[-1]
+    if body < df['atr'].iloc[-1] * DW_MIN_BODY_ATR: return None
+    
+    stop = lo3_price * 0.99
+    height = h1_price - lo3_price
     tp1 = current_price + height
     tp2 = current_price + (height * 2)
     
     return {"entry": current_price, "stop": stop, "tp1": tp1, "tp2": tp2,
-            "detail": f"Descending wedge breakout | Resistance broken"}
+            "detail": f"Descending wedge breakout | 3 lower highs + 3 lower lows"}
 
 def detect_flag_breakout(df):
     if len(df) < FB_IMPULSE_BARS + FB_FLAG_BARS + 5: return None
     
-    # حرکت اولیه (Impulse): ۱۰ کندل قبل از پرچم
+    # حرکت اولیه (Impulse)
     impulse_start = len(df) - FB_FLAG_BARS - FB_IMPULSE_BARS
     impulse_end = len(df) - FB_FLAG_BARS
     
@@ -153,7 +183,7 @@ def detect_flag_breakout(df):
     
     if impulse_size < FB_MIN_IMPULSE_ATR * atr: return None
     
-    # فشردگی (Flag): FB_FLAG_BARS کندل آخر
+    # فشردگی (Flag)
     flag_high = df['high'].iloc[-FB_FLAG_BARS:].max()
     flag_low = df['low'].iloc[-FB_FLAG_BARS:].min()
     flag_range = flag_high - flag_low
@@ -163,6 +193,9 @@ def detect_flag_breakout(df):
     # آیا قیمت فعلی سقف پرچم را شکسته؟
     current_price = df['close'].iloc[-1]
     if current_price <= flag_high: return None
+    
+    # حجم قوی
+    if df['rvol'].iloc[-1] < FB_MIN_RVOL: return None
     
     stop = flag_low * 0.99
     tp1 = current_price + impulse_size
@@ -212,7 +245,7 @@ def save_swing_log(symbol, signal_type, entry, sl, tp1, tp2):
 def main():
     logger = main_scanner.logger
     logger.info("=" * 60)
-    logger.info("STARTING SWING SCANNER (DAILY TIMEFRAME)")
+    logger.info("STARTING SWING SCANNER (DAILY TIMEFRAME) - STRICT MODE")
     logger.info("=" * 60)
     
     # دریافت لیست ارزها
@@ -236,16 +269,18 @@ def main():
                 logger.warning(f"Error analyzing {sym}: {e}")
     
     # پردازش سیگنال‌ها
+    total_signals = 0
     for item in results:
         symbol = item["symbol"]
         for sig_type, sig_data in item["signals"]:
             logger.info(f"SIGNAL | {symbol} | {sig_type} | Entry: {sig_data['entry']}")
             send_swing_telegram(sig_type, symbol, sig_data["entry"], sig_data["stop"], sig_data["tp1"], sig_data["tp2"], sig_data["detail"])
             save_swing_log(symbol, sig_type, sig_data["entry"], sig_data["stop"], sig_data["tp1"], sig_data["tp2"])
-            time.sleep(0.5) # تاخیر بین ارسال پیام‌ها
+            total_signals += 1
+            time.sleep(0.5)
     
     logger.info("=" * 60)
-    logger.info("SWING SCAN COMPLETED. Total signals: %d", sum(len(r["signals"]) for r in results))
+    logger.info("SWING SCAN COMPLETED. Total signals: %d", total_signals)
     logger.info("=" * 60)
 
 if __name__ == "__main__":
