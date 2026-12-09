@@ -64,6 +64,7 @@ jobs:
             pattern_report.csv
             entry_models_report.csv
             golden_hours_report.csv
+            context_report.csv
           if-no-files-found: ignore
           retention-days: 30
 
@@ -73,7 +74,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          for file in signals_log.csv signal_analytics.csv pattern_report.csv entry_models_report.csv golden_hours_report.csv; do
+          for file in signals_log.csv signal_analytics.csv pattern_report.csv entry_models_report.csv golden_hours_report.csv context_report.csv; do
             if [ -f "$file" ]; then
               git add "$file"
               echo "$file found and staged."
