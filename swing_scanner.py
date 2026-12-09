@@ -1,4 +1,3 @@
-
 import os
 import time
 import logging
@@ -11,7 +10,7 @@ import scanner as main_scanner
 
 
 # =========================================================
-# SWING SCANNER V3 - OKX DAILY LONG
+# SWING SCANNER V3.1 - OKX DAILY LONG
 # Double Bottom + Descending Wedge + Bull Flag
 # =========================================================
 
@@ -166,6 +165,16 @@ def prepare_dataframe(df):
 
     if len(df) < 60:
         return None
+
+    # ✅ FIX 1: Save real candle marker before reset_index
+    if timestamp_col is not None:
+        df["_candle_marker"] = df[timestamp_col].astype(str)
+    elif isinstance(df.index, pd.DatetimeIndex):
+        df["_candle_marker"] = df.index.astype(str)
+    else:
+        df["_candle_marker"] = pd.Timestamp.now(
+            tz="UTC"
+        ).strftime("%Y-%m-%d")
 
     return df.reset_index(drop=True)
 
@@ -692,19 +701,12 @@ def detect_flag_breakout(df):
 # SIGNAL ID AND DUPLICATE PROTECTION
 # =========================================================
 
+# ✅ FIX 2: get_signal_id now uses the saved real candle marker
 def get_signal_id(symbol, signal_type, df):
 
-    # Each signal belongs to a specific closed daily candle.
-    candle_marker = str(len(df) - 1)
-
-    if "ts" in df.columns:
-        candle_marker = str(df["ts"].iloc[-1])
-
-    elif "timestamp" in df.columns:
-        candle_marker = str(df["timestamp"].iloc[-1])
-
-    elif isinstance(df.index, pd.DatetimeIndex):
-        candle_marker = str(df.index[-1])
+    candle_marker = str(
+        df["_candle_marker"].iloc[-1]
+    )
 
     return f"{symbol}|{signal_type}|{candle_marker}"
 
@@ -893,7 +895,7 @@ def main():
     logger = main_scanner.logger
 
     logger.info("=" * 60)
-    logger.info("SWING HUNTER V3 STARTED | DAILY LONG")
+    logger.info("SWING HUNTER V3.1 STARTED | DAILY LONG")
     logger.info("=" * 60)
 
     symbols = main_scanner.get_okx_usdt_swaps()
