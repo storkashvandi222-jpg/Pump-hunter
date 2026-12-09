@@ -4,13 +4,14 @@ import logging
 import numpy as np
 import pandas as pd
 
+from datetime import datetime, timezone, timedelta
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import scanner as main_scanner
 
 
 # =========================================================
-# SWING SCANNER V3.1 - OKX DAILY LONG
+# SWING SCANNER V3.2 - OKX DAILY LONG
 # Double Bottom + Descending Wedge + Bull Flag
 # =========================================================
 
@@ -52,9 +53,11 @@ DW_MIN_WIDTH_ATR = 1.0
 FB_IMPULSE_BARS = 10
 FB_FLAG_BARS = 10
 FB_MIN_IMPULSE_ATR = 4.0
+FB_MIN_NET_IMPULSE_ATR = 2.5
 FB_MAX_FLAG_RANGE_ATR = 2.5
 FB_MAX_RETRACEMENT = 0.50
 FB_MIN_IMPULSE_RVOL = 1.3
+FB_MAX_FLAG_UP_SLOPE_ATR = 0.15
 
 # Signal quality
 SIGNAL_COOLDOWN_DAYS = 30
@@ -69,112 +72,117 @@ LOG_COLUMNS = [
 # DATA VALIDATION
 # =========================================================
 
-def prepare_dataframe(df):
+def prepare_dataframe(raw_df):
+    """
+    scanner.fetch_okx_candles() already filters out unconfirmed
+    candles (OKX confirm=1) and candles whose close time is in
+    the future. Therefore, this function does NOT blindly remove
+    the last row a second time.
+    """
 
-    if df is None or len(df) < 70:
+    if raw_df is None or len(raw_df) < 70:
         return None
 
-    df = df.copy()
+    df = raw_df.copy()
 
     required = ["open", "high", "low", "close", "volume"]
-
     for col in required:
         if col not in df.columns:
             return None
-
         df[col] = pd.to_numeric(df[col], errors="coerce")
 
-    df = df.dropna(subset=required)
-
+    df = df.dropna(subset=required).copy()
     if len(df) < 70:
         return None
 
-    # Remove incomplete daily candle when timestamp is available.
+    # A stable candle timestamp is mandatory for duplicate protection.
     timestamp_col = next(
-        (c for c in ["ts", "timestamp", "time", "datetime", "date"]
+        (c for c in ["timestamp", "ts", "time", "datetime", "date"]
          if c in df.columns),
         None
     )
 
-    if timestamp_col is not None:
-
-        ts = pd.to_numeric(df[timestamp_col], errors="coerce")
-
-        if ts.notna().all():
-
-            unit = "ms" if ts.iloc[-1] > 10**11 else "s"
-
-            candle_start = pd.to_datetime(
-                ts.iloc[-1], unit=unit, utc=True
-            )
-
-            candle_end = candle_start + pd.Timedelta(days=1)
-
-            if candle_end.timestamp() > time.time():
-                df = df.iloc[:-1].copy()
-
+    if timestamp_col is None:
+        if isinstance(df.index, pd.DatetimeIndex):
+            df["_candle_marker"] = df.index.astype(str)
         else:
+            logging.getLogger(__name__).error(
+                "Missing candle timestamp; rejecting dataframe"
+            )
+            return None
+    else:
+        raw_ts = df[timestamp_col]
 
-            parsed = pd.to_datetime(
-                df[timestamp_col], utc=True, errors="coerce"
+        numeric_ts = pd.to_numeric(raw_ts, errors="coerce")
+
+        if numeric_ts.notna().all():
+            unit = "ms" if float(numeric_ts.iloc[-1]) > 10**11 else "s"
+            parsed_ts = pd.to_datetime(
+                numeric_ts, unit=unit, utc=True, errors="coerce"
+            )
+        else:
+            parsed_ts = pd.to_datetime(
+                raw_ts, utc=True, errors="coerce"
             )
 
-            if parsed.notna().all():
+        if parsed_ts.isna().any():
+            return None
 
-                candle_end = parsed.iloc[-1] + pd.Timedelta(days=1)
+        # Ensure ordered, unique candles.
+        df["_parsed_timestamp"] = parsed_ts
+        df = (
+            df.sort_values("_parsed_timestamp")
+              .drop_duplicates("_parsed_timestamp", keep="last")
+              .copy()
+        )
 
-                if candle_end.timestamp() > time.time():
-                    df = df.iloc[:-1].copy()
+        # OKX fetcher is expected to return only closed 1D candles.
+        # This is a validation check, not a row-removal rule.
+        last_close_time = (
+            df["_parsed_timestamp"].iloc[-1]
+            + pd.Timedelta(days=1)
+        )
+        if last_close_time > pd.Timestamp.now(tz="UTC"):
+            logging.getLogger(__name__).warning(
+                "Last daily candle is not closed; rejecting symbol"
+            )
+            return None
 
-    elif isinstance(df.index, pd.DatetimeIndex):
+        df["_candle_marker"] = (
+            df["_parsed_timestamp"].dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+        )
 
-        candle_end = df.index[-1] + pd.Timedelta(days=1)
-
-        if candle_end.timestamp() > time.time():
-            df = df.iloc[:-1].copy()
-
-    else:
-        # Without timestamps, do not assume the last candle is closed.
-        df = df.iloc[:-1].copy()
-
-    if len(df) < 70:
-        return None
-
-    # Validate OHLC
+    # Validate OHLC relationships.
     invalid = (
         (df["high"] < df["low"]) |
         (df["high"] < df["open"]) |
         (df["high"] < df["close"]) |
         (df["low"] > df["open"]) |
         (df["low"] > df["close"]) |
-        (df["volume"] < 0)
+        (df["volume"] < 0) |
+        (df["open"] <= 0) |
+        (df["close"] <= 0)
     )
 
     if invalid.any():
         return None
 
+    # Preserve timestamp and marker through indicator calculation.
     df = main_scanner.add_indicators(df)
 
     for col in ["atr", "rvol"]:
         if col not in df.columns:
             return None
-
         df[col] = pd.to_numeric(df[col], errors="coerce")
 
-    df = df.dropna(subset=["atr", "rvol"])
+    df = df.replace([np.inf, -np.inf], np.nan)
+    df = df.dropna(subset=["atr", "rvol"]).copy()
 
     if len(df) < 60:
         return None
 
-    # ✅ FIX 1: Save real candle marker before reset_index
-    if timestamp_col is not None:
-        df["_candle_marker"] = df[timestamp_col].astype(str)
-    elif isinstance(df.index, pd.DatetimeIndex):
-        df["_candle_marker"] = df.index.astype(str)
-    else:
-        df["_candle_marker"] = pd.Timestamp.now(
-            tz="UTC"
-        ).strftime("%Y-%m-%d")
+    if "_candle_marker" not in df.columns:
+        return None
 
     return df.reset_index(drop=True)
 
@@ -183,27 +191,28 @@ def prepare_dataframe(df):
 # PIVOT DETECTION
 # =========================================================
 
-def find_pivots(df, window=5):
-
+def find_pivots(df, window=5, lookback=None):
     highs = []
     lows = []
 
-    start = max(0, len(df) - DB_LOOKBACK)
+    if lookback is None:
+        lookback = len(df)
 
+    start = max(0, len(df) - int(lookback))
+
+    # A pivot is only confirmed after 'window' candles to its right.
     for i in range(start + window, len(df) - window):
-
         high_window = df["high"].iloc[
-            i-window:i+window+1
-        ].values
+            i - window:i + window + 1
+        ].to_numpy(dtype=float)
 
         low_window = df["low"].iloc[
-            i-window:i+window+1
-        ].values
+            i - window:i + window + 1
+        ].to_numpy(dtype=float)
 
         center_high = high_window[window]
         center_low = low_window[window]
 
-        # Require unique pivot to avoid flat-top duplicates.
         if (
             center_high == np.max(high_window)
             and np.sum(high_window == center_high) == 1
@@ -224,16 +233,13 @@ def find_pivots(df, window=5):
 # =========================================================
 
 def breakout_quality(df):
-
     current = df.iloc[-1]
 
     atr = float(current["atr"])
-
-    if atr <= 0:
+    if not np.isfinite(atr) or atr <= 0:
         return False
 
     body = float(current["close"] - current["open"])
-
     candle_range = float(current["high"] - current["low"])
 
     if body < atr * MIN_BODY_ATR:
@@ -243,59 +249,59 @@ def breakout_quality(df):
         return False
 
     close_position = (
-        current["close"] - current["low"]
+        float(current["close"]) - float(current["low"])
     ) / candle_range
 
     if close_position < MIN_CLOSE_POSITION:
         return False
 
-    if current["rvol"] < MIN_RVOL:
+    if float(current["rvol"]) < MIN_RVOL:
         return False
 
     return True
 
 
 def build_signal(df, entry, structural_stop, target1, target2, detail):
-
     atr = float(df["atr"].iloc[-1])
 
-    if atr <= 0:
+    if not np.isfinite(atr) or atr <= 0:
         return None
 
     entry = float(entry)
     structural_stop = float(structural_stop)
+    target1 = float(target1)
+    target2 = float(target2)
 
-    # Stop must be below entry.
-    if structural_stop >= entry:
+    values = [entry, structural_stop, target1, target2]
+    if not all(np.isfinite(v) for v in values):
         return None
 
-    # Enforce minimum stop distance.
+    if entry <= 0 or structural_stop >= entry:
+        return None
+
+    # Never place the stop closer than 0.5 ATR.
     stop = min(
         structural_stop,
         entry - MIN_RISK_ATR * atr
     )
 
     risk = entry - stop
+    if risk <= 0:
+        return None
 
-    risk_pct = risk / entry * 100
+    risk_pct = risk / entry * 100.0
 
-    # Reject excessively wide stops.
+    # Reject excessively wide structural risk.
     if risk_pct > MAX_RISK_PCT:
         return None
 
-    # Targets must satisfy minimum R multiples.
-    tp1 = max(
-        float(target1),
-        entry + TP1_R * risk
-    )
-
+    # Enforce both minimum R multiples and correct target ordering.
+    tp1 = max(target1, entry + TP1_R * risk)
     tp2 = max(
-        float(target2),
-        entry + TP2_R * risk
+        target2,
+        entry + TP2_R * risk,
+        tp1 + 0.01 * risk
     )
-
-    if tp2 <= tp1:
-        tp2 = entry + TP2_R * risk
 
     return {
         "entry": entry,
@@ -308,10 +314,9 @@ def build_signal(df, entry, structural_stop, target1, target2, detail):
 
 
 def crossed_above(previous_close, current_close, level):
-
     return (
-        previous_close <= level
-        and current_close > level
+        float(previous_close) <= float(level)
+        and float(current_close) > float(level)
     )
 
 
@@ -320,24 +325,23 @@ def crossed_above(previous_close, current_close, level):
 # =========================================================
 
 def detect_double_bottom(df):
-
-    highs, lows = find_pivots(df, DB_PIVOT_WINDOW)
+    highs, lows = find_pivots(
+        df,
+        window=DB_PIVOT_WINDOW,
+        lookback=DB_LOOKBACK
+    )
 
     if len(lows) < 2:
         return None
 
-    # Find the most recent valid pair.
     candidates = []
 
     for a in range(len(lows) - 1):
-
         for b in range(a + 1, len(lows)):
-
             l1_idx, l1_price = lows[a]
             l2_idx, l2_price = lows[b]
 
             distance = l2_idx - l1_idx
-
             if not (
                 DB_MIN_BARS_BETWEEN
                 <= distance
@@ -354,20 +358,20 @@ def detect_double_bottom(df):
                 continue
 
             middle_highs = [
-                p for i, p in highs
-                if l1_idx < i < l2_idx
+                price for idx, price in highs
+                if l1_idx < idx < l2_idx
             ]
 
             if not middle_highs:
                 continue
 
             neckline = max(middle_highs)
-
             bottom = min(l1_price, l2_price)
-
             depth = neckline - bottom
 
             atr = float(df["atr"].iloc[-1])
+            if atr <= 0:
+                continue
 
             if depth < DB_MIN_DEPTH_ATR * atr:
                 continue
@@ -377,6 +381,7 @@ def detect_double_bottom(df):
 
             candidates.append((
                 l2_idx,
+                l1_idx,
                 l1_price,
                 l2_price,
                 neckline,
@@ -387,8 +392,18 @@ def detect_double_bottom(df):
     if not candidates:
         return None
 
-    # Most recent valid pattern.
-    _, l1_price, l2_price, neckline, bottom, depth = candidates[-1]
+    # Select the pair whose second bottom is most recent.
+    candidates.sort(key=lambda item: (item[0], item[1]))
+
+    (
+        second_bottom_idx,
+        _,
+        l1_price,
+        l2_price,
+        neckline,
+        bottom,
+        depth
+    ) = candidates[-1]
 
     current = df.iloc[-1]
     previous = df.iloc[-2]
@@ -404,10 +419,9 @@ def detect_double_bottom(df):
     if not breakout_quality(df):
         return None
 
-    structural_stop = bottom - 0.25 * current["atr"]
-
+    structural_stop = bottom - 0.25 * float(current["atr"])
     tp1 = neckline + depth
-    tp2 = neckline + 2 * depth
+    tp2 = neckline + 2.0 * depth
 
     return build_signal(
         df,
@@ -419,7 +433,8 @@ def detect_double_bottom(df):
             f"Double Bottom | "
             f"Neckline: {main_scanner.format_price(neckline)} | "
             f"Bottom difference: "
-            f"{abs(l1_price-l2_price)/bottom*100:.2f}%"
+            f"{abs(l1_price - l2_price) / bottom * 100:.2f}% | "
+            f"Second bottom age: {len(df) - 1 - second_bottom_idx} bars"
         )
     )
 
@@ -429,29 +444,29 @@ def detect_double_bottom(df):
 # =========================================================
 
 def detect_descending_wedge(df):
+    highs, lows = find_pivots(
+        df,
+        window=DW_PIVOT_WINDOW,
+        lookback=DW_LOOKBACK
+    )
 
-    highs, lows = find_pivots(df, DW_PIVOT_WINDOW)
-
-    if len(highs) < DW_MIN_PIVOTS:
+    if len(highs) < DW_MIN_PIVOTS or len(lows) < DW_MIN_PIVOTS:
         return None
 
-    if len(lows) < DW_MIN_PIVOTS:
-        return None
-
+    # Use the latest confirmed pivots on each boundary.
     highs = highs[-DW_MIN_PIVOTS:]
     lows = lows[-DW_MIN_PIVOTS:]
 
-    h_idx = np.array([x[0] for x in highs], dtype=float)
-    h_price = np.array([x[1] for x in highs], dtype=float)
+    h_idx = np.array([item[0] for item in highs], dtype=float)
+    h_price = np.array([item[1] for item in highs], dtype=float)
 
-    l_idx = np.array([x[0] for x in lows], dtype=float)
-    l_price = np.array([x[1] for x in lows], dtype=float)
+    l_idx = np.array([item[0] for item in lows], dtype=float)
+    l_price = np.array([item[1] for item in lows], dtype=float)
 
-    # Three descending highs.
+    # Both boundaries must form lower highs and lower lows.
     if not np.all(np.diff(h_price) < 0):
         return None
 
-    # Three descending lows.
     if not np.all(np.diff(l_price) < 0):
         return None
 
@@ -468,60 +483,33 @@ def detect_descending_wedge(df):
     ):
         return None
 
-    # Validate chronological alternation.
-    events = sorted(
-        [(i, "H") for i in h_idx] +
-        [(i, "L") for i in l_idx]
-    )
-
-    event_types = [x[1] for x in events]
-
-    if any(
-        event_types[i] == event_types[i+1]
-        for i in range(len(event_types)-1)
-    ):
-        return None
-
-    # Fit trend lines.
+    # Fit upper and lower boundaries.
     high_slope, high_intercept = np.polyfit(
         h_idx, h_price, 1
     )
-
     low_slope, low_intercept = np.polyfit(
         l_idx, l_price, 1
     )
 
-    # Both boundaries must descend.
+    # Both lines descend; upper line must descend faster.
     if high_slope >= 0 or low_slope >= 0:
         return None
 
-    # Upper boundary must descend faster.
     if high_slope >= low_slope:
         return None
 
     current_index = len(df) - 1
     previous_index = current_index - 1
 
-    projected_high = (
-        high_slope * current_index + high_intercept
-    )
+    projected_high = high_slope * current_index + high_intercept
+    previous_high = high_slope * previous_index + high_intercept
 
-    previous_high = (
-        high_slope * previous_index + high_intercept
-    )
-
-    projected_low = (
-        low_slope * current_index + low_intercept
-    )
-
-    previous_low = (
-        low_slope * previous_index + low_intercept
-    )
+    projected_low = low_slope * current_index + low_intercept
+    previous_low = low_slope * previous_index + low_intercept
 
     current = df.iloc[-1]
     previous = df.iloc[-2]
 
-    # Wedge must remain open and converge.
     width_now = projected_high - projected_low
     width_previous = previous_high - previous_low
 
@@ -531,15 +519,48 @@ def detect_descending_wedge(df):
     if width_now >= width_previous:
         return None
 
-    if width_now > DW_MAX_SQUEEZE_RATIO * (
-        h_price[0] - l_price[0]
-    ):
+    # Measure initial width at a common x-coordinate.
+    common_start = max(int(h_idx[0]), int(l_idx[0]))
+
+    upper_at_start = (
+        high_slope * common_start + high_intercept
+    )
+    lower_at_start = (
+        low_slope * common_start + low_intercept
+    )
+
+    width_start = upper_at_start - lower_at_start
+
+    if width_start <= 0:
         return None
 
-    if width_now < DW_MIN_WIDTH_ATR * current["atr"]:
+    squeeze_ratio = width_now / width_start
+
+    if squeeze_ratio > DW_MAX_SQUEEZE_RATIO:
         return None
 
-    # Fresh breakout of upper trendline.
+    atr = float(current["atr"])
+    if atr <= 0 or width_now < DW_MIN_WIDTH_ATR * atr:
+        return None
+
+    # Require at least four alternating transitions in the combined
+    # pivot sequence, but do not require all six selected pivots
+    # to alternate perfectly (which was excessively restrictive).
+    events = sorted(
+        [(int(i), "H") for i in h_idx] +
+        [(int(i), "L") for i in l_idx],
+        key=lambda item: item[0]
+    )
+
+    transitions = sum(
+        events[i][1] != events[i - 1][1]
+        for i in range(1, len(events))
+    )
+
+    if transitions < 4:
+        return None
+
+    # Fresh close above the projected upper trendline.
     if not crossed_above(
         previous["close"],
         current["close"],
@@ -550,15 +571,16 @@ def detect_descending_wedge(df):
     if not breakout_quality(df):
         return None
 
-    pattern_height = h_price[0] - l_price[-1]
+    pattern_height = width_start
 
-    structural_stop = (
-        min(l_price[-1], current["low"])
-        - 0.25 * current["atr"]
+    latest_pivot_low = min(
+        l_price[-1],
+        float(current["low"])
     )
+    structural_stop = latest_pivot_low - 0.25 * atr
 
-    tp1 = current["close"] + pattern_height
-    tp2 = current["close"] + 2 * pattern_height
+    tp1 = float(current["close"]) + pattern_height
+    tp2 = float(current["close"]) + 2.0 * pattern_height
 
     return build_signal(
         df,
@@ -568,8 +590,9 @@ def detect_descending_wedge(df):
         tp2,
         (
             f"Descending Wedge Breakout | "
-            f"Upper slope: {high_slope:.5f} | "
-            f"Lower slope: {low_slope:.5f}"
+            f"Upper slope: {high_slope:.6f} | "
+            f"Lower slope: {low_slope:.6f} | "
+            f"Squeeze: {squeeze_ratio:.2f}"
         )
     )
 
@@ -579,9 +602,7 @@ def detect_descending_wedge(df):
 # =========================================================
 
 def detect_flag_breakout(df):
-
     required = FB_IMPULSE_BARS + FB_FLAG_BARS + 2
-
     if len(df) < required:
         return None
 
@@ -589,64 +610,48 @@ def detect_flag_breakout(df):
     previous = df.iloc[-2]
 
     atr = float(current["atr"])
-
-    if atr <= 0:
+    if not np.isfinite(atr) or atr <= 0:
         return None
 
-    # The breakout candle must NOT be included
-    # in the flag range.
-
+    # The breakout candle is excluded from the flag range.
     flag_start = len(df) - FB_FLAG_BARS - 1
     flag_end = len(df) - 1
 
     flag = df.iloc[flag_start:flag_end]
-
     if len(flag) != FB_FLAG_BARS:
         return None
 
-    # Impulse must occur before flag.
-    impulse_start = (
-        flag_start - FB_IMPULSE_BARS
-    )
-
-    impulse = df.iloc[
-        impulse_start:flag_start
-    ]
+    # Impulse must occur before the flag.
+    impulse_start = flag_start - FB_IMPULSE_BARS
+    impulse = df.iloc[impulse_start:flag_start]
 
     if len(impulse) != FB_IMPULSE_BARS:
         return None
 
-    impulse_start_price = float(
-        impulse["open"].iloc[0]
-    )
+    impulse_start_price = float(impulse["open"].iloc[0])
+    impulse_end_price = float(impulse["close"].iloc[-1])
 
-    impulse_end_price = float(
-        impulse["close"].iloc[-1]
-    )
-
-    impulse_high = float(
-        impulse["high"].max()
-    )
-
-    impulse_low = float(
-        impulse["low"].min()
-    )
-
+    impulse_high = float(impulse["high"].max())
+    impulse_low = float(impulse["low"].min())
     impulse_size = impulse_high - impulse_low
 
-    # Require upward impulse.
-    if impulse_end_price <= impulse_start_price:
+    net_impulse = impulse_end_price - impulse_start_price
+
+    # Require both a broad upward impulse and a meaningful net rise.
+    if net_impulse <= 0:
         return None
 
     if impulse_size < FB_MIN_IMPULSE_ATR * atr:
         return None
 
-    if impulse["rvol"].max() < FB_MIN_IMPULSE_RVOL:
+    if net_impulse < FB_MIN_NET_IMPULSE_ATR * atr:
+        return None
+
+    if float(impulse["rvol"].max()) < FB_MIN_IMPULSE_RVOL:
         return None
 
     flag_high = float(flag["high"].max())
     flag_low = float(flag["low"].min())
-
     flag_range = flag_high - flag_low
 
     if flag_range <= 0:
@@ -655,19 +660,25 @@ def detect_flag_breakout(df):
     if flag_range > FB_MAX_FLAG_RANGE_ATR * atr:
         return None
 
-    # Flag must retrace only a limited part of impulse.
-    retracement = (
-        impulse_high - flag_low
-    ) / impulse_size
+    # Retracement measured from impulse high to flag low.
+    retracement = (impulse_high - flag_low) / impulse_size
 
     if retracement < 0 or retracement > FB_MAX_RETRACEMENT:
         return None
 
-    # Flag should stay below impulse high.
+    # The flag should remain below the impulse high.
     if flag_high >= impulse_high:
         return None
 
-    # Fresh breakout.
+    # Reject strongly rising consolidations that are not a flag.
+    x = np.arange(len(flag), dtype=float)
+    flag_closes = flag["close"].to_numpy(dtype=float)
+    flag_slope = float(np.polyfit(x, flag_closes, 1)[0])
+
+    if flag_slope > FB_MAX_FLAG_UP_SLOPE_ATR * atr:
+        return None
+
+    # Fresh breakout above the flag range.
     if not crossed_above(
         previous["close"],
         current["close"],
@@ -679,9 +690,8 @@ def detect_flag_breakout(df):
         return None
 
     structural_stop = flag_low - 0.25 * atr
-
-    tp1 = current["close"] + impulse_size
-    tp2 = current["close"] + 2 * impulse_size
+    tp1 = float(current["close"]) + impulse_size
+    tp2 = float(current["close"]) + 2.0 * impulse_size
 
     return build_signal(
         df,
@@ -691,44 +701,90 @@ def detect_flag_breakout(df):
         tp2,
         (
             f"Bull Flag Breakout | "
-            f"Impulse: {impulse_size/atr:.2f} ATR | "
-            f"Retracement: {retracement*100:.1f}%"
+            f"Impulse: {impulse_size / atr:.2f} ATR | "
+            f"Net rise: {net_impulse / atr:.2f} ATR | "
+            f"Retracement: {retracement * 100:.1f}%"
         )
     )
 
 
 # =========================================================
-# SIGNAL ID AND DUPLICATE PROTECTION
+# SIGNAL ID, DUPLICATE PROTECTION AND COOLDOWN
 # =========================================================
 
-# ✅ FIX 2: get_signal_id now uses the saved real candle marker
 def get_signal_id(symbol, signal_type, df):
-
-    candle_marker = str(
-        df["_candle_marker"].iloc[-1]
-    )
-
+    candle_marker = str(df["_candle_marker"].iloc[-1])
     return f"{symbol}|{signal_type}|{candle_marker}"
 
 
-def already_logged(signal_id):
-
+def read_swing_log():
     if not os.path.exists(SWING_LOG_FILE):
-        return False
+        return pd.DataFrame(columns=LOG_COLUMNS)
 
     try:
-
-        logs = pd.read_csv(
-            SWING_LOG_FILE,
-            usecols=["signal_id"]
+        logs = pd.read_csv(SWING_LOG_FILE)
+        for col in LOG_COLUMNS:
+            if col not in logs.columns:
+                logs[col] = np.nan
+        return logs
+    except Exception as exc:
+        main_scanner.logger.error(
+            "Cannot read swing log; duplicate checks are unsafe: %s",
+            exc
         )
+        # Fail-safe: return a marker that blocks sending.
+        return None
 
-        return signal_id in set(
-            logs["signal_id"].astype(str)
-        )
 
-    except Exception:
+def already_logged(signal_id):
+    logs = read_swing_log()
+
+    if logs is None:
+        return True
+
+    if logs.empty:
         return False
+
+    return signal_id in set(
+        logs["signal_id"].dropna().astype(str)
+    )
+
+
+def cooldown_active(symbol, signal_type):
+    if SIGNAL_COOLDOWN_DAYS <= 0:
+        return False
+
+    logs = read_swing_log()
+
+    if logs is None:
+        return True
+
+    if logs.empty:
+        return False
+
+    matching = logs[
+        (logs["symbol"].astype(str) == str(symbol)) &
+        (logs["signal"].astype(str) == str(signal_type))
+    ]
+
+    if matching.empty:
+        return False
+
+    logged_times = pd.to_datetime(
+        matching["logged_at"],
+        utc=True,
+        errors="coerce"
+    ).dropna()
+
+    if logged_times.empty:
+        return False
+
+    latest = logged_times.max()
+    cutoff = pd.Timestamp.now(tz="UTC") - pd.Timedelta(
+        days=SIGNAL_COOLDOWN_DAYS
+    )
+
+    return latest >= cutoff
 
 
 # =========================================================
@@ -745,7 +801,6 @@ def send_swing_telegram(
     detail,
     risk_pct
 ):
-
     emoji_map = {
         "DOUBLE_BOTTOM": "📉📈",
         "DESCENDING_WEDGE": "📐",
@@ -759,10 +814,12 @@ def send_swing_telegram(
     }
 
     risk = entry - sl
+    if risk <= 0:
+        return False
 
     message = f"""
 {emoji_map.get(signal_type, '💠')} <b>{title_map.get(signal_type, signal_type)}</b>
-<b>SWING HUNTER V3 | 1D | LONG</b>
+<b>SWING HUNTER V3.2 | 1D | LONG</b>
 
 🔵 {main_scanner.symbol_link(symbol)}
 
@@ -776,13 +833,14 @@ def send_swing_telegram(
 🎯 TP2: <code>{main_scanner.format_price(tp2)}</code>
 
 📊 Risk: {risk_pct:.2f}%
-📐 TP1: {((tp1-entry)/risk):.2f}R
-📐 TP2: {((tp2-entry)/risk):.2f}R
+📐 TP1: {((tp1 - entry) / risk):.2f}R
+📐 TP2: {((tp2 - entry) / risk):.2f}R
 
 ⏳ Timeframe: 1D
 """
 
-    main_scanner.send_telegram(message)
+    # Return the actual True/False result from the main scanner.
+    return bool(main_scanner.send_telegram(message))
 
 
 # =========================================================
@@ -798,11 +856,9 @@ def save_swing_log(
     tp1,
     tp2
 ):
-
     row = {
-        "logged_at": time.strftime(
-            "%Y-%m-%d %H:%M:%S",
-            time.gmtime()
+        "logged_at": datetime.now(timezone.utc).strftime(
+            "%Y-%m-%d %H:%M:%S"
         ),
         "signal_id": signal_id,
         "symbol": symbol,
@@ -811,7 +867,7 @@ def save_swing_log(
         "sl": sl,
         "tp1": tp1,
         "tp2": tp2,
-        "status": "pending"
+        "status": "sent"
     }
 
     file_exists = os.path.exists(SWING_LOG_FILE)
@@ -829,7 +885,6 @@ def save_swing_log(
 # =========================================================
 
 def analyze_swing_symbol(symbol):
-
     raw = main_scanner.fetch_okx_candles(
         symbol,
         SWING_TIMEFRAME,
@@ -837,7 +892,6 @@ def analyze_swing_symbol(symbol):
     )
 
     df = prepare_dataframe(raw)
-
     if df is None:
         return None
 
@@ -850,34 +904,33 @@ def analyze_swing_symbol(symbol):
     ]
 
     for signal_type, detector in detectors:
-
         try:
-
             result = detector(df)
 
-            if result:
+            if not result:
+                continue
 
-                signal_id = get_signal_id(
-                    symbol,
-                    signal_type,
-                    df
-                )
+            signal_id = get_signal_id(
+                symbol,
+                signal_type,
+                df
+            )
 
-                if not already_logged(signal_id):
+            if already_logged(signal_id):
+                continue
 
-                    result["signal_id"] = signal_id
+            if cooldown_active(symbol, signal_type):
+                continue
 
-                    signals.append(
-                        (signal_type, result)
-                    )
+            result["signal_id"] = signal_id
+            signals.append((signal_type, result))
 
-        except Exception as e:
-
+        except Exception as exc:
             main_scanner.logger.warning(
                 "Detector error | %s | %s | %s",
                 symbol,
                 signal_type,
-                e
+                exc
             )
 
     return {
@@ -891,15 +944,13 @@ def analyze_swing_symbol(symbol):
 # =========================================================
 
 def main():
-
     logger = main_scanner.logger
 
     logger.info("=" * 60)
-    logger.info("SWING HUNTER V3.1 STARTED | DAILY LONG")
+    logger.info("SWING HUNTER V3.2 STARTED | DAILY LONG")
     logger.info("=" * 60)
 
     symbols = main_scanner.get_okx_usdt_swaps()
-
     tickers = main_scanner.get_okx_tickers()
 
     selected = main_scanner.select_top_symbols(
@@ -917,46 +968,46 @@ def main():
     with ThreadPoolExecutor(
         max_workers=SWING_MAX_WORKERS
     ) as executor:
-
         futures = {
             executor.submit(
                 analyze_swing_symbol,
-                sym
-            ): sym
-            for sym in selected
+                symbol
+            ): symbol
+            for symbol in selected
         }
 
         for future in as_completed(futures):
-
             symbol = futures[future]
 
             try:
-
                 result = future.result()
-
                 if result and result["signals"]:
                     results.append(result)
 
-            except Exception as e:
-
+            except Exception as exc:
                 logger.warning(
                     "Symbol error | %s | %s",
                     symbol,
-                    e
+                    exc
                 )
 
     total_signals = 0
+    failed_deliveries = 0
+
+    # Sort output for stable and readable processing.
+    results.sort(key=lambda item: item["symbol"])
 
     for item in results:
-
         symbol = item["symbol"]
 
         for signal_type, data in item["signals"]:
-
             signal_id = data["signal_id"]
 
-            # Check again before sending.
+            # Recheck before delivery.
             if already_logged(signal_id):
+                continue
+
+            if cooldown_active(symbol, signal_type):
                 continue
 
             logger.info(
@@ -967,8 +1018,7 @@ def main():
             )
 
             try:
-
-                send_swing_telegram(
+                sent = send_swing_telegram(
                     signal_type,
                     symbol,
                     data["entry"],
@@ -979,7 +1029,16 @@ def main():
                     data["risk_pct"]
                 )
 
-                # Save only after successful send.
+                if not sent:
+                    failed_deliveries += 1
+                    logger.error(
+                        "Telegram delivery failed | %s | %s",
+                        symbol,
+                        signal_type
+                    )
+                    continue
+
+                # Save only after Telegram confirms successful delivery.
                 save_swing_log(
                     signal_id,
                     symbol,
@@ -991,24 +1050,23 @@ def main():
                 )
 
                 total_signals += 1
-
                 time.sleep(0.5)
 
-            except Exception as e:
-
+            except Exception as exc:
+                failed_deliveries += 1
                 logger.error(
-                    "Signal delivery error | %s | %s",
+                    "Signal delivery/save error | %s | %s | %s",
                     symbol,
-                    e
+                    signal_type,
+                    exc
                 )
 
     logger.info("=" * 60)
-
     logger.info(
-        "SWING SCAN COMPLETED | TOTAL SIGNALS: %d",
-        total_signals
+        "SWING SCAN COMPLETED | SENT: %d | FAILED: %d",
+        total_signals,
+        failed_deliveries
     )
-
     logger.info("=" * 60)
 
 
