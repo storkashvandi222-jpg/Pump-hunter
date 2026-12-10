@@ -3,7 +3,7 @@ import pandas as pd
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import scanner as main_scanner
-import swing_scanner_v4 as v4
+import swing_scanner as v4
 
 
 BACKTEST_OHLC_LIMIT = 600       # تعداد کندل‌های تاریخی برای هر ارز
