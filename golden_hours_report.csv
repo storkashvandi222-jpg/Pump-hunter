@@ -1,0 +1,13 @@
+setup,timezone,dimension,key,n,share_pct,sample_quality,tp1_or_better_pct,sl_pct,avg_realized_R,avg_mfe_72h_pct,avg_mae_72h_pct,rank_by_avg_R
+ALL,Europe/Berlin,lowest_low_hour,9,1,100.0,EARLY_SAMPLE,,,,,,
+ALL,Europe/Berlin,signal_hour,23,1,100.0,EARLY_SAMPLE,0.0,100.0,-1.0,14.147,-44.703,
+ALL,Europe/Berlin,weekday,Monday,1,100.0,EARLY_SAMPLE,0.0,100.0,-1.0,14.147,-44.703,
+ALL,UTC,lowest_low_hour,8,1,100.0,EARLY_SAMPLE,,,,,,
+ALL,UTC,signal_hour,22,1,100.0,EARLY_SAMPLE,0.0,100.0,-1.0,14.147,-44.703,
+ALL,UTC,weekday,Monday,1,100.0,EARLY_SAMPLE,0.0,100.0,-1.0,14.147,-44.703,
+VALID_LOW,Europe/Berlin,lowest_low_hour,9,1,100.0,EARLY_SAMPLE,,,,,,
+VALID_LOW,Europe/Berlin,signal_hour,23,1,100.0,EARLY_SAMPLE,0.0,100.0,-1.0,14.147,-44.703,
+VALID_LOW,Europe/Berlin,weekday,Monday,1,100.0,EARLY_SAMPLE,0.0,100.0,-1.0,14.147,-44.703,
+VALID_LOW,UTC,lowest_low_hour,8,1,100.0,EARLY_SAMPLE,,,,,,
+VALID_LOW,UTC,signal_hour,22,1,100.0,EARLY_SAMPLE,0.0,100.0,-1.0,14.147,-44.703,
+VALID_LOW,UTC,weekday,Monday,1,100.0,EARLY_SAMPLE,0.0,100.0,-1.0,14.147,-44.703,
