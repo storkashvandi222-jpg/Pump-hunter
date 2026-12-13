@@ -1,4 +1,5 @@
 horizon_h,kind,setup,n_total,n_complete,n_pending,tp1_or_better_pct,tp2_pct,sl_pct,tp1_then_sl_pct,ambiguous_pct,time_exit_pct,avg_realized_R,avg_ret_pct,avg_mfe_pct,avg_mae_pct,avg_pullback_before_tp1_pct,avg_hours_to_tp1,sample_quality
-12,REAL_SIGNAL,ALL,4,1,4,0.0,0.0,0.0,0.0,0.0,100.0,0.101,0.147,1.622,-0.369,,,EARLY_SAMPLE
-12,REAL_SIGNAL,RANGE_SPRING,3,1,3,0.0,0.0,0.0,0.0,0.0,100.0,0.101,0.147,1.622,-0.369,,,EARLY_SAMPLE
-24,REAL_SIGNAL,ALL,4,0,4,,,,,,,,,,,,,EARLY_SAMPLE
+12,REAL_SIGNAL,ALL,5,2,5,0.0,0.0,50.0,0.0,0.0,50.0,-0.45,-1.47,1.132,-2.272,,,EARLY_SAMPLE
+12,REAL_SIGNAL,RANGE_SPRING,4,1,4,0.0,0.0,0.0,0.0,0.0,100.0,0.101,0.147,1.622,-0.369,,,EARLY_SAMPLE
+12,REAL_SIGNAL,W_NECKLINE,1,1,1,0.0,0.0,100.0,0.0,0.0,0.0,-1.0,-3.087,0.642,-4.176,,,EARLY_SAMPLE
+24,REAL_SIGNAL,ALL,5,0,5,,,,,,,,,,,,,EARLY_SAMPLE
