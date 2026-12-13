@@ -2287,7 +2287,7 @@ def _compute_stage1(result, setup_name):
         sig_time = pd.Timestamp(int(result["candle_ts"]) + TF_MS["1H"], unit="ms", tz="UTC")
         hr = int(sig_time.hour)
         out["s1_session_utc"] = "ASIA" if hr < 7 else "LONDON" if hr < 13 else "NEW_YORK" if hr < 21 else "LATE"
-                out["s1_is_weekend"] = int(sig_time.day_of_week >= 5)
+        out["s1_is_weekend"] = int(sig_time.day_of_week >= 5)
         # ---- per-setup meta (JSON): the setup's own text plus generic zone / range numbers, so setup-specific questions can be asked later ----
         plan = (result.get("plans") or {}).get(setup_name, {})
         meta = {}
