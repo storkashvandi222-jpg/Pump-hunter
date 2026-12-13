@@ -17,7 +17,7 @@ OKX_BASE = "https://www.okx.com"
 BTC_INST_ID = "BTC-USDT-SWAP"
 VERSION = "TEST_LONG_SCANNER_V1"
 
-SCAN_TOP = int(os.getenv("SCAN_TOP", "200"))
+SCAN_TOP = int(os.getenv("SCAN_TOP", "400"))
 OHLC_LIMIT = 300
 MIN_CANDLES_1H = 220
 MIN_CANDLES_4H = 220
