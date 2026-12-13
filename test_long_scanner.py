@@ -1,7 +1,8 @@
 """
-TEST LONG SCANNER — اسکنر مستقل
-ستاپ: هم‌سویی روزانه + ۴ ساعته + کندل پوشای ۱ ساعته
-بدون محدودیت جلسه — همه سیگنال‌ها ثبت و ارسال می‌شوند
+TEST DUAL SCANNER V2 — اسکنر مستقل دوگانه (LONG + SHORT)
+ستاپ LONG: هم‌سویی روزانه + ۴ ساعته + کندل پوشای صعودی
+ستاپ SHORT: هم‌سویی روزانه + ۴ ساعته + کندل پوشای نزولی
+همراه با ثبت کامل اطلاعات (Telemetry) برای تحلیل و بک‌تست
 """
 import os, time, logging
 from html import escape as html_escape
@@ -15,7 +16,7 @@ from collections import Counter
 # =========================================================
 OKX_BASE = "https://www.okx.com"
 BTC_INST_ID = "BTC-USDT-SWAP"
-VERSION = "TEST_LONG_SCANNER_V1"
+VERSION = "TEST_DUAL_SCANNER_V2"
 
 SCAN_TOP = int(os.getenv("SCAN_TOP", "400"))
 OHLC_LIMIT = 300
@@ -24,32 +25,39 @@ MIN_CANDLES_4H = 220
 MIN_AGE_DAYS = 60
 MIN_VOLUME_24H_USDT = float(os.getenv("MIN_VOLUME_24H_USDT", "3000000"))
 
-TL_MIN_BODY_ATR    = float(os.getenv("TL_MIN_BODY_ATR", "0.5"))
-TL_MIN_RVOL        = float(os.getenv("TL_MIN_RVOL", "1.5"))
+# تنظیمات مشترک LONG و SHORT
+MIN_BODY_ATR    = float(os.getenv("MIN_BODY_ATR", "0.5"))
+MIN_RVOL        = float(os.getenv("MIN_RVOL", "1.5"))
+STOP_ATR        = float(os.getenv("STOP_ATR", "0.2"))
+MAX_SL_PCT      = 0.08
+
+# تنظیمات اختصاصی LONG
 TL_RSI_MIN         = float(os.getenv("TL_RSI_MIN", "45"))
 TL_MAX_DIST_EMA200 = float(os.getenv("TL_MAX_DIST_EMA200", "3.0"))
-TL_STOP_ATR        = float(os.getenv("TL_STOP_ATR", "0.2"))
+
+# تنظیمات اختصاصی SHORT
+TS_RSI_MAX         = float(os.getenv("TS_RSI_MAX", "55"))
+TS_MAX_DIST_EMA200 = float(os.getenv("TS_MAX_DIST_EMA200", "3.0"))
 
 TP1_R = 1.5
 TP2_R = 3.0
-MAX_SL_PCT = 0.08
 
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 TELEGRAM_CHAT_ID   = os.getenv("TELEGRAM_CHAT_ID", "").strip()
 
-LOG_FILE = os.getenv("TEST_LONG_LOG", "test_long_signals.csv")
+LOG_FILE = os.getenv("TEST_DUAL_LOG", "test_dual_signals.csv")
 LOG_COLUMNS = [
-    "logged_at", "symbol", "candle_ts", "candle_time_utc", "price",
+    "logged_at", "symbol", "direction", "candle_ts", "candle_time_utc", "price",
     "stop", "tp1", "tp2", "rvol", "rsi", "atr", "body_atr",
-    "btc_regime", "bull_1d", "bull_4h", "session_utc", "hour_utc",
-    "dist_ema200_pct",
+    "btc_regime", "btc_score", "bull_1d", "bull_4h", "session_utc", "hour_utc",
+    "dist_ema200_pct", "structure_type",
     "out_1h", "out_4h", "out_24h", "r_1h", "r_4h", "r_24h", "mfe", "mae", "status"
 ]
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
-logger = logging.getLogger("TEST_LONG")
+logger = logging.getLogger("TEST_DUAL")
 SESSION = requests.Session()
-SESSION.headers.update({"User-Agent": "TestLongScanner/1.0", "Accept": "application/json"})
+SESSION.headers.update({"User-Agent": "TestDualScanner/2.0", "Accept": "application/json"})
 TF_MS = {"1H": 3_600_000, "4H": 14_400_000, "1D": 86_400_000}
 OKX_BAR = {"1H": "1H", "4H": "4H", "1D": "1Dutc"}
 SCAN_REF_MS = None
@@ -199,7 +207,7 @@ def btc_regime():
     return {"score":score, "regime":regime}
 
 # =========================================================
-# TEST_LONG DETECTOR
+# DETECTORS (LONG & SHORT)
 # =========================================================
 def detect_test_long(df_1h, df_4h, df_1d, btc):
     last = df_1h.iloc[-1]; prev = df_1h.iloc[-2]
@@ -213,11 +221,11 @@ def detect_test_long(df_1h, df_4h, df_1d, btc):
     body_now = c_now - o_now
     body_prev = c_prev - o_prev
     if not (body_now > 0 and body_prev < 0): return None
-    if c_now <= o_prev or o_now >= c_prev: return None
-    if body_now < TL_MIN_BODY_ATR * atr_l: return None
+    if c_now <= o_prev or o_now >= c_prev: return None # کندل پوشا
+    if body_now < MIN_BODY_ATR * atr_l: return None
 
     rvol = sf(last["rvol"])
-    if rvol < TL_MIN_RVOL: return None
+    if rvol < MIN_RVOL: return None
 
     if sf(last["rsi"]) < TL_RSI_MIN: return None
 
@@ -236,7 +244,7 @@ def detect_test_long(df_1h, df_4h, df_1d, btc):
     hour_utc = int(((ts + TF_MS["1H"]) // TF_MS["1H"]) % 24)
     session = "ASIA" if hour_utc < 7 else "LONDON" if hour_utc < 13 else "NEW_YORK" if hour_utc < 21 else "LATE"
 
-    stop = min(sf(last["low"]), sf(prev["low"])) - TL_STOP_ATR * atr_l
+    stop = min(sf(last["low"]), sf(prev["low"])) - STOP_ATR * atr_l
     if not (price > stop > 0): return None
     if (price - stop) > price * MAX_SL_PCT: return None
 
@@ -247,6 +255,56 @@ def detect_test_long(df_1h, df_4h, df_1d, btc):
         "tp1": price + risk*TP1_R, "tp2": price + risk*TP2_R,
         "btc_regime": btc["regime"], "bull_1d": bull_1d, "bull_4h": bull_4h,
         "session": session, "hour_utc": hour_utc, "dist_ema200_pct": dist_ema200_pct,
+        "direction": "LONG", "structure_type": "BULL_ENGULF"
+    }
+
+def detect_test_short(df_1h, df_4h, df_1d, btc):
+    last = df_1h.iloc[-1]; prev = df_1h.iloc[-2]
+    price = sf(last["close"])
+    if price <= 0: return None
+    atr_l = sf(last["atr"])
+    if atr_l <= 0: return None
+
+    o_now, c_now = sf(last["open"]), price
+    o_prev, c_prev = sf(prev["open"]), sf(prev["close"])
+    body_now = o_now - c_now     # بدنه قرمز
+    body_prev = c_prev - o_prev  # بدنه سبز قبلی
+    if not (body_now > 0 and body_prev > 0): return None
+    if c_now >= o_prev or o_now <= c_prev: return None # کندل پوشای نزولی
+    if body_now < MIN_BODY_ATR * atr_l: return None
+
+    rvol = sf(last["rvol"])
+    if rvol < MIN_RVOL: return None
+
+    if sf(last["rsi"]) > TS_RSI_MAX: return None
+
+    atr_avg50 = float(np.nanmean(df_1h["atr"].to_numpy()[-50:]))
+    if not (np.isfinite(atr_avg50) and atr_l > atr_avg50): return None
+
+    ema200 = sf(last["ema200"], np.nan)
+    dist_ema200_pct = ((price/ema200 - 1)*100) if ema200 > 0 else np.nan
+    if np.isfinite(dist_ema200_pct) and dist_ema200_pct < -TS_MAX_DIST_EMA200: return None
+
+    bear_1d = sf(df_1d["close"].iloc[-1]) < sf(df_1d["ema50"].iloc[-1])
+    bear_4h = sf(df_4h["close"].iloc[-1]) < sf(df_4h["ema50"].iloc[-1])
+    if not (bear_1d and bear_4h): return None
+
+    ts = int(last["timestamp"])
+    hour_utc = int(((ts + TF_MS["1H"]) // TF_MS["1H"]) % 24)
+    session = "ASIA" if hour_utc < 7 else "LONDON" if hour_utc < 13 else "NEW_YORK" if hour_utc < 21 else "LATE"
+
+    stop = max(sf(last["high"]), sf(prev["high"])) + STOP_ATR * atr_l
+    if not (stop > price > 0): return None
+    if (stop - price) > price * MAX_SL_PCT: return None
+
+    risk = stop - price
+    return {
+        "price": price, "candle_ts": ts, "atr": atr_l, "rsi": sf(last["rsi"]),
+        "rvol": rvol, "body_atr": body_now/atr_l, "stop": stop,
+        "tp1": price - risk*TP1_R, "tp2": price - risk*TP2_R,
+        "btc_regime": btc["regime"], "bull_1d": bear_1d, "bull_4h": bear_4h, # اسم bull رو نگه داشتم که تو لاگ هم‌شکل باشه
+        "session": session, "hour_utc": hour_utc, "dist_ema200_pct": dist_ema200_pct,
+        "direction": "SHORT", "structure_type": "BEAR_ENGULF"
     }
 
 # =========================================================
@@ -276,23 +334,35 @@ def send_telegram(msg):
         time.sleep(1.5*(attempt+1))
     return False
 
-def build_message(symbol, s):
+def build_message(symbol, s, direction):
     base = symbol.replace("-USDT-SWAP", "")
     link = f'<a href="https://www.okx.com/trade-swap/{html_escape(symbol.lower())}">{html_escape(base)}</a>'
-    risk = s["price"] - s["stop"]
+    
+    if direction == "LONG":
+        risk = s["price"] - s["stop"]
+        rr = lambda x: f"{(x - s['price'])/risk:.2f}".rstrip("0").rstrip(".")
+        title = "🟢 <b>TEST LONG</b> | 1H | LONG"
+        entry_emoji = "🟢"
+        trend_emoji = "🟢"
+    else:
+        risk = s["stop"] - s["price"]
+        rr = lambda x: f"{(s['price'] - x)/risk:.2f}".rstrip("0").rstrip(".")
+        title = "🔴 <b>TEST SHORT</b> | 1H | SHORT"
+        entry_emoji = "🔴"
+        trend_emoji = "🔴"
+
     pct = lambda x: (x/s["price"] - 1)*100
-    rr = lambda x: f"{(x - s['price'])/risk:.2f}".rstrip("0").rstrip(".")
     return "\n".join([
-        "🎯 <b>TEST LONG</b> | 1H | LONG",
+        title,
         f"🔵 {link}",
         "",
-        f"🟢 Entry: <code>{fmt(s['price'])}</code>",
+        f"{entry_emoji} Entry: <code>{fmt(s['price'])}</code>",
         f"🛑 SL: <code>{fmt(s['stop'])}</code> ({pct(s['stop']):.1f}%)",
-        f"🎯 TP1: <code>{fmt(s['tp1'])}</code> (+{pct(s['tp1']):.1f}%) | {rr(s['tp1'])}R",
-        f"🎯 TP2: <code>{fmt(s['tp2'])}</code> (+{pct(s['tp2']):.1f}%) | {rr(s['tp2'])}R",
+        f"🎯 TP1: <code>{fmt(s['tp1'])}</code> ({pct(s['tp1']):.1f}%) | {rr(s['tp1'])}R",
+        f"🎯 TP2: <code>{fmt(s['tp2'])}</code> ({pct(s['tp2']):.1f}%) | {rr(s['tp2'])}R",
         "",
         f"📊 Vol {s['rvol']:.1f}x | RSI {s['rsi']:.1f} | Body {s['body_atr']:.1f} ATR",
-        f"📅 4H 🟢 | 1D 🟢 | Session {s['session']} ({s['hour_utc']:02d} UTC)",
+        f"📅 4H {trend_emoji} | 1D {trend_emoji} | Session {s['session']} ({s['hour_utc']:02d} UTC)",
         f"₿ BTC: {s['btc_regime']}",
     ])
 
@@ -314,23 +384,25 @@ def save_log(df):
     df.to_csv(LOG_FILE + ".tmp", index=False)
     os.replace(LOG_FILE + ".tmp", LOG_FILE)
 
-def already_sent(symbol, candle_ts):
+def already_sent(symbol, candle_ts, direction):
     df = load_log()
     if df.empty: return False
     return ((df["symbol"] == symbol) &
+            (df["direction"] == direction) &
             (pd.to_numeric(df["candle_ts"], errors="coerce") == candle_ts)).any()
 
-def log_signal(symbol, s):
+def log_signal(symbol, s, direction):
     row = {
         "logged_at": time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime()),
-        "symbol": symbol, "candle_ts": s["candle_ts"],
+        "symbol": symbol, "direction": direction, "candle_ts": s["candle_ts"],
         "candle_time_utc": pd.Timestamp(s["candle_ts"] + TF_MS["1H"], unit="ms", tz="UTC").strftime("%Y-%m-%d %H:%M"),
         "price": s["price"], "stop": s["stop"], "tp1": s["tp1"], "tp2": s["tp2"],
         "rvol": round(s["rvol"], 2), "rsi": round(s["rsi"], 1), "atr": s["atr"],
-        "body_atr": round(s["body_atr"], 2), "btc_regime": s["btc_regime"],
+        "body_atr": round(s["body_atr"], 2), "btc_regime": s["btc_regime"], "btc_score": s.get("btc_score", 0),
         "bull_1d": int(s["bull_1d"]), "bull_4h": int(s["bull_4h"]),
         "session_utc": s["session"], "hour_utc": s["hour_utc"],
         "dist_ema200_pct": round(s["dist_ema200_pct"], 2) if np.isfinite(s["dist_ema200_pct"]) else "",
+        "structure_type": s["structure_type"],
         "out_1h": "", "out_4h": "", "out_24h": "",
         "r_1h": "", "r_4h": "", "r_24h": "", "mfe": "", "mae": "",
         "status": "pending",
@@ -366,6 +438,7 @@ def update_outcomes():
         after = candles[candles["timestamp"] > ts].reset_index(drop=True)
         if after.empty: continue
         entry = sf(row["price"]); stop = sf(row["stop"]); tp1 = sf(row["tp1"]); tp2 = sf(row["tp2"])
+        direction = str(row.get("direction", "LONG")).upper()
         if entry <= 0 or stop <= 0: continue
         H = TF_MS["1H"]
 
@@ -382,8 +455,12 @@ def update_outcomes():
 
         w = upto(24)
         if len(w):
-            df.at[idx, "mfe"] = round((w["high"].max()/entry - 1)*100, 2)
-            df.at[idx, "mae"] = round((w["low"].min()/entry - 1)*100, 2)
+            if direction == "LONG":
+                df.at[idx, "mfe"] = round((w["high"].max()/entry - 1)*100, 2)
+                df.at[idx, "mae"] = round((w["low"].min()/entry - 1)*100, 2)
+            else:
+                df.at[idx, "mfe"] = round((entry/w["low"].min() - 1)*100, 2)
+                df.at[idx, "mae"] = round((entry/w["high"].max() - 1)*100, 2)
 
         for hrs, col in ((1,"out_1h"), (4,"out_4h"), (24,"out_24h")):
             if not complete(hrs): continue
@@ -392,9 +469,14 @@ def update_outcomes():
             hi, lo = sub["high"].to_numpy(), sub["low"].to_numpy()
             hit = None
             for k in range(len(hi)):
-                if lo[k] <= stop: hit = "SL"; break
-                if hi[k] >= tp2:  hit = "TP2"; break
-                if hi[k] >= tp1:  hit = "TP1"; break
+                if direction == "LONG":
+                    if lo[k] <= stop: hit = "SL"; break
+                    if hi[k] >= tp2:  hit = "TP2"; break
+                    if hi[k] >= tp1:  hit = "TP1"; break
+                else:
+                    if hi[k] >= stop: hit = "SL"; break
+                    if lo[k] <= tp2:  hit = "TP2"; break
+                    if lo[k] <= tp1:  hit = "TP1"; break
             df.at[idx, col] = hit or "none"
 
         if complete(24):
@@ -451,11 +533,30 @@ def scan():
                 stats["no_data"] += 1; continue
             if len(d1h) < 220 or len(d4h) < 220: stats["short"] += 1; continue
             d1h = add_indicators(d1h); d4h = add_indicators(d4h); d1d = add_indicators(d1d)
-            s = detect_test_long(d1h, d4h, d1d, btc)
-            if s is None: stats["no_signal"] += 1; continue
-            if already_sent(sym, s["candle_ts"]): stats["dedup"] += 1; continue
-            signals.append((sym, s))
-            logger.info("✅ SIGNAL | %s | %s", sym, pd.Timestamp(s["candle_ts"], unit="ms", tz="UTC"))
+            
+            # تشخیص LONG
+            s_long = detect_test_long(d1h, d4h, d1d, btc)
+            if s_long:
+                if not already_sent(sym, s_long["candle_ts"], "LONG"):
+                    s_long["btc_score"] = btc["score"]
+                    signals.append((sym, s_long, "LONG"))
+                    logger.info("✅ LONG SIGNAL | %s | %s", sym, pd.Timestamp(s_long["candle_ts"], unit="ms", tz="UTC"))
+                else:
+                    stats["dedup_long"] += 1
+
+            # تشخیص SHORT
+            s_short = detect_test_short(d1h, d4h, d1d, btc)
+            if s_short:
+                if not already_sent(sym, s_short["candle_ts"], "SHORT"):
+                    s_short["btc_score"] = btc["score"]
+                    signals.append((sym, s_short, "SHORT"))
+                    logger.info("✅ SHORT SIGNAL | %s | %s", sym, pd.Timestamp(s_short["candle_ts"], unit="ms", tz="UTC"))
+                else:
+                    stats["dedup_short"] += 1
+
+            if not s_long and not s_short:
+                stats["no_signal"] += 1
+
         except Exception as exc:
             stats["error"] += 1; logger.warning("ERROR | %s | %s", sym, exc)
         if i % 25 == 0:
@@ -463,20 +564,20 @@ def scan():
 
     logger.info("STATS: %s", dict(stats))
     logger.info("SIGNALS: %s", len(signals))
-    for sym, s in signals:
-        msg = build_message(sym, s)
+    for sym, s, direction in signals:
+        msg = build_message(sym, s, direction)
         if send_telegram(msg):
-            log_signal(sym, s)
-            logger.info("SENT + LOGGED | %s", sym)
+            log_signal(sym, s, direction)
+            logger.info("SENT + LOGGED | %s %s", direction, sym)
         else:
-            logger.warning("SEND FAILED | %s", sym)
+            logger.warning("SEND FAILED | %s %s", direction, sym)
 
 # =========================================================
 # MAIN
 # =========================================================
 def main():
     logger.info("="*60)
-    logger.info("TEST LONG SCANNER %s", VERSION)
+    logger.info("TEST DUAL SCANNER %s", VERSION)
     logger.info("="*60)
     try:
         update_outcomes()
