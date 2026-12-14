@@ -11,7 +11,7 @@ import numpy as np
 import pandas as pd
 
 # ============================================================
-# TEST DUAL SCANNER V3.5
+# TEST DUAL SCANNER V3.5 — LONG + SHORT + STOCKS SUPPORT
 # SETUP 1: DESCENDING CHANNEL + VARIABLE OB + SHORT RETEST
 # SETUP 2: W PATTERN LONG ONLY
 # SETUP 3: SPIKE + ASCENDING CHANNEL + THIRD TOUCH LONG
@@ -19,7 +19,7 @@ import pandas as pd
 
 OKX = "https://www.okx.com"
 BTC = "BTC-USDT-SWAP"
-VERSION = "TEST_DUAL_SCANNER_V3_5"
+VERSION = "TEST_DUAL_SCANNER_V3_5_STOCKS"
 
 SCAN_TOP = int(os.getenv("SCAN_TOP", "400"))
 MIN_VOL = float(os.getenv("MIN_VOLUME_24H_USDT", "1000000"))
@@ -27,7 +27,6 @@ MIN_BODY_ATR = float(os.getenv("MIN_BODY_ATR", "0.5"))
 MIN_RVOL = float(os.getenv("MIN_RVOL", "1.5"))
 STOP_ATR = float(os.getenv("STOP_ATR", "0.2"))
 MAX_SL_PCT = 0.08
-
 
 TL_RSI_MIN = float(os.getenv("TL_RSI_MIN", "45"))
 TL_MAX_DIST_EMA200 = float(os.getenv("TL_MAX_DIST_EMA200", "3.0"))
@@ -74,7 +73,21 @@ TF_MS = {"1H": 3600000, "4H": 14400000, "1D": 86400000}
 BARS = {"1H": "1H", "4H": "4H", "1D": "1Dutc"}
 SCAN_REF_MS = None
 
-COLUMNS = """signal_id version logged_at symbol direction candle_ts candle_time_utc
+# ============================================================
+# SYMBOL EXCLUSIONS — فقط کالا، فارکس، اوراق، شاخص حذف می‌شن
+# سهام (Stocks) و کریپتو اسکن می‌شن
+# ============================================================
+
+EXCLUDED_NON_CRYPTO_BASES = {
+    "WTI", "BRENT", "OIL", "CRUDE", "USOIL", "UKOIL", "XTI", "XBR",
+    "NATGAS", "NG", "GAS", "LNG",
+    "SPX", "SP500", "NDX", "NASDAQ", "DJI", "DJIA", "US30", "US500",
+    "US100", "DAX", "FTSE", "NIKKEI", "HSI"
+}
+
+INST_CATEGORY = {}  # 1=crypto, 3=stock/ETF
+
+COLUMNS = """signal_id version logged_at symbol direction inst_category candle_ts candle_time_utc
 signal_close entry_close next_open pullback_025_atr pullback_050_atr pullback_100_atr
 price stop tp1 tp2 risk_pct rvol rsi atr body_atr body_pct upper_wick_pct lower_wick_pct
 range_atr close_position vol_ma20 volume ema50_1h ema200_1h dist_ema50_1h_pct
@@ -91,7 +104,7 @@ status data_quality telegram_status""".split()
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
 log = logging.getLogger("DUAL")
 S = requests.Session()
-S.headers.update({"User-Agent": "TestDualScanner/3.5", "Accept": "application/json"})
+S.headers.update({"User-Agent": "TestDualScanner/3.5-Stocks", "Accept": "application/json"})
 
 
 # ============================================================
@@ -227,15 +240,23 @@ def is_excluded_symbol(inst_id):
 
 
 def universe():
-    swaps = [
-        x["instId"] for x in api(
-            "/api/v5/public/instruments", {"instType": "SWAP"}
-        )
-        if x.get("instId", "").endswith("-USDT-SWAP")
-        and x.get("settleCcy") == "USDT"
-        and x.get("state") == "live"
-        and not is_excluded_symbol(x.get("instId", ""))
-    ]
+    INST_CATEGORY.clear()
+    all_instruments = api("/api/v5/public/instruments", {"instType": "SWAP"})
+
+    swaps = []
+    for x in all_instruments:
+        inst_id = x.get("instId", "")
+        category = str(x.get("instCategory", "") or "")
+        if not inst_id.endswith("-USDT-SWAP"):
+            continue
+        if x.get("settleCcy") != "USDT" or x.get("state") != "live":
+            continue
+        if category not in ("1", "3"):  # کریپتو + سهام
+            continue
+        if is_excluded_symbol(inst_id):
+            continue
+        swaps.append(inst_id)
+        INST_CATEGORY[inst_id] = category
 
     ticks = {
         x["instId"]: f(x.get("volCcy24h")) * f(x.get("last"))
@@ -468,7 +489,6 @@ def detect_setup1_short(d1h, d4h, d1d, btc):
     if not new_setup_quality_ok(last, d1h, body, av):
         return None
 
-    # کندل تأیید نزولی
     cr = max(hi - lo, 1e-9)
     upper_wick = hi - max(price, op)
     bear_confirm = (
@@ -479,13 +499,10 @@ def detect_setup1_short(d1h, d4h, d1d, btc):
     if not bear_confirm:
         return None
 
-    # جستجوی ناحیه OB در بخش قبلی نمودار
     search_start = max(20, n - 45)
     search_end = n - 5
 
     for idx in range(search_start, search_end):
-
-        # کانال نزولی پیش از تشکیل ناحیه
         ch_start = max(0, idx - S1_CHANNEL_BARS)
         channel = d1h.iloc[ch_start:idx]
 
@@ -495,7 +512,6 @@ def detect_setup1_short(d1h, d4h, d1d, btc):
         channel_high = channel.high.to_numpy()
         channel_low = channel.low.to_numpy()
 
-        # سقف‌ها و کف‌ها باید به طور کلی نزولی باشند
         descending_highs = (
             float(np.mean(channel_high[-4:])) <
             float(np.mean(channel_high[:4]))
@@ -508,9 +524,7 @@ def detect_setup1_short(d1h, d4h, d1d, btc):
         if not (descending_highs and descending_lows):
             continue
 
-        # محدوده OB می‌تواند از چند کندل تشکیل شده باشد
         for bars in range(S1_OB_MIN_BARS, S1_OB_MAX_BARS + 1):
-
             z0 = idx
             z1 = idx + bars
 
@@ -525,11 +539,9 @@ def detect_setup1_short(d1h, d4h, d1d, btc):
             if ob_hi <= ob_lo:
                 continue
 
-            # ناحیه نباید بیش از حد گسترده باشد
             if (ob_hi - ob_lo) > S1_OB_MAX_RANGE_ATR * av:
                 continue
 
-            # پس از ناحیه باید ریزش قدرتمند رخ داده باشد
             drop_start = z1
             drop_end = min(n - 1, drop_start + S1_DROP_LOOKAHEAD)
             drop_win = d1h.iloc[drop_start:drop_end]
@@ -542,13 +554,11 @@ def detect_setup1_short(d1h, d4h, d1d, btc):
             if ob_lo - min_after < S1_SHARP_DROP_ATR * av:
                 continue
 
-            # باید قیمت از ناحیه فاصله گرفته باشد
             between = d1h.iloc[drop_start:n - 1]
 
             if between.empty or float(between.low.min()) >= ob_lo - 2 * av:
                 continue
 
-            # اعتبار ناحیه: تثبیت قدرتمند بالای سقف OB آن را باطل می‌کند
             post_zone = d1h.iloc[z1:n - 1]
             invalid = False
 
@@ -570,14 +580,12 @@ def detect_setup1_short(d1h, d4h, d1d, btc):
             if invalid:
                 continue
 
-            # قیمت باید پس از ریزش به محدوده OB بازگشته باشد
             touched = hi >= ob_lo and lo <= ob_hi
             close_below_zone = price <= ob_hi
 
             if not (touched and close_below_zone):
                 continue
 
-            # رد شدن از ناحیه با کندل نزولی
             if price >= op:
                 continue
 
@@ -1025,6 +1033,7 @@ def log_signal(frame, symbol, sig, direction, sent):
         logged_at=datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
         symbol=symbol,
         direction=direction,
+        inst_category=INST_CATEGORY.get(symbol, ""),
         candle_ts=ts,
         candle_time_utc=pd.Timestamp(
             ts + TF_MS["1H"], unit="ms", tz="UTC"
