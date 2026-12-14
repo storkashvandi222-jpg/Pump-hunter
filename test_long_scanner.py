@@ -7,12 +7,11 @@ import requests
 import numpy as np
 import pandas as pd
 
-# TEST DUAL SCANNER V3.2 — LONG + SHORT + DAILY EXHAUSTION RADAR
-# Signal filters retained from V3.1. Data handling/reporting fixes applied.
+# TEST DUAL SCANNER V3.3 — EXISTING + SETUP 1, 2, 3 + EXHAUSTION RADAR
 
 OKX = "https://www.okx.com"
 BTC = "BTC-USDT-SWAP"
-VERSION = "TEST_DUAL_SCANNER_V3_2"
+VERSION = "TEST_DUAL_SCANNER_V3_3"
 SCAN_TOP = int(os.getenv("SCAN_TOP", "400"))
 MIN_VOL = float(os.getenv("MIN_VOLUME_24H_USDT", "1000000"))
 MIN_BODY_ATR = float(os.getenv("MIN_BODY_ATR", "0.5"))
@@ -23,6 +22,20 @@ TL_RSI_MIN = float(os.getenv("TL_RSI_MIN", "45"))
 TL_MAX_DIST_EMA200 = float(os.getenv("TL_MAX_DIST_EMA200", "3.0"))
 TS_RSI_MAX = float(os.getenv("TS_RSI_MAX", "55"))
 TS_MAX_DIST_EMA200 = float(os.getenv("TS_MAX_DIST_EMA200", "3.0"))
+
+# تنظیمات قابل‌تنظیم برای ستاپ‌های جدید (۱، ۲ و ۳)
+ENABLE_NEW_SETUPS = os.getenv("ENABLE_NEW_SETUPS", "1") == "1"
+S1_SHARP_DROP_ATR = float(os.getenv("S1_SHARP_DROP_ATR", "3.5"))
+S1_DROP_LOOKAHEAD = int(os.getenv("S1_DROP_LOOKAHEAD", "12"))
+S1_SL_BUFFER_ATR = float(os.getenv("S1_SL_BUFFER_ATR", "0.25"))
+
+S2_ZONE_TOL_ATR = float(os.getenv("S2_ZONE_TOL_ATR", "0.45"))
+S2_LOOKBACK = int(os.getenv("S2_LOOKBACK", "60"))
+
+S3_SPIKE_ATR = float(os.getenv("S3_SPIKE_ATR", "3.0"))
+S3_TOUCH_TOL_ATR = float(os.getenv("S3_TOUCH_TOL_ATR", "0.35"))
+S3_LOOKBACK = int(os.getenv("S3_LOOKBACK", "50"))
+
 TP1_R, TP2_R = 1.5, 3.0
 HORIZONS = (1, 4, 24)
 RADAR_HOUR = int(os.getenv("EXHAUSTION_REPORT_HOUR_UTC", "0"))
@@ -54,7 +67,7 @@ status data_quality telegram_status""".split()
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
 log = logging.getLogger("DUAL")
 S = requests.Session()
-S.headers.update({"User-Agent": "TestDualScanner/3.2", "Accept": "application/json"})
+S.headers.update({"User-Agent": "TestDualScanner/3.3", "Accept": "application/json"})
 
 
 def f(x, default=0.0):
@@ -167,8 +180,17 @@ def session(ts):
     return ("ASIA" if h<7 else "LONDON" if h<13 else "NEW_YORK" if h<21 else "LATE"),h
 
 
-def signal_data(last, d1h, d4h, d1d, btc, direction, stop, body):
+def pivots(arr,left=3,right=3,low=True):
+    out=[]
+    for i in range(left,len(arr)-right):
+        w=arr[i-left:i+right+1]
+        if (arr[i]==np.min(w) if low else arr[i]==np.max(w)) and np.sum(w==arr[i])==1: out.append(i)
+    return out
+
+
+def signal_data(last, d1h, d4h, d1d, btc, direction, stop, body, structure_type, entry_model="SIGNAL_CLOSE", tp1_custom=None, tp2_custom=None):
     price=f(last.close); atrv=f(last.atr); risk=abs(price-stop); sess,hour=session(int(last.timestamp))
+    if risk <= 0: return None
     tel={}
     op,hi,lo,cl=map(f,(last.open,last.high,last.low,last.close)); cr=max(hi-lo,0)
     tel.update(body_pct=abs(cl-op)/op*100 if op else np.nan,
@@ -185,16 +207,17 @@ def signal_data(last, d1h, d4h, d1d, btc, direction, stop, body):
       dist_ema50_1d_pct=pct(f(d1d.close.iloc[-1]),f(d1d.ema50.iloc[-1])),
       ema50_slope_1d_pct=f(d1d.ema50_slope_pct.iloc[-1],np.nan),
       rsi_4h=f(d4h.rsi.iloc[-1]), rsi_1d=f(d1d.rsi.iloc[-1]), atr_pct=f(last.atr_pct))
+    tp1 = tp1_custom if (tp1_custom is not None and tp1_custom > 0) else (price + risk*TP1_R if direction=="LONG" else price - risk*TP1_R)
+    tp2 = tp2_custom if (tp2_custom is not None and tp2_custom > 0) else (price + risk*TP2_R if direction=="LONG" else price - risk*TP2_R)
     return dict(price=price,candle_ts=int(last.timestamp),atr=atrv,rsi=f(last.rsi),rvol=f(last.rvol),
-      body_atr=body/atrv,stop=stop,tp1=price+(risk*TP1_R if direction=="LONG" else -risk*TP1_R),
-      tp2=price+(risk*TP2_R if direction=="LONG" else -risk*TP2_R),btc_regime=btc["regime"],
+      body_atr=body/atrv,stop=stop,tp1=tp1,tp2=tp2,btc_regime=btc["regime"],
       btc_score=btc["score"],btc=btc,trend_1d="BULL" if d1d.close.iloc[-1]>d1d.ema50.iloc[-1] else "BEAR",
       trend_4h="BULL" if d4h.close.iloc[-1]>d4h.ema50.iloc[-1] else "BEAR",
       session=sess,hour_utc=hour,dist_ema200_pct=pct(price,f(last.ema200,np.nan)),
-      structure_type="BULL_ENGULF" if direction=="LONG" else "BEAR_ENGULF",telemetry=tel)
+      structure_type=structure_type,entry_model=entry_model,telemetry=tel)
 
 
-def detect(d1h,d4h,d1d,btc,direction):
+def detect_base(d1h,d4h,d1d,btc,direction):
     last,prev=d1h.iloc[-1],d1h.iloc[-2]; price=f(last.close); av=f(last.atr)
     if price<=0 or av<=0: return None
     if direction=="LONG":
@@ -215,18 +238,178 @@ def detect(d1h,d4h,d1d,btc,direction):
         if np.isfinite(pct(price,f(last.ema200,np.nan))) and pct(price,f(last.ema200,np.nan)) < -TS_MAX_DIST_EMA200: return None
     avg=float(np.nanmean(d1h.atr.to_numpy()[-50:]))
     if not(np.isfinite(avg) and av>avg and body>=MIN_BODY_ATR*av and f(last.rvol)>=MIN_RVOL): return None
-    return signal_data(last,d1h,d4h,d1d,btc,direction,stop,body)
+    stype = "BULL_ENGULF" if direction=="LONG" else "BEAR_ENGULF"
+    return signal_data(last,d1h,d4h,d1d,btc,direction,stop,body,stype)
+
+
+# ---------- SETUP 1: Bearish OB after sharp drop in descending channel/move -> Short retest ----------
+
+def detect_setup1_short(d1h, d4h, d1d, btc):
+    """
+    ستاپ ۱ (شورت):
+    1) وجود حرکت/کانال نزولی قبل از باکس قرمز و ریزش شارپ بلافاصله بعد از آن.
+    2) بازگشت قیمت در کندل‌های بعدی به محدوده باکس قرمز (OB نزولی) و ضعف صعودی / کندل نزولی.
+    """
+    n = len(d1h)
+    if n < 45: return None
+    last = d1h.iloc[-1]; price = f(last.close); av = f(last.atr)
+    if price <= 0 or av <= 0: return None
+    op, hi, lo = f(last.open), f(last.high), f(last.low)
+    bear_reject = (price < op) and (hi - max(price, op) >= 0.25 * max(hi - lo, 1e-9) or price < f(d1h.iloc[-2].close))
+    if not bear_reject: return None
+
+    # جستجو برای مبدا ریزش شارپ در بازه قبلی (حداقل 6 کندل قبل تا 35 کندل قبل)
+    start_idx = max(15, n - 35)
+    end_idx = n - 6
+    for idx in range(start_idx, end_idx):
+        # پیش‌زمینه نزولی یا کانال کاهشی قبل از idx
+        prior = d1h.iloc[idx - 12:idx]
+        if len(prior) < 8: continue
+        if not (f(prior.close.iloc[-1]) < f(prior.close.iloc[0])): continue
+
+        # باکس قرمز: محدوده کندل/مکث مبدا ریزش
+        ob_hi = max(f(d1h.iloc[idx].high), f(d1h.iloc[idx - 1].high))
+        ob_lo = min(f(d1h.iloc[idx].low), f(d1h.iloc[idx - 1].low))
+
+        # بررسی ریزش شارپ بلافاصله پس از idx
+        drop_win = d1h.iloc[idx + 1:min(n - 1, idx + 1 + S1_DROP_LOOKAHEAD)]
+        if drop_win.empty: continue
+        min_after = float(drop_win.low.min())
+        if (ob_lo - min_after) < S1_SHARP_DROP_ATR * av: continue
+
+        # قیمت پس از ریزش باید کمی پایین‌تر رفته و اکنون به محدوده باکس قرمز برگشته باشد
+        between = d1h.iloc[idx + 1:n - 1]
+        if between.empty or float(between.low.min()) >= ob_lo - 1.5 * av: continue
+
+        in_or_touch_ob = (hi >= ob_lo) and (price <= ob_hi + 0.35 * av)
+        if not in_or_touch_ob: continue
+
+        stop = ob_hi + S1_SL_BUFFER_ATR * av
+        if not (stop > price > 0) or (stop - price) / price > MAX_SL_PCT: continue
+        body = abs(price - op)
+        return signal_data(last, d1h, d4h, d1d, btc, "SHORT", stop, body, "SETUP_1_OB_SHORT", "OB_RETEST")
+    return None
+
+
+# ---------- SETUP 2: Classic W/M patterns aligned with prior leg/trend at horizontal zone ----------
+
+def detect_setup2_classic(d1h, d4h, d1d, btc):
+    """
+    ستاپ ۲:
+    تشکیل الگوی کلاسیک W (در روند/لگ صعودی -> LONG) یا M (در روند/لگ نزولی -> SHORT)
+    در نزدیکی محدوده افقی کلیدی و هم‌جهت با لگ/روند قبلی.
+    """
+    n = len(d1h)
+    if n < S2_LOOKBACK + 10: return None
+    last = d1h.iloc[-1]; price = f(last.close); av = f(last.atr)
+    if price <= 0 or av <= 0: return None
+    op = f(last.open); body = abs(price - op)
+
+    win = d1h.iloc[-S2_LOOKBACK:].reset_index(drop=True)
+    lows = win.low.to_numpy()
+    highs = win.high.to_numpy()
+
+    # حالت صعودی (الگوی W در جهت لگ قبلی صعودی + ناحیه کف افقی)
+    leg_up_prior = f(d1h.iloc[-S2_LOOKBACK - 10].close) < f(d1h.iloc[-S2_LOOKBACK].close)
+    piv_l = pivots(lows, left=2, right=2, low=True)
+    if leg_up_prior and len(piv_l) >= 2 and price > op:
+        i1, i2 = piv_l[-2], piv_l[-1]
+        l1, l2 = lows[i1], lows[i2]
+        tol = S2_ZONE_TOL_ATR * av
+        if abs(l1 - l2) <= tol and i2 >= len(win) - 12:
+            mid_high = float(np.max(highs[i1:i2 + 1])) if i2 > i1 else max(highs[i1], highs[i2])
+            if mid_high > max(l1, l2) + 0.5 * av and abs(price - min(l1, l2)) <= 1.2 * av:
+                stop = min(l1, l2) - STOP_ATR * av
+                if price > stop > 0 and (price - stop) / price <= MAX_SL_PCT:
+                    return signal_data(last, d1h, d4h, d1d, btc, "LONG", stop, body, "SETUP_2_W_PATTERN", "W_ZONE_BOUNCE")
+
+    # حالت نزولی (الگوی M در جهت لگ قبلی نزولی + ناحیه سقف افقی)
+    leg_dn_prior = f(d1h.iloc[-S2_LOOKBACK - 10].close) > f(d1h.iloc[-S2_LOOKBACK].close)
+    piv_h = pivots(highs, left=2, right=2, low=False)
+    if leg_dn_prior and len(piv_h) >= 2 and price < op:
+        h_i1, h_i2 = piv_h[-2], piv_h[-1]
+        h1, h2 = highs[h_i1], highs[h_i2]
+        tol = S2_ZONE_TOL_ATR * av
+        if abs(h1 - h2) <= tol and h_i2 >= len(win) - 12:
+            mid_low = float(np.min(lows[h_i1:h_i2 + 1])) if h_i2 > h_i1 else min(lows[h_i1], lows[h_i2])
+            if max(h1, h2) > mid_low + 0.5 * av and abs(max(h1, h2) - price) <= 1.2 * av:
+                stop = max(h1, h2) + STOP_ATR * av
+                if stop > price > 0 and (stop - price) / price <= MAX_SL_PCT:
+                    return signal_data(last, d1h, d4h, d1d, btc, "SHORT", stop, body, "SETUP_2_M_PATTERN", "M_ZONE_REJECT")
+
+    return None
+
+
+# ---------- SETUP 3: 3rd touch on trendline after spike & channel start -> target top ----------
+
+def detect_setup3_trend3(d1h, d4h, d1d, btc):
+    """
+    ستاپ ۳:
+    پس از اسپایک و شروع کانال/ترندلاین، رسیدن قیمت به برخورد سوم روی ترندلاین
+    همراه با کندل تایید در جهت روند با هدف سقف کانال.
+    """
+    n = len(d1h)
+    if n < S3_LOOKBACK + 15: return None
+    last = d1h.iloc[-1]; price = f(last.close); av = f(last.atr)
+    if price <= 0 or av <= 0: return None
+    op = f(last.open); body = abs(price - op)
+
+    # بررسی اسپایک صعودی قبل از شروع کانال
+    pre_win = d1h.iloc[-S3_LOOKBACK - 12:-S3_LOOKBACK + 5]
+    if len(pre_win) < 6: return None
+    spike_move = float(pre_win.high.max()) - float(pre_win.low.min())
+    if spike_move < S3_SPIKE_ATR * av: return None
+
+    ch = d1h.iloc[-S3_LOOKBACK:].reset_index(drop=True)
+    lows = ch.low.to_numpy()
+    highs = ch.high.to_numpy()
+    piv_l = pivots(lows, left=2, right=2, low=True)
+    if len(piv_l) < 2: return None
+
+    i1, i2 = piv_l[-2], piv_l[-1]
+    idx_last = len(ch) - 1
+    if idx_last <= i2 + 1: return None
+
+    y1, y2 = lows[i1], lows[i2]
+    if i2 == i1: return None
+    slope = (y2 - y1) / (i2 - i1)
+    if slope <= 0: return None  # خط روند صعودی در کانال
+
+    expected_tl = y1 + slope * (idx_last - i1)
+    tol = S3_TOUCH_TOL_ATR * av
+    touched_third = (f(last.low) <= expected_tl + tol) and (price > expected_tl)
+    confirm_bull = (price > op) and (price > f(d1h.iloc[-2].close))
+    if not (touched_third and confirm_bull): return None
+
+    stop = min(f(last.low), expected_tl) - STOP_ATR * av
+    if not (price > stop > 0) or (price - stop) / price > MAX_SL_PCT: return None
+
+    # هدف سقف کانال (سقف‌های محدوده کانال)
+    ch_high = float(np.max(highs[max(0, i1):]))
+    tp2_top = ch_high if ch_high > price + (price - stop) else None
+    return signal_data(last, d1h, d4h, d1d, btc, "LONG", stop, body, "SETUP_3_TREND_TOUCH3", "TREND3_CONFIRM", tp2_custom=tp2_top)
+
+
+def detect(d1h, d4h, d1d, btc, direction):
+    base_sig = detect_base(d1h, d4h, d1d, btc, direction)
+    if base_sig is not None:
+        return base_sig
+    if not ENABLE_NEW_SETUPS:
+        return None
+    if direction == "SHORT":
+        s1 = detect_setup1_short(d1h, d4h, d1d, btc)
+        if s1 is not None:
+            return s1
+        return detect_setup2_classic(d1h, d4h, d1d, btc)
+    if direction == "LONG":
+        s3 = detect_setup3_trend3(d1h, d4h, d1d, btc)
+        if s3 is not None:
+            return s3
+        return detect_setup2_classic(d1h, d4h, d1d, btc)
+    return None
 
 
 # ---------- Exhaustion radar: informational only; never emits trade signals ----------
-
-def pivots(arr,left=3,right=3,low=True):
-    out=[]
-    for i in range(left,len(arr)-right):
-        w=arr[i-left:i+right+1]
-        if (arr[i]==np.min(w) if low else arr[i]==np.max(w)) and np.sum(w==arr[i])==1: out.append(i)
-    return out
-
 
 def exhaustion_score(d):
     if d is None or len(d)<60: return 0,[]
@@ -332,7 +515,7 @@ def log_signal(frame,symbol,sig,direction,sent):
       risk_pct=abs(price-sig["stop"])/price*100,rvol=sig["rvol"],rsi=sig["rsi"],atr=av,body_atr=sig["body_atr"],
       dist_ema200_pct=sig["dist_ema200_pct"],btc_regime=sig["btc_regime"],btc_score=sig["btc_score"],
       trend_1d=sig["trend_1d"],trend_4h=sig["trend_4h"],session_utc=sig["session"],hour_utc=sig["hour_utc"],
-      structure_type=sig["structure_type"],entry_model="SIGNAL_CLOSE",status="pending",data_quality="WAITING",
+      structure_type=sig["structure_type"],entry_model=sig["entry_model"],status="pending",data_quality="WAITING",
       telegram_status="SENT" if sent else "FAILED",data_complete_1h=0,data_complete_4h=0,data_complete_24h=0)
     row.update(pullback_025_atr=price+(-1 if direction=="LONG" else 1)*.25*av,
       pullback_050_atr=price+(-1 if direction=="LONG" else 1)*.50*av,
@@ -438,7 +621,8 @@ def message(symbol,sig,direction):
     pct=lambda x:(x/sig["price"]-1)*100
     rr=lambda x:abs(x-sig["price"])/risk if risk else 0
     em="🟢" if direction=="LONG" else "🔴"
-    return "\n".join([f"{em} <b>TEST {direction}</b> | 1H",
+    stype=escape(str(sig.get("structure_type","")))
+    return "\n".join([f"{em} <b>TEST {direction}</b> | 1H | <code>{stype}</code>",
       f'🔵 <a href="https://www.okx.com/trade-swap/{escape(symbol.lower())}">{base}</a>',"",
       f"📍 Entry: <code>{fmt(sig['price'])}</code>",
       f"🛑 SL: <code>{fmt(sig['stop'])}</code> ({pct(sig['stop']):+.2f}%)",
@@ -447,7 +631,6 @@ def message(symbol,sig,direction):
       f"📊 RVOL {sig['rvol']:.2f}x | RSI {sig['rsi']:.1f} | Body {sig['body_atr']:.2f} ATR",
       f"📅 4H + 1D aligned | {sig['session']} ({sig['hour_utc']:02d}:00 UTC)",
       f"₿ BTC: {sig['btc_regime']} ({sig['btc_score']}/3)"])
-
 
 
 def retry_failed_telegram(frame):
@@ -464,7 +647,8 @@ def retry_failed_telegram(frame):
             "rvol": f(row["rvol"]), "rsi": f(row["rsi"]),
             "body_atr": f(row["body_atr"]), "session": str(row["session_utc"]),
             "hour_utc": int(f(row["hour_utc"])),
-            "btc_regime": str(row["btc_regime"]), "btc_score": int(f(row["btc_score"]))
+            "btc_regime": str(row["btc_regime"]), "btc_score": int(f(row["btc_score"])),
+            "structure_type": str(row.get("structure_type", ""))
         }
         if send_telegram(message(str(row["symbol"]), sig, str(row["direction"]))):
             frame.at[ix, "telegram_status"] = "SENT"
@@ -489,20 +673,22 @@ def scan():
             a,b,c=(candles(sym,tf) for tf in ("1H","4H","1D"))
             if any(x is None for x in (a,b,c)): stats["no_data"]+=1; continue
             a,b,c=indicators(a),indicators(b),indicators(c)
+            found_any=False
             for direction in ("LONG","SHORT"):
                 sig=detect(a,b,c,btc,direction)
                 if sig:
+                    found_any=True
                     key=sid(sym,sig["candle_ts"],direction)
                     if key not in known: new.append((sym,sig,direction)); known.add(key)
                     else: stats["duplicate"]+=1
-            if not any(detect(a,b,c,btc,x) for x in ("LONG","SHORT")): stats["no_signal"]+=1
+            if not found_any: stats["no_signal"]+=1
         except Exception as e: stats["errors"]+=1; log.warning("%s: %s",sym,e)
         if n%25==0: log.info("Progress %s/%s; new=%s",n,len(symbols),len(new))
     log.info("Scan stats: %s",dict(stats))
     for sym,sig,direction in new:
         sent=send_telegram(message(sym,sig,direction))
         d=log_signal(d,sym,sig,direction,sent)
-        log.info("%s %s %s", "SENT" if sent else "SEND FAILED",direction,sym)
+        log.info("%s %s %s (%s)", "SENT" if sent else "SEND FAILED",direction,sym,sig.get("structure_type",""))
     if new: save_log(d)
 
 
