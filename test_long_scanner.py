@@ -24,7 +24,7 @@ OHLC_LIMIT = 300
 MIN_CANDLES_1H = 220
 MIN_CANDLES_4H = 220
 MIN_AGE_DAYS = 60
-MIN_VOLUME_24H_USDT = float(os.getenv("MIN_VOLUME_24H_USDT", "3000000"))
+MIN_VOLUME_24H_USDT = float(os.getenv("MIN_VOLUME_24H_USDT", "1000000"))
 
 MIN_BODY_ATR = float(os.getenv("MIN_BODY_ATR", "0.5"))
 MIN_RVOL = float(os.getenv("MIN_RVOL", "1.5"))
