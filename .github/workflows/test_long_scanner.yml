@@ -1,4 +1,5 @@
-name: TEST LONG AUTO SCAN
+
+name: TEST DUAL LONG SHORT AUTO SCAN
 
 on:
   workflow_dispatch:
@@ -9,13 +10,13 @@ permissions:
   contents: write
 
 concurrency:
-  group: test-long-scan
+  group: test-dual-scan
   cancel-in-progress: false
 
 jobs:
   scan:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
 
     steps:
       - name: Checkout
@@ -34,69 +35,80 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Show scanner version
+      - name: Verify scanner files
         run: |
-          grep -m1 '^VERSION' test_long_scanner.py || echo "VERSION line not found"
+          test -f test_dual_scanner_v3_2.py
+          test -f requirements.txt
+          python -m py_compile test_dual_scanner_v3_2.py
+          grep -m1 '^VERSION' test_dual_scanner_v3_2.py
 
       - name: Check Telegram Secrets
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
-          if [ -n "$TELEGRAM_BOT_TOKEN" ]; then echo "TELEGRAM TOKEN: PRESENT"; else echo "TELEGRAM TOKEN: MISSING"; fi
-          if [ -n "$TELEGRAM_CHAT_ID" ]; then echo "TELEGRAM CHAT ID: PRESENT"; else echo "TELEGRAM CHAT ID: MISSING"; fi
+          if [ -n "$TELEGRAM_BOT_TOKEN" ]; then
+            echo "TELEGRAM TOKEN: PRESENT"
+          else
+            echo "TELEGRAM TOKEN: MISSING"
+            exit 1
+          fi
 
-      - name: Run TEST LONG scanner
+          if [ -n "$TELEGRAM_CHAT_ID" ]; then
+            echo "TELEGRAM CHAT ID: PRESENT"
+          else
+            echo "TELEGRAM CHAT ID: MISSING"
+            exit 1
+          fi
+
+      - name: Run TEST DUAL Scanner
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-        run: python test_long_scanner.py
-
-      - name: Compare sessions (optional report)
-        if: always()
+          SCAN_TOP: "400"
+          MIN_VOLUME_24H_USDT: "1000000"
+          HISTORY_DAYS: "90"
+          EXHAUSTION_REPORT_HOUR_UTC: "0"
+          EXHAUSTION_MIN_SCORE: "50"
+          EXHAUSTION_MAX_COINS: "20"
         run: |
-          if [ -f test_long_signals.csv ]; then
-            python compare_sessions.py || echo "compare_sessions failed (non-fatal)"
-          fi
+          python -u test_dual_scanner_v3_2.py
 
-      - name: Upload scan artifacts
+      - name: Upload Research Data
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: test-long-research
+          name: test-dual-research
           path: |
-            test_long_signals.csv
+            test_dual_signals.csv
+            exhaustion_report_state.json
           if-no-files-found: ignore
-          retention-days: 30
+          retention-days: 90
 
-      - name: Save scanner data
+      - name: Save Scanner Data
         if: always()
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          for file in test_long_signals.csv; do
-            if [ -f "$file" ]; then
-              git add "$file"
-              echo "$file found and staged."
-            else
-              echo "$file not found."
-            fi
-          done
+          git add -f test_dual_signals.csv exhaustion_report_state.json 2>/dev/null || true
 
           if ! git diff --cached --quiet; then
-            git commit -m "Update TEST LONG scanner data"
+            git commit -m "Update TEST DUAL scanner research data"
+
             pushed=0
             for i in 1 2 3; do
               if git pull --rebase --autostash origin main && git push origin HEAD:main; then
                 pushed=1
                 break
               fi
-              echo "push retry $i"
-              sleep 3
+
+              echo "Push retry $i"
+              sleep 5
             done
+
             if [ "$pushed" -ne 1 ]; then
-              echo "ERROR: unable to persist scanner data after 3 attempts"
+              echo "ERROR: unable to persist scanner data"
               exit 1
             fi
           else
