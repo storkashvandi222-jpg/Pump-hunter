@@ -28,6 +28,19 @@ MIN_RVOL = float(os.getenv("MIN_RVOL", "1.5"))
 STOP_ATR = float(os.getenv("STOP_ATR", "0.2"))
 MAX_SL_PCT = 0.08
 
+EXCLUDED_NON_CRYPTO_BASES = {
+    "WTI", "BRENT", "OIL", "CRUDE", "USOIL", "UKOIL", "XTI", "XBR",
+    "NATGAS", "NG", "GAS", "LNG",
+    "AAPL", "TSLA", "NVDA", "MSFT", "AMZN", "META", "GOOGL", "GOOG", "NFLX", "COIN",
+    "MSTR", "AMD", "INTC", "ORCL", "IBM", "CRM", "AVGO", "QCOM", "MU", "ADBE",
+    "CSCO", "PYPL", "SHOP", "UBER", "ABNB", "DIS", "NKE", "BA", "JPM", "BAC",
+    "WFC", "C", "GS", "MS", "V", "MA", "XOM", "CVX", "PFE", "MRNA", "JNJ",
+    "LLY", "UNH", "COST", "WMT", "KO", "PEP", "MCD", "SBUX", "T", "VZ",
+    "F", "GM", "CAT", "GE", "PLTR", "SNOW", "PANW", "CRWD", "ARM", "SMCI",
+    "DELL", "SPX", "SP500", "NDX", "NASDAQ", "DJI", "DJIA", "US30", "US500",
+    "US100", "DAX", "FTSE", "NIKKEI", "HSI"
+}
+
 TL_RSI_MIN = float(os.getenv("TL_RSI_MIN", "45"))
 TL_MAX_DIST_EMA200 = float(os.getenv("TL_MAX_DIST_EMA200", "3.0"))
 TS_RSI_MAX = float(os.getenv("TS_RSI_MAX", "55"))
@@ -220,6 +233,11 @@ def pct(price, ref):
     return (price / ref - 1) * 100 if ref and np.isfinite(ref) else np.nan
 
 
+def is_excluded_symbol(inst_id):
+    base = str(inst_id).split("-")[0].upper()
+    return base in EXCLUDED_NON_CRYPTO_BASES
+
+
 def universe():
     swaps = [
         x["instId"] for x in api(
@@ -228,12 +246,14 @@ def universe():
         if x.get("instId", "").endswith("-USDT-SWAP")
         and x.get("settleCcy") == "USDT"
         and x.get("state") == "live"
+        and not is_excluded_symbol(x.get("instId", ""))
     ]
 
     ticks = {
         x["instId"]: f(x.get("volCcy24h")) * f(x.get("last"))
         for x in api("/api/v5/market/tickers", {"instType": "SWAP"})
         if x.get("instId", "").endswith("-USDT-SWAP")
+        and not is_excluded_symbol(x.get("instId", ""))
         and f(x.get("last")) > 0
     }
 
@@ -613,7 +633,6 @@ def detect_setup2_classic(d1h, d4h, d1d, btc):
     if not new_setup_quality_ok(last, d1h, body, av):
         return None
 
-    # فقط W؛ هیچ مسیر M یا SHORT در این تابع وجود ندارد
     win = d1h.iloc[-S2_LOOKBACK:].reset_index(drop=True)
     lows = win.low.to_numpy()
     highs = win.high.to_numpy()
@@ -644,11 +663,9 @@ def detect_setup2_classic(d1h, d4h, d1d, btc):
     if mid_high - max(l1, l2) < 0.8 * av:
         return None
 
-    # قیمت باید در محدوده کف دوم برگشت کند
     if abs(price - min(l1, l2)) > 0.8 * av:
         return None
 
-    # تأیید کندل صعودی
     if price <= op or f(last.rsi) > 68:
         return None
 
@@ -692,7 +709,6 @@ def detect_setup3_trend3(d1h, d4h, d1d, btc):
     if not new_setup_quality_ok(last, d1h, body, av):
         return None
 
-    # بررسی اسپایک اولیه قبل از شروع کانال
     pre_start = max(0, n - S3_LOOKBACK - 15)
     pre_end = n - S3_LOOKBACK
 
@@ -706,7 +722,6 @@ def detect_setup3_trend3(d1h, d4h, d1d, btc):
     if spike_move < S3_SPIKE_ATR * av:
         return None
 
-    # بررسی کف‌های کانال صعودی
     ch = d1h.iloc[-S3_LOOKBACK:].reset_index(drop=True)
     lows = ch.low.to_numpy()
     highs = ch.high.to_numpy()
@@ -716,7 +731,6 @@ def detect_setup3_trend3(d1h, d4h, d1d, btc):
     if len(piv_l) < 2:
         return None
 
-    # دو برخورد تأییدشده قبلی و برخورد سوم فعلی
     i1, i2 = piv_l[-2], piv_l[-1]
     current_idx = len(ch) - 1
 
@@ -732,11 +746,9 @@ def detect_setup3_trend3(d1h, d4h, d1d, btc):
     if slope <= 0:
         return None
 
-    # شیب خط روند باید مثبت باشد
     expected_tl = y1 + slope * (current_idx - i1)
     tolerance = S3_TOUCH_TOL_ATR * av
 
-    # برخورد سوم: سایه به خط برسد و قیمت بالای خط بسته شود
     third_touch = (
         lo <= expected_tl + tolerance
         and lo >= expected_tl - tolerance * 1.5
@@ -746,11 +758,9 @@ def detect_setup3_trend3(d1h, d4h, d1d, btc):
     if not third_touch:
         return None
 
-    # بررسی فاصله کافی برخوردها و عدم شکست خط
     if lo < expected_tl - 1.5 * tolerance:
         return None
 
-    # تأیید کندل صعودی
     cr = max(hi - lo, 1e-9)
     strong_bull = (
         price > op
@@ -761,7 +771,6 @@ def detect_setup3_trend3(d1h, d4h, d1d, btc):
     if not strong_bull:
         return None
 
-    # امکان جمع‌آوری نقدینگی زیر کف دوم
     liquidity_sweep = (
         lo < y2
         and price > y2
@@ -781,7 +790,6 @@ def detect_setup3_trend3(d1h, d4h, d1d, btc):
     if (price - stop) / price > MAX_SL_PCT:
         return None
 
-    # سقف کانال به عنوان هدف احتمالی دوم
     ch_high = float(np.max(highs[i1:]))
 
     tp2_top = (
@@ -813,17 +821,14 @@ def detect(d1h, d4h, d1d, btc, direction):
         return None
 
     if direction == "SHORT":
-        # ستاپ ۱ تنها ستاپ اختصاصی SHORT است
         return detect_setup1_short(d1h, d4h, d1d, btc)
 
     if direction == "LONG":
-        # اولویت با برخورد سوم کانال
         s3 = detect_setup3_trend3(d1h, d4h, d1d, btc)
 
         if s3 is not None:
             return s3
 
-        # سپس W
         return detect_setup2_classic(d1h, d4h, d1d, btc)
 
     return None
