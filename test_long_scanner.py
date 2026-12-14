@@ -28,18 +28,6 @@ MIN_RVOL = float(os.getenv("MIN_RVOL", "1.5"))
 STOP_ATR = float(os.getenv("STOP_ATR", "0.2"))
 MAX_SL_PCT = 0.08
 
-EXCLUDED_NON_CRYPTO_BASES = {
-    "WTI", "BRENT", "OIL", "CRUDE", "USOIL", "UKOIL", "XTI", "XBR",
-    "NATGAS", "NG", "GAS", "LNG",
-    "AAPL", "TSLA", "NVDA", "MSFT", "AMZN", "META", "GOOGL", "GOOG", "NFLX", "COIN",
-    "MSTR", "AMD", "INTC", "ORCL", "IBM", "CRM", "AVGO", "QCOM", "MU", "ADBE",
-    "CSCO", "PYPL", "SHOP", "UBER", "ABNB", "DIS", "NKE", "BA", "JPM", "BAC",
-    "WFC", "C", "GS", "MS", "V", "MA", "XOM", "CVX", "PFE", "MRNA", "JNJ",
-    "LLY", "UNH", "COST", "WMT", "KO", "PEP", "MCD", "SBUX", "T", "VZ",
-    "F", "GM", "CAT", "GE", "PLTR", "SNOW", "PANW", "CRWD", "ARM", "SMCI",
-    "DELL", "SPX", "SP500", "NDX", "NASDAQ", "DJI", "DJIA", "US30", "US500",
-    "US100", "DAX", "FTSE", "NIKKEI", "HSI"
-}
 
 TL_RSI_MIN = float(os.getenv("TL_RSI_MIN", "45"))
 TL_MAX_DIST_EMA200 = float(os.getenv("TL_MAX_DIST_EMA200", "3.0"))
