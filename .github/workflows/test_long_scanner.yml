@@ -1,5 +1,5 @@
 
-name: TEST DUAL LONG SHORT AUTO SCAN
+name: test_long_scanner.py
 
 on:
   workflow_dispatch:
