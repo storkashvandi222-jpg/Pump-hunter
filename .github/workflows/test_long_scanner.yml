@@ -37,10 +37,10 @@ jobs:
 
       - name: Verify scanner files
         run: |
-          test -f test_dual_scanner_v3_2.py
+          test -f test_long_scanner.py
           test -f requirements.txt
-          python -m py_compile test_dual_scanner_v3_2.py
-          grep -m1 '^VERSION' test_dual_scanner_v3_2.py
+          python -m py_compile test_long_scanner.py
+          grep -m1 '^VERSION' test_long_scanner.py
 
       - name: Check Telegram Secrets
         env:
@@ -67,12 +67,11 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           SCAN_TOP: "400"
           MIN_VOLUME_24H_USDT: "1000000"
-          HISTORY_DAYS: "90"
           EXHAUSTION_REPORT_HOUR_UTC: "0"
           EXHAUSTION_MIN_SCORE: "50"
           EXHAUSTION_MAX_COINS: "20"
         run: |
-          python -u test_dual_scanner_v3_2.py
+          python -u test_long_scanner.py
 
       - name: Upload Research Data
         if: always()
