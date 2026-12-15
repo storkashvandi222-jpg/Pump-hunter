@@ -16,6 +16,7 @@ import pandas as pd
 # SETUP 2: W PATTERN LONG ONLY
 # SETUP 3: SPIKE + ASCENDING CHANNEL + THIRD TOUCH LONG
 # EXTRA SHORT: BOS_BUY WICK SHORT (+1% SL / -2% TP1)
+# EXTRA LONG: LIGHTNING (WITH QUALITY FILTERS)
 # ============================================================
 
 OKX = "https://www.okx.com"
@@ -37,6 +38,13 @@ TS_MAX_DIST_EMA200 = float(os.getenv("TS_MAX_DIST_EMA200", "3.0"))
 ENABLE_NEW_SETUPS = os.getenv("ENABLE_NEW_SETUPS", "1") == "1"
 S_NEW_MIN_RVOL = float(os.getenv("S_NEW_MIN_RVOL", "1.8"))
 S_NEW_MIN_BODY_ATR = float(os.getenv("S_NEW_MIN_BODY_ATR", "0.75"))
+
+# LIGHTNING LONG + QUALITY FILTERS
+ENABLE_LIGHTNING = os.getenv("LIGHTNING_ENABLED", "1") == "1"
+LIGHTNING_SESSION = os.getenv("LIGHTNING_SESSION", "LONDON").strip().upper()
+LIGHTNING_MIN_RVOL = float(os.getenv("LIGHTNING_MIN_RVOL", "1.5"))
+LIGHTNING_MAX_LOWER_WICK_ATR = float(os.getenv("LIGHTNING_MAX_LOWER_WICK_ATR", "0.25"))
+LIGHTNING_COOLDOWN_BARS = int(os.getenv("LIGHTNING_COOLDOWN_BARS", "8"))
 
 # BOS_BUY converted to SHORT on green candle wick (+1% SL / -2% TP1)
 ENABLE_BOS_BUY_SHORT = os.getenv("ENABLE_BOS_BUY_SHORT", "1") == "1"
@@ -402,6 +410,91 @@ def signal_data(last, d1h, d4h, d1d, btc, direction, stop,
         structure_type=structure_type,
         entry_model=entry_model,
         telemetry=telemetry
+    )
+
+
+# ============================================================
+# LIGHTNING LONG + QUALITY FILTERS
+# ============================================================
+
+def detect_lightning_long(d1h, d4h, d1d, btc):
+    """
+    Independent LIGHTNING LONG setup with quality filters:
+      - Bullish impulse candle (close > open) with valid ATR & price
+      - Session filter (default: LONDON)
+      - Minimum RVOL filter (default: >= 1.5)
+      - Lower-wick-to-ATR filter (default: <= 0.25)
+      - Cooldown filter since prior setup2 trigger (default: 8 bars)
+      - Risk & MAX_SL_PCT guard
+    """
+    if not ENABLE_LIGHTNING or d1h is None or len(d1h) < 30:
+        return None
+
+    last = d1h.iloc[-1]
+    prev = d1h.iloc[-2]
+    op, hi, lo, cl = map(f, (last.open, last.high, last.low, last.close))
+    av = f(last.atr)
+    rvol = f(last.rvol)
+
+    if min(op, hi, lo, cl, av) <= 0:
+        return None
+
+    # Quality filter 1: Session
+    sess, _ = session(int(last.timestamp))
+    if LIGHTNING_SESSION and sess != LIGHTNING_SESSION:
+        return None
+
+    # Quality filter 2: RVOL
+    if rvol < LIGHTNING_MIN_RVOL:
+        return None
+
+    # Quality filter 3: Lower wick relative to ATR
+    lower_wick = max(min(op, cl) - lo, 0.0)
+    if (lower_wick / av) > LIGHTNING_MAX_LOWER_WICK_ATR:
+        return None
+
+    # Core LIGHTNING trigger (setup2 + cooldown)
+    o = d1h["open"].to_numpy(dtype=float)
+    l = d1h["low"].to_numpy(dtype=float)
+    c = d1h["close"].to_numpy(dtype=float)
+    n = len(c)
+
+    last_setup2_idx = None
+    for i in range(2, n - 1):
+        cond = (
+            c[i] > o[i]
+            and c[i] > c[i - 1]
+            and l[i] <= min(l[i - 1], l[i - 2])
+            and c[i - 1] < o[i - 1]
+        )
+        if cond:
+            last_setup2_idx = i
+
+    if last_setup2_idx is not None and ((n - 1) - last_setup2_idx) < LIGHTNING_COOLDOWN_BARS:
+        return None
+
+    current_setup2 = (
+        cl > op
+        and cl > f(prev.close)
+        and lo <= min(f(prev.low), f(d1h["low"].iloc[-3]))
+        and f(prev.close) < f(prev.open)
+    )
+    if not current_setup2:
+        return None
+
+    body = cl - op
+    stop = min(lo, f(prev.low)) - STOP_ATR * av
+
+    if not (cl > stop > 0) or (cl - stop) / cl > MAX_SL_PCT:
+        return None
+
+    return signal_data(
+        last, d1h, d4h, d1d, btc,
+        direction="LONG",
+        stop=stop,
+        body=body,
+        structure_type="LIGHTNING",
+        entry_model="SIGNAL_CLOSE"
     )
 
 
@@ -909,6 +1002,11 @@ def detect(d1h, d4h, d1d, btc, direction):
 
     if base_sig is not None:
         return base_sig
+
+    if direction == "LONG":
+        lightning_sig = detect_lightning_long(d1h, d4h, d1d, btc)
+        if lightning_sig is not None:
+            return lightning_sig
 
     if not ENABLE_NEW_SETUPS:
         return None
