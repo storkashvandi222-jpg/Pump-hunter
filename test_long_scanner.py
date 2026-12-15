@@ -1203,6 +1203,14 @@ def update_outcomes():
         return
 
     d["candle_ts"] = pd.to_numeric(d.candle_ts, errors="coerce")
+
+    # --- FIX: convert outcome columns to object so string values like 'AMBIGUOUS' can be written ---
+    for h in HORIZONS:
+        d[f"out_{h}h"] = d[f"out_{h}h"].astype(object)
+        d[f"ambiguous_{h}h"] = d[f"ambiguous_{h}h"].astype(object)
+    d["first_touch_24h"] = d["first_touch_24h"].astype(object)
+    # --------------------------------------------------------------------------------------------
+
     now = int(time.time() * 1000)
     cache = {}
     changed = False
