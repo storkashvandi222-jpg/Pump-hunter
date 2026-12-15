@@ -413,15 +413,6 @@ def signal_data(last, d1h, d4h, d1d, btc, direction, stop,
 # ============================================================
 
 def detect_lightning_long(d1h, d4h, d1d, btc):
-    """
-    Independent LIGHTNING LONG setup with quality filters:
-      - Bullish impulse candle (close > open) with valid ATR & price
-      - Session filter (default: LONDON)
-      - Minimum RVOL filter (default: >= 1.5)
-      - Lower-wick-to-ATR filter (default: <= 0.25)
-      - Cooldown filter since prior setup2 trigger (default: 8 bars)
-      - Risk & MAX_SL_PCT guard
-    """
     if not ENABLE_LIGHTNING or d1h is None or len(d1h) < 30:
         return None
 
@@ -1006,7 +997,7 @@ def detect(d1h, d4h, d1d, btc, direction):
 
 
 # ============================================================
-# TELEGRAM SENDING — حفظ شده؛ برای سیگنال‌ها ضروری است
+# TELEGRAM SENDING
 # ============================================================
 
 def send_telegram(msg):
@@ -1307,43 +1298,62 @@ def update_outcomes():
 
 
 # ============================================================
-# CANDLE SYNCHRONIZATION
+# CANDLE SYNCHRONIZATION — mirrors scanner.py (V27.1) logic
 # ============================================================
 
 def wait_close(max_wait=180):
+    """
+    Wait for the just-closed 1H candle to be confirmed by OKX, then return its close timestamp.
+    Mirrors the robust logic used in scanner.py (V27.1):
+      - If we are within 3 minutes of the next hourly boundary, wait for the candle to close first.
+      - Then poll OKX until the previous candle's open timestamp is present with confirm=1.
+      - If OKX doesn't confirm within max_wait + late_start_window, fall back to the previous closed candle.
+    """
     now = int(time.time() * 1000)
     hour = TF_MS["1H"]
-    current_hour_start = (now // hour) * hour
-    next_boundary = current_hour_start + hour
 
-    waiting_for_next = (next_boundary - now) <= 180000
-    expected = next_boundary if waiting_for_next else current_hour_start
-    expected_open = expected - hour
+    to_boundary_ms = hour - (now % hour)
+    if to_boundary_ms <= 180_000:
+        expected_close = (now // hour) * hour + hour
+        extra_wait = to_boundary_ms / 1000.0
+    else:
+        expected_close = (now // hour) * hour
+        extra_wait = 0.0
 
-    if not waiting_for_next:
-        return expected
+    expected_ts = expected_close - hour
+    since_close = (now - expected_close) / 1000.0
 
-    deadline = time.time() + max_wait + max(0.0, (expected - now) / 1000.0)
+    if since_close > 600:
+        log.info("CANDLE SYNC | late start: %.1f min after candle close", since_close / 60.0)
+        return expected_close
 
-    while time.time() < deadline:
+    deadline = time.time() + extra_wait + max_wait
+    confirmed = False
+
+    while True:
         raw = api(
             "/api/v5/market/candles",
             {"instId": BTC, "bar": "1H", "limit": "3"},
             2
         )
-
-        if any(
-            len(x) >= 9
-            and str(x[8]) == "1"
-            and int(f(x[0])) == expected_open
-            for x in raw
-        ):
-            return expected
-
+        for row in raw:
+            if (len(row) >= 9
+                    and str(row[8]) == "1"
+                    and int(f(row[0])) == expected_ts):
+                confirmed = True
+                break
+        if confirmed:
+            break
+        if time.time() >= deadline:
+            break
         time.sleep(3)
 
-    log.warning("Candle sync timeout; using expected completed boundary")
-    return expected
+    if not confirmed:
+        log.warning("CANDLE SYNC | candle not confirmed in time, falling back to the previous closed candle")
+        return expected_close - hour
+
+    log.info("CANDLE SYNC | confirmed | %.1f sec after candle close", (int(time.time() * 1000) - expected_close) / 1000.0)
+    return expected_close
 
 
 def fmt(x):
