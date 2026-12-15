@@ -494,17 +494,6 @@ def detect_lightning_long(d1h, d4h, d1d, btc):
 # ============================================================
 
 def detect_bos_buy_short(d1h, d4h, d1d, btc):
-    """
-    Exact BOS_BUY logic:
-      - confirmed 5/5 pivot high breakout (c[i] > last_high and c[i-1] <= last_high)
-      - recent_sweep (within 10 bars) OR higher_low event (last_low > prev_last_low)
-      - green candle (c[i] > o[i])
-      - 10-bar cooldown since previous BOS_BUY
-    Converted to SHORT with:
-      - entry = high of the BOS_BUY green candle
-      - stop  = entry * (1 + BOS_SHORT_SL_PCT / 100)   [+1%]
-      - tp1   = entry * (1 - BOS_SHORT_TP1_PCT / 100)  [-2%]
-    """
     if not ENABLE_BOS_BUY_SHORT or d1h is None or len(d1h) < 230:
         return None
 
@@ -1327,8 +1316,6 @@ def wait_close(max_wait=180):
     current_hour_start = (now // hour) * hour
     next_boundary = current_hour_start + hour
 
-    # If run starts in the final 3 minutes of a candle, wait for its close.
-    # Otherwise, use the most recently completed hourly boundary (current_hour_start).
     waiting_for_next = (next_boundary - now) <= 180000
     expected = next_boundary if waiting_for_next else current_hour_start
     expected_open = expected - hour
@@ -1395,7 +1382,7 @@ def message(symbol, sig, direction):
         f"🎯 TP2: <code>{fmt(sig['tp2'])}</code> ({pct_change(sig['tp2']):+.2f}%) | {rr(sig['tp2']):.2f}R",
         "",
         f"📊 RVOL {sig['rvol']:.2f}x | RSI {sig['rsi']:.1f} | Body {sig['body_atr']:.2f} ATR",
-        f"📅 4H + 1D context | {sig['session']} ({sig['hour_utc']:02d}:00 UTC)",
+        f"📅 4H {'🟢' if sig.get('trend_4h') == 'BULL' else '🔴'} | 1D {'🟢' if sig.get('trend_1d') == 'BULL' else '🔴'} | {sig['session']} ({sig['hour_utc']:02d}:00 UTC)",
         f"₿ BTC: {sig['btc_regime']} ({sig['btc_score']}/3)"
     ])
 
@@ -1538,14 +1525,10 @@ def main():
     log.info("EXHAUSTION RADAR DISABLED")
     log.info("Starting main scanner first...")
 
-    # 1) Main signal scan first; do not delay it with historical analytics.
     scan()
 
-    # 2) Let outcome tracking use the latest fully closed candles available
-    #    at the time it starts, rather than the earlier scan reference.
     SCAN_REF_MS = None
 
-    # 3) Update previous signals only after the new scan has completed.
     try:
         update_outcomes()
     except Exception:
