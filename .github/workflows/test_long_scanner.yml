@@ -4,7 +4,7 @@ name: test_long_scanner.py
 on:
   workflow_dispatch:
   schedule:
-    - cron: "5 * * * *"
+    - cron: "1 * * * *"
 
 permissions:
   contents: write
