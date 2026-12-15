@@ -15,7 +15,7 @@ import pandas as pd
 # SETUP 1: DESCENDING CHANNEL + VARIABLE OB + SHORT RETEST
 # SETUP 2: W PATTERN LONG ONLY
 # SETUP 3: SPIKE + ASCENDING CHANNEL + THIRD TOUCH LONG
-# EXTRA SHORT: GREEN CANDLE WICK SHORT (+1% SL / -2% TP1)
+# EXTRA SHORT: BOS_BUY WICK SHORT (+1% SL / -2% TP1)
 # ============================================================
 
 OKX = "https://www.okx.com"
@@ -38,11 +38,11 @@ ENABLE_NEW_SETUPS = os.getenv("ENABLE_NEW_SETUPS", "1") == "1"
 S_NEW_MIN_RVOL = float(os.getenv("S_NEW_MIN_RVOL", "1.8"))
 S_NEW_MIN_BODY_ATR = float(os.getenv("S_NEW_MIN_BODY_ATR", "0.75"))
 
-# Green candle wick short settings (+1% SL / -2% TP1)
-ENABLE_GREEN_WICK_SHORT = os.getenv("ENABLE_GREEN_WICK_SHORT", "1") == "1"
-GREEN_WICK_SL_PCT = float(os.getenv("GREEN_WICK_SL_PCT", "1.0"))
-GREEN_WICK_TP1_PCT = float(os.getenv("GREEN_WICK_TP1_PCT", "2.0"))
-GREEN_WICK_TP2_PCT = float(os.getenv("GREEN_WICK_TP2_PCT", "4.0"))
+# BOS_BUY converted to SHORT on green candle wick (+1% SL / -2% TP1)
+ENABLE_BOS_BUY_SHORT = os.getenv("ENABLE_BOS_BUY_SHORT", "1") == "1"
+BOS_SHORT_SL_PCT = float(os.getenv("BOS_SHORT_SL_PCT", "1.0"))
+BOS_SHORT_TP1_PCT = float(os.getenv("BOS_SHORT_TP1_PCT", "2.0"))
+BOS_SHORT_TP2_PCT = float(os.getenv("BOS_SHORT_TP2_PCT", "4.0"))
 
 # Setup 1
 S1_SHARP_DROP_ATR = float(os.getenv("S1_SHARP_DROP_ATR", "4.5"))
@@ -362,11 +362,11 @@ def signal_data(last, d1h, d4h, d1d, btc, direction, stop,
         dist_ema50_1h_pct=pct(price, f(last.ema50)),
         ema50_slope_1h_pct=f(last.ema50_slope_pct, np.nan),
         ema50_4h=f(d4h.ema50.iloc[-1]),
-        ema200_4h=f(d4h.ema200.iloc[-1]),
+        ema200_4h=f(d4h.ema50.iloc[-1]),
         dist_ema50_4h_pct=pct(f(d4h.close.iloc[-1]), f(d4h.ema50.iloc[-1])),
         ema50_slope_4h_pct=f(d4h.ema50_slope_pct.iloc[-1], np.nan),
         ema50_1d=f(d1d.ema50.iloc[-1]),
-        ema200_1d=f(d1d.ema200.iloc[-1]),
+        ema200_1d=f(d1d.ema50.iloc[-1]),
         dist_ema50_1d_pct=pct(f(d1d.close.iloc[-1]), f(d1d.ema50.iloc[-1])),
         ema50_slope_1d_pct=f(d1d.ema50_slope_pct.iloc[-1], np.nan),
         rsi_4h=f(d4h.rsi.iloc[-1]),
@@ -406,39 +406,84 @@ def signal_data(last, d1h, d4h, d1d, btc, direction, stop,
 
 
 # ============================================================
-# GREEN CANDLE WICK SHORT (+1% SL / -2% TP1)
+# BOS_BUY CONVERTED TO SHORT ON GREEN CANDLE WICK (+1% SL / -2% TP1)
 # ============================================================
 
-def detect_green_wick_short(d1h, d4h, d1d, btc):
-    if not ENABLE_GREEN_WICK_SHORT or d1h is None or len(d1h) < 25:
+def detect_bos_buy_short(d1h, d4h, d1d, btc):
+    """
+    Exact BOS_BUY logic:
+      - confirmed 5/5 pivot high breakout (c[i] > last_high and c[i-1] <= last_high)
+      - recent_sweep (within 10 bars) OR higher_low event (last_low > prev_last_low)
+      - green candle (c[i] > o[i])
+      - 10-bar cooldown since previous BOS_BUY
+    Converted to SHORT with:
+      - entry = high of the BOS_BUY green candle
+      - stop  = entry * (1 + BOS_SHORT_SL_PCT / 100)   [+1%]
+      - tp1   = entry * (1 - BOS_SHORT_TP1_PCT / 100)  [-2%]
+    """
+    if not ENABLE_BOS_BUY_SHORT or d1h is None or len(d1h) < 230:
+        return None
+
+    o = d1h["open"].to_numpy(dtype=float)
+    h = d1h["high"].to_numpy(dtype=float)
+    l = d1h["low"].to_numpy(dtype=float)
+    c = d1h["close"].to_numpy(dtype=float)
+    n = len(c)
+
+    last_high = last_low = np.nan
+    last_low_prev = np.nan
+    last_sweep = None
+    last_bosbuy = None
+    bos_buy_now = False
+
+    for i in range(n):
+        prev_last_low = last_low
+        if i >= 10:
+            p = i - 5
+            if h[p] > h[p - 5:p].max() and h[p] >= h[p + 1:i + 1].max():
+                last_high = h[p]
+            if l[p] < l[p - 5:p].min() and l[p] <= l[p + 1:i + 1].min():
+                last_low = l[p]
+
+        bos = bool(np.isfinite(last_high) and i >= 1 and c[i] > last_high and c[i - 1] <= last_high)
+        prev_swing_low = l[i - 20:i].min() if i >= 20 else np.nan
+        sweep = bool(np.isfinite(prev_swing_low) and l[i] < prev_swing_low and c[i] > prev_swing_low and c[i] > o[i])
+        if sweep:
+            last_sweep = i
+
+        recent_sweep = last_sweep is not None and (i - last_sweep) <= 10
+        higher_low = bool(np.isfinite(last_low) and np.isfinite(prev_last_low) and last_low > prev_last_low)
+        bb_cool = last_bosbuy is None or (i - last_bosbuy) > 10
+        bos_buy = bool((recent_sweep or higher_low) and bos and c[i] > o[i] and bb_cool)
+
+        if bos_buy:
+            last_bosbuy = i
+        if i == n - 1:
+            bos_buy_now = bos_buy
+
+    if not bos_buy_now:
         return None
 
     last = d1h.iloc[-1]
     op, hi, lo, cl = map(f, (last.open, last.high, last.low, last.close))
     av = f(last.atr)
 
-    # کندل باید سبز باشد و سایه بالایی معتبر داشته باشد
-    if min(op, hi, lo, cl, av) <= 0:
-        return None
-    if not (cl > op and hi > cl):
+    if min(op, hi, lo, cl, av) <= 0 or not (cl > op and hi > 0):
         return None
 
-    body = max(cl - op, 1e-9)
     entry = hi
-    stop = entry * (1.0 + GREEN_WICK_SL_PCT / 100.0)
-    tp1 = entry * (1.0 - GREEN_WICK_TP1_PCT / 100.0)
-    tp2 = entry * (1.0 - GREEN_WICK_TP2_PCT / 100.0)
-
-    if not (stop > entry > tp1 > 0):
-        return None
+    stop = entry * (1.0 + BOS_SHORT_SL_PCT / 100.0)
+    tp1 = entry * (1.0 - BOS_SHORT_TP1_PCT / 100.0)
+    tp2 = entry * (1.0 - BOS_SHORT_TP2_PCT / 100.0)
+    body = max(cl - op, 1e-9)
 
     return signal_data(
         last, d1h, d4h, d1d, btc,
         direction="SHORT",
         stop=stop,
         body=body,
-        structure_type="GREEN_WICK_SHORT_1_2",
-        entry_model="GREEN_WICK_LIMIT",
+        structure_type="BOS_BUY_WICK_SHORT",
+        entry_model="WICK_LIMIT",
         tp1_custom=tp1,
         tp2_custom=tp2,
         entry_custom=entry
@@ -855,6 +900,11 @@ def detect_setup3_trend3(d1h, d4h, d1d, btc):
 # ============================================================
 
 def detect(d1h, d4h, d1d, btc, direction):
+    if direction == "SHORT":
+        bos_sh = detect_bos_buy_short(d1h, d4h, d1d, btc)
+        if bos_sh is not None:
+            return bos_sh
+
     base_sig = detect_base(d1h, d4h, d1d, btc, direction)
 
     if base_sig is not None:
@@ -864,10 +914,7 @@ def detect(d1h, d4h, d1d, btc, direction):
         return None
 
     if direction == "SHORT":
-        s1 = detect_setup1_short(d1h, d4h, d1d, btc)
-        if s1 is not None:
-            return s1
-        return detect_green_wick_short(d1h, d4h, d1d, btc)
+        return detect_setup1_short(d1h, d4h, d1d, btc)
 
     if direction == "LONG":
         s3 = detect_setup3_trend3(d1h, d4h, d1d, btc)
