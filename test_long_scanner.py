@@ -15,6 +15,7 @@ import pandas as pd
 # SETUP 1: DESCENDING CHANNEL + VARIABLE OB + SHORT RETEST
 # SETUP 2: W PATTERN LONG ONLY
 # SETUP 3: SPIKE + ASCENDING CHANNEL + THIRD TOUCH LONG
+# EXTRA SHORT: GREEN CANDLE WICK SHORT (+1% SL / -2% TP1)
 # ============================================================
 
 OKX = "https://www.okx.com"
@@ -36,6 +37,12 @@ TS_MAX_DIST_EMA200 = float(os.getenv("TS_MAX_DIST_EMA200", "3.0"))
 ENABLE_NEW_SETUPS = os.getenv("ENABLE_NEW_SETUPS", "1") == "1"
 S_NEW_MIN_RVOL = float(os.getenv("S_NEW_MIN_RVOL", "1.8"))
 S_NEW_MIN_BODY_ATR = float(os.getenv("S_NEW_MIN_BODY_ATR", "0.75"))
+
+# Green candle wick short settings (+1% SL / -2% TP1)
+ENABLE_GREEN_WICK_SHORT = os.getenv("ENABLE_GREEN_WICK_SHORT", "1") == "1"
+GREEN_WICK_SL_PCT = float(os.getenv("GREEN_WICK_SL_PCT", "1.0"))
+GREEN_WICK_TP1_PCT = float(os.getenv("GREEN_WICK_TP1_PCT", "2.0"))
+GREEN_WICK_TP2_PCT = float(os.getenv("GREEN_WICK_TP2_PCT", "4.0"))
 
 # Setup 1
 S1_SHARP_DROP_ATR = float(os.getenv("S1_SHARP_DROP_ATR", "4.5"))
@@ -328,9 +335,9 @@ def new_setup_quality_ok(last, d1h, body, av):
 
 def signal_data(last, d1h, d4h, d1d, btc, direction, stop,
                 body, structure_type, entry_model="SIGNAL_CLOSE",
-                tp1_custom=None, tp2_custom=None):
+                tp1_custom=None, tp2_custom=None, entry_custom=None):
 
-    price = f(last.close)
+    price = f(entry_custom) if (entry_custom and f(entry_custom) > 0) else f(last.close)
     atrv = f(last.atr)
     risk = abs(price - stop)
     sess, hour = session(int(last.timestamp))
@@ -347,7 +354,7 @@ def signal_data(last, d1h, d4h, d1d, btc, direction, stop,
         lower_wick_pct=max(min(op, cl) - lo, 0) / cr * 100 if cr else np.nan,
         range_atr=cr / atrv if atrv else np.nan,
         close_position=(cl - lo) / cr if cr else np.nan,
-        signal_close=price,
+        signal_close=cl,
         volume=f(last.volume),
         vol_ma20=f(last.vol_ma20),
         ema50_1h=f(last.ema50),
@@ -395,6 +402,46 @@ def signal_data(last, d1h, d4h, d1d, btc, direction, stop,
         structure_type=structure_type,
         entry_model=entry_model,
         telemetry=telemetry
+    )
+
+
+# ============================================================
+# GREEN CANDLE WICK SHORT (+1% SL / -2% TP1)
+# ============================================================
+
+def detect_green_wick_short(d1h, d4h, d1d, btc):
+    if not ENABLE_GREEN_WICK_SHORT or d1h is None or len(d1h) < 25:
+        return None
+
+    last = d1h.iloc[-1]
+    op, hi, lo, cl = map(f, (last.open, last.high, last.low, last.close))
+    av = f(last.atr)
+
+    # کندل باید سبز باشد و سایه بالایی معتبر داشته باشد
+    if min(op, hi, lo, cl, av) <= 0:
+        return None
+    if not (cl > op and hi > cl):
+        return None
+
+    body = max(cl - op, 1e-9)
+    entry = hi
+    stop = entry * (1.0 + GREEN_WICK_SL_PCT / 100.0)
+    tp1 = entry * (1.0 - GREEN_WICK_TP1_PCT / 100.0)
+    tp2 = entry * (1.0 - GREEN_WICK_TP2_PCT / 100.0)
+
+    if not (stop > entry > tp1 > 0):
+        return None
+
+    return signal_data(
+        last, d1h, d4h, d1d, btc,
+        direction="SHORT",
+        stop=stop,
+        body=body,
+        structure_type="GREEN_WICK_SHORT_1_2",
+        entry_model="GREEN_WICK_LIMIT",
+        tp1_custom=tp1,
+        tp2_custom=tp2,
+        entry_custom=entry
     )
 
 
@@ -817,7 +864,10 @@ def detect(d1h, d4h, d1d, btc, direction):
         return None
 
     if direction == "SHORT":
-        return detect_setup1_short(d1h, d4h, d1d, btc)
+        s1 = detect_setup1_short(d1h, d4h, d1d, btc)
+        if s1 is not None:
+            return s1
+        return detect_green_wick_short(d1h, d4h, d1d, btc)
 
     if direction == "LONG":
         s3 = detect_setup3_trend3(d1h, d4h, d1d, btc)
@@ -1038,7 +1088,7 @@ def log_signal(frame, symbol, sig, direction, sent):
         candle_time_utc=pd.Timestamp(
             ts + TF_MS["1H"], unit="ms", tz="UTC"
         ).strftime("%Y-%m-%d %H:%M"),
-        signal_close=price,
+        signal_close=f(sig["telemetry"].get("signal_close", price)),
         entry_close=price,
         next_open=np.nan,
         price=price,
