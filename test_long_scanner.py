@@ -1,6 +1,5 @@
 import os
 import time
-import json
 import logging
 from datetime import datetime, timezone
 from html import escape
@@ -17,6 +16,7 @@ import pandas as pd
 # SETUP 3: SPIKE + ASCENDING CHANNEL + THIRD TOUCH LONG
 # EXTRA SHORT: BOS_BUY WICK SHORT (+1% SL / -2% TP1)
 # EXTRA LONG: LIGHTNING (WITH QUALITY FILTERS)
+# RADAR REMOVED — MAIN SCANNER RUNS FIRST
 # ============================================================
 
 OKX = "https://www.okx.com"
@@ -74,11 +74,6 @@ S3_MIN_TOUCH_GAP = int(os.getenv("S3_MIN_TOUCH_GAP", "4"))
 
 TP1_R, TP2_R = 1.5, 3.0
 HORIZONS = (1, 4, 24)
-
-RADAR_HOUR = int(os.getenv("EXHAUSTION_REPORT_HOUR_UTC", "0"))
-RADAR_MIN_SCORE = int(os.getenv("EXHAUSTION_MIN_SCORE", "50"))
-RADAR_MAX_COINS = int(os.getenv("EXHAUSTION_MAX_COINS", "20"))
-RADAR_STATE = os.getenv("EXHAUSTION_STATE_FILE", "exhaustion_report_state.json")
 
 LOG_FILE = os.getenv("TEST_DUAL_LOG", "test_dual_signals.csv")
 TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
@@ -266,7 +261,7 @@ def universe():
             continue
         if x.get("settleCcy") != "USDT" or x.get("state") != "live":
             continue
-        if category not in ("1", "3"):  # کریپتو + سهام
+        if category not in ("1", "3"):
             continue
         if is_excluded_symbol(inst_id):
             continue
@@ -370,11 +365,11 @@ def signal_data(last, d1h, d4h, d1d, btc, direction, stop,
         dist_ema50_1h_pct=pct(price, f(last.ema50)),
         ema50_slope_1h_pct=f(last.ema50_slope_pct, np.nan),
         ema50_4h=f(d4h.ema50.iloc[-1]),
-        ema200_4h=f(d4h.ema50.iloc[-1]),
+        ema200_4h=f(d4h.ema200.iloc[-1]),
         dist_ema50_4h_pct=pct(f(d4h.close.iloc[-1]), f(d4h.ema50.iloc[-1])),
         ema50_slope_4h_pct=f(d4h.ema50_slope_pct.iloc[-1], np.nan),
         ema50_1d=f(d1d.ema50.iloc[-1]),
-        ema200_1d=f(d1d.ema50.iloc[-1]),
+        ema200_1d=f(d1d.ema200.iloc[-1]),
         dist_ema50_1d_pct=pct(f(d1d.close.iloc[-1]), f(d1d.ema50.iloc[-1])),
         ema50_slope_1d_pct=f(d1d.ema50_slope_pct.iloc[-1], np.nan),
         rsi_4h=f(d4h.rsi.iloc[-1]),
@@ -439,21 +434,17 @@ def detect_lightning_long(d1h, d4h, d1d, btc):
     if min(op, hi, lo, cl, av) <= 0:
         return None
 
-    # Quality filter 1: Session
     sess, _ = session(int(last.timestamp))
     if LIGHTNING_SESSION and sess != LIGHTNING_SESSION:
         return None
 
-    # Quality filter 2: RVOL
     if rvol < LIGHTNING_MIN_RVOL:
         return None
 
-    # Quality filter 3: Lower wick relative to ATR
     lower_wick = max(min(op, cl) - lo, 0.0)
     if (lower_wick / av) > LIGHTNING_MAX_LOWER_WICK_ATR:
         return None
 
-    # Core LIGHTNING trigger (setup2 + cooldown)
     o = d1h["open"].to_numpy(dtype=float)
     l = d1h["low"].to_numpy(dtype=float)
     c = d1h["close"].to_numpy(dtype=float)
@@ -1026,58 +1017,8 @@ def detect(d1h, d4h, d1d, btc, direction):
 
 
 # ============================================================
-# EXHAUSTION RADAR
+# TELEGRAM SENDING — حفظ شده؛ برای سیگنال‌ها ضروری است
 # ============================================================
-
-def exhaustion_score(d):
-    if d is None or len(d) < 60:
-        return 0, []
-
-    score, reasons = 0, []
-    tail = d.tail(60).reset_index(drop=True)
-    p = pivots(tail.low.to_numpy())
-
-    if len(p) >= 2:
-        a, b = p[-2], p[-1]
-
-        if tail.low.iloc[b] < tail.low.iloc[a] and tail.rsi.iloc[b] > tail.rsi.iloc[a]:
-            score += 30
-            reasons.append("bullish_divergence")
-
-    ph = pivots(d.high.to_numpy(), low=False)
-
-    if ph:
-        level = f(d.high.iloc[ph[-1]])
-
-        if f(d.close.iloc[-1]) > level and f(d.close.iloc[-2]) <= level:
-            score += 25
-            reasons.append("BOS")
-
-    recent = d.tail(5)
-
-    if ((recent.rvol > 2.0) & (recent.bullish)).any():
-        score += 20
-        reasons.append("bullish_volume_climax")
-
-    e7, e24 = ema(d.close, 7), ema(d.close, 24)
-
-    if any(
-        e7.iloc[-i] > e24.iloc[-i] and e7.iloc[-i-1] <= e24.iloc[-i-1]
-        for i in (1, 2, 3)
-    ):
-        score += 25
-        reasons.append("EMA7_24_cross")
-
-    return score, reasons
-
-
-def radar_state():
-    try:
-        with open(RADAR_STATE, encoding="utf-8") as fo:
-            return json.load(fo)
-    except (OSError, ValueError):
-        return {}
-
 
 def send_telegram(msg):
     if not TOKEN or not CHAT_ID:
@@ -1114,77 +1055,6 @@ def send_telegram(msg):
         time.sleep(1.5 * (n + 1))
 
     return False
-
-
-def daily_radar(symbols, btc, day):
-    state = radar_state()
-
-    if state.get("last_report_date") == day:
-        log.info("Radar already sent for %s", day)
-        return
-
-    found = []
-
-    for n, symbol in enumerate(symbols, 1):
-        try:
-            d = candles(symbol, "1H", 300, False)
-
-            if d is not None:
-                score, reasons = exhaustion_score(indicators(d))
-
-                if score >= RADAR_MIN_SCORE:
-                    found.append((symbol, score, reasons))
-
-        except Exception as e:
-            log.warning("Radar %s: %s", symbol, e)
-
-        if n % 25 == 0:
-            log.info("Radar progress %s/%s", n, len(symbols))
-
-    found.sort(key=lambda x: x[1], reverse=True)
-
-    lines = [
-        "🌅 <b>DAILY BEARISH EXHAUSTION RADAR</b>",
-        f"₿ BTC: <b>{escape(btc['regime'])}</b> ({btc['score']}/3)",
-        f"⏰ {datetime.now(timezone.utc):%Y-%m-%d %H:%M UTC}",
-        ""
-    ]
-
-    if found:
-        lines.append(
-            f"🟡 <b>{len(found)} ارز با نشانه‌های احتمالی تضعیف روند نزولی:</b>"
-        )
-
-        for sym, score, why in found[:RADAR_MAX_COINS]:
-            lines.append(
-                f"⭐ <b>{escape(sym.replace('-USDT-SWAP', ''))}</b> "
-                f"| {score}/100 | {', '.join(why)}"
-            )
-
-        if len(found) > RADAR_MAX_COINS:
-            lines.append(f"... و {len(found)-RADAR_MAX_COINS} ارز دیگر")
-
-    else:
-        lines.append("✅ امروز ارزی با امتیاز کافی پیدا نشد.")
-
-    lines += [
-        "",
-        "⚠️ این رادار فقط اطلاع‌رسانی است؛ سیگنال خرید یا LONG نیست."
-    ]
-
-    if send_telegram("\n".join(lines)):
-        state.update(
-            last_report_date=day,
-            last_report_sent_at_utc=datetime.now(timezone.utc).isoformat()
-        )
-
-        tmp = RADAR_STATE + ".tmp"
-
-        with open(tmp, "w", encoding="utf-8") as fo:
-            json.dump(state, fo, ensure_ascii=False, indent=2)
-
-        os.replace(tmp, RADAR_STATE)
-        log.info("Daily radar sent: %s candidates", len(found))
 
 
 # ============================================================
@@ -1454,16 +1324,19 @@ def update_outcomes():
 def wait_close(max_wait=180):
     now = int(time.time() * 1000)
     hour = TF_MS["1H"]
-    next_boundary = (now // hour + 1) * hour
+    current_hour_start = (now // hour) * hour
+    next_boundary = current_hour_start + hour
 
-    expected = (
-        next_boundary
-        if next_boundary - now <= 180000
-        else (now // hour) * hour
-    )
-
+    # If run starts in the final 3 minutes of a candle, wait for its close.
+    # Otherwise, use the most recently completed hourly boundary (current_hour_start).
+    waiting_for_next = (next_boundary - now) <= 180000
+    expected = next_boundary if waiting_for_next else current_hour_start
     expected_open = expected - hour
-    deadline = time.time() + max_wait + max(0, (expected - now) / 1000)
+
+    if not waiting_for_next:
+        return expected
+
+    deadline = time.time() + max_wait + max(0.0, (expected - now) / 1000.0)
 
     while time.time() < deadline:
         raw = api(
@@ -1659,24 +1532,25 @@ def scan():
 
 
 def main():
-    log.info("===== %s =====", VERSION)
+    global SCAN_REF_MS
 
+    log.info("===== %s =====", VERSION)
+    log.info("EXHAUSTION RADAR DISABLED")
+    log.info("Starting main scanner first...")
+
+    # 1) Main signal scan first; do not delay it with historical analytics.
+    scan()
+
+    # 2) Let outcome tracking use the latest fully closed candles available
+    #    at the time it starts, rather than the earlier scan reference.
+    SCAN_REF_MS = None
+
+    # 3) Update previous signals only after the new scan has completed.
     try:
         update_outcomes()
     except Exception:
         log.exception("Outcome update failed")
 
-    now = datetime.now(timezone.utc)
-
-    if now.hour == RADAR_HOUR:
-        try:
-            symbols = universe()
-            btc = btc_regime()
-            daily_radar(symbols, btc, now.strftime("%Y-%m-%d"))
-        except Exception:
-            log.exception("Daily radar failed")
-
-    scan()
     log.info("DONE")
 
 
