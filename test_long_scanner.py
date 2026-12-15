@@ -149,20 +149,34 @@ def api(path, params=None, retries=4):
     return []
 
 
+
 def candles(inst, tf, limit=300, enforce=True):
     raw = api("/api/v5/market/candles", {
-        "instId": inst, "bar": BARS[tf], "limit": str(min(limit, 300))
+        "instId": inst,
+        "bar": BARS[tf],
+        "limit": str(min(limit, 300))
     })
+
     now = SCAN_REF_MS or int(time.time() * 1000)
     out = []
 
     for x in raw:
         if len(x) < 9 or str(x[8]) != "1":
             continue
+
         ts = int(f(x[0]))
+
         if ts <= 0 or ts + TF_MS[tf] > now:
             continue
-        out.append([ts, f(x[1]), f(x[2]), f(x[3]), f(x[4]), f(x[5])])
+
+        out.append([
+            ts,
+            f(x[1]),
+            f(x[2]),
+            f(x[3]),
+            f(x[4]),
+            f(x[5])
+        ])
 
     if not out:
         return None
@@ -170,37 +184,31 @@ def candles(inst, tf, limit=300, enforce=True):
     d = pd.DataFrame(out, columns=[
         "timestamp", "open", "high", "low", "close", "volume"
     ])
-    d = d.sort_values("timestamp").drop_duplicates("timestamp").reset_index(drop=True)
+
+    d = (
+        d.sort_values("timestamp")
+        .drop_duplicates("timestamp")
+        .reset_index(drop=True)
+    )
+
+    # During main scan, require exact timeframe alignment.
+    # Never silently use an older candle for a symbol.
+    if SCAN_REF_MS is not None:
+        expected_ts = (
+            (SCAN_REF_MS - 1) // TF_MS[tf]
+        ) * TF_MS[tf]
+
+        if int(d.timestamp.iloc[-1]) != expected_ts:
+            return None
 
     need = {"1H": 220, "4H": 220, "1D": 60}[tf]
+
     if len(d) < 30 or (enforce and len(d) < need):
         return None
+
     return d
 
 
-def ema(s, n):
-    return s.ewm(span=n, adjust=False).mean()
-
-
-def rma(s, n):
-    s = pd.Series(s, index=s.index, dtype=float)
-    out = pd.Series(np.nan, index=s.index)
-    seed = s.rolling(n, min_periods=n).mean()
-    ix = np.flatnonzero(seed.notna().to_numpy())
-
-    if not len(ix):
-        return out
-
-    k = int(ix[0])
-    out.iloc[k] = seed.iloc[k]
-
-    for i in range(k + 1, len(s)):
-        if np.isfinite(out.iloc[i - 1]):
-            if np.isfinite(s.iloc[i]):
-                out.iloc[i] = out.iloc[i - 1] + (s.iloc[i] - out.iloc[i - 1]) / n
-            else:
-                out.iloc[i] = out.iloc[i - 1]
-    return out
 
 
 def rsi(s, n=14):
@@ -1309,18 +1317,24 @@ def update_outcomes():
 # CANDLE SYNCHRONIZATION — mirrors scanner.py (V27.1) logic
 # ============================================================
 
+
 def wait_close(max_wait=180):
     """
-    Wait for the just-closed 1H candle to be confirmed by OKX, then return its close timestamp.
-    Mirrors the robust logic used in scanner.py (V27.1):
-      - If we are within 3 minutes of the next hourly boundary, wait for the candle to close first.
-      - Then poll OKX until the previous candle's open timestamp is present with confirm=1.
-      - If OKX doesn't confirm within max_wait + late_start_window, fall back to the previous closed candle.
+    Synchronize scanner with the latest confirmed OKX BTC 1H candle.
+
+    - Handles delayed GitHub Actions starts.
+    - Waits for the next hourly close only when starting
+      within the final 3 minutes of the current hour.
+    - Uses the latest confirmed BTC candle if the expected
+      candle is not confirmed within the waiting window.
+    - Never returns a guessed timestamp.
     """
-    now = int(time.time() * 1000)
+
     hour = TF_MS["1H"]
+    now = int(time.time() * 1000)
 
     to_boundary_ms = hour - (now % hour)
+
     if to_boundary_ms <= 180_000:
         expected_close = (now // hour) * hour + hour
         extra_wait = to_boundary_ms / 1000.0
@@ -1329,51 +1343,85 @@ def wait_close(max_wait=180):
         extra_wait = 0.0
 
     expected_ts = expected_close - hour
-    since_close = (now - expected_close) / 1000.0
 
-    if since_close > 600:
-        log.info("CANDLE SYNC | late start: %.1f min after candle close", since_close / 60.0)
-        return expected_close
+    log.info(
+        "CANDLE SYNC | expected close: %s",
+        pd.Timestamp(expected_close, unit="ms", tz="UTC")
+    )
 
     deadline = time.time() + extra_wait + max_wait
-    confirmed = False
+    latest_confirmed_close = None
 
     while True:
         raw = api(
             "/api/v5/market/candles",
-            {"instId": BTC, "bar": "1H", "limit": "3"},
+            {
+                "instId": BTC,
+                "bar": "1H",
+                "limit": "10"
+            },
             2
         )
+
+        confirmed = []
+
         for row in raw:
-            if (len(row) >= 9
-                    and str(row[8]) == "1"
-                    and int(f(row[0])) == expected_ts):
-                confirmed = True
-                break
+            if len(row) < 9 or str(row[8]) != "1":
+                continue
+
+            ts = int(f(row[0]))
+            close_ts = ts + hour
+
+            if ts > 0 and close_ts <= int(time.time() * 1000):
+                confirmed.append((ts, close_ts))
+
         if confirmed:
-            break
+            latest_confirmed_close = max(
+                confirmed,
+                key=lambda x: x[0]
+            )[1]
+
+            if latest_confirmed_close >= expected_close:
+                log.info(
+                    "CANDLE SYNC | expected candle confirmed | %s",
+                    pd.Timestamp(
+                        latest_confirmed_close,
+                        unit="ms",
+                        tz="UTC"
+                    )
+                )
+                return latest_confirmed_close
+
         if time.time() >= deadline:
             break
+
         time.sleep(3)
 
-    if not confirmed:
-        log.warning("CANDLE SYNC | candle not confirmed in time, falling back to the previous closed candle")
-        return expected_close - hour
+    # Fallback: use the actual latest confirmed candle,
+    # never calculate or guess an older timestamp.
+    if latest_confirmed_close is not None:
+        lag_minutes = (
+            int(time.time() * 1000) - latest_confirmed_close
+        ) / 60_000
 
-    log.info("CANDLE SYNC | confirmed | %.1f sec after candle close", (int(time.time() * 1000) - expected_close) / 1000.0)
-    return expected_close
+        log.warning(
+            "CANDLE SYNC | delayed confirmation | "
+            "using latest confirmed candle | lag=%.1f minutes",
+            lag_minutes
+        )
 
+        return latest_confirmed_close
 
-def fmt(x):
-    x = f(x)
+    log.error(
+        "CANDLE SYNC FAILED | no confirmed BTC 1H candle found. "
+        "Scanner will stop to prevent stale signals."
+    )
 
-    if x <= 0:
-        return "N/A"
-    if x >= 1000:
-        return f"{x:,.1f}"
-    if x >= 1:
-        return f"{x:.4f}".rstrip("0").rstrip(".")
-    return f"{x:.4g}"
+    raise RuntimeError(
+        "Unable to synchronize with a confirmed BTC 1H candle"
+    )
+
+        
 
 
 # ============================================================
