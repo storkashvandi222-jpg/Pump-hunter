@@ -34,41 +34,11 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Show scanner version
-        run: |
-          grep -m1 '^VERSION' scanner.py || echo "VERSION line not found"
-          grep -c 'NEW_SETUP_INFO' scanner.py | sed 's/^/new setups markers: /'
-
-      - name: Check Telegram Secrets
-        env:
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-        run: |
-          if [ -n "$TELEGRAM_BOT_TOKEN" ]; then echo "TELEGRAM TOKEN: PRESENT"; else echo "TELEGRAM TOKEN: MISSING"; fi
-          if [ -n "$TELEGRAM_CHAT_ID" ]; then echo "TELEGRAM CHAT ID: PRESENT"; else echo "TELEGRAM CHAT ID: MISSING"; fi
-
       - name: Run OKX HUNTER + FAKE BREAKOUT scanner
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: python scanner.py
-
-      - name: Upload diagnostics and research analytics
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: okx-hunter-fake-breakout-research
-          path: |
-            diagnostics.csv
-            signal_analytics.csv
-            silent_analytics.csv
-            pattern_report.csv
-            entry_models_report.csv
-            golden_hours_report.csv
-            context_report.csv
-            variants_report.csv
-          if-no-files-found: ignore
-          retention-days: 30
 
       - name: Save scanner data
         if: always()
@@ -76,17 +46,12 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          for file in signals_log.csv signal_analytics.csv silent_analytics.csv pattern_report.csv entry_models_report.csv golden_hours_report.csv context_report.csv variants_report.csv; do
-            if [ -f "$file" ]; then
-              git add "$file"
-              echo "$file found and staged."
-            else
-              echo "$file not found."
-            fi
-          done
+          if [ -f signals_log.csv ]; then
+            git add signals_log.csv
+          fi
 
           if ! git diff --cached --quiet; then
-            git commit -m "Update OKX HUNTER scanner and research analytics"
+            git commit -m "Update scanner log"
             pushed=0
             for i in 1 2 3; do
               if git pull --rebase --autostash origin main && git push origin HEAD:main; then
