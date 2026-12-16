@@ -3,7 +3,7 @@ name: OKX HUNTER + FAKE BREAKOUT AUTO SCAN
 on:
   workflow_dispatch:
   schedule:
-    - cron: "1 * * * *"
+    - cron: "3 * * * *"
 
 permissions:
   contents: write
