@@ -2,8 +2,9 @@ name: OKX HUNTER + FAKE BREAKOUT AUTO SCAN
 
 on:
   workflow_dispatch:
-  schedule:
-    - cron: "3 * * * *"
+  # Schedule داخلی غیرفعال شد چون cron-job.org دقیق‌تر است
+  # schedule:
+  #   - cron: "3 * * * *"
 
 permissions:
   contents: write
@@ -42,6 +43,7 @@ jobs:
 
       - name: Save scanner data
         if: always()
+        continue-on-error: true
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -51,7 +53,8 @@ jobs:
           fi
 
           if ! git diff --cached --quiet; then
-            git commit -m "Update scanner log"
+            git commit -m "Update scanner log [skip ci]"
+
             pushed=0
             for i in 1 2 3; do
               if git pull --rebase --autostash origin main && git push origin HEAD:main; then
@@ -59,11 +62,11 @@ jobs:
                 break
               fi
               echo "push retry $i"
-              sleep 3
+              sleep 5
             done
+
             if [ "$pushed" -ne 1 ]; then
-              echo "ERROR: unable to persist scanner data after 3 attempts"
-              exit 1
+              echo "WARNING: unable to persist scanner data after 3 attempts (non-fatal)"
             fi
           else
             echo "No scanner data changes."
