@@ -1,0 +1,65 @@
+# =========================================================
+# SETUP_3 Backtest Configuration
+# =========================================================
+
+data:
+  timeframe: "1H"
+  total_bars: 3000
+  symbols:
+    - "APT-USDT-SWAP"
+    - "PUMP-USDT-SWAP"
+    - "USELESS-USDT-SWAP"
+    - "DASH-USDT-SWAP"
+    - "NEAR-USDT-SWAP"
+    - "BRETT-USDT-SWAP"
+    - "JELLYJELLY-USDT-SWAP"
+    - "SSV-USDT-SWAP"
+    - "PLUME-USDT-SWAP"
+    - "BILL-USDT-SWAP"
+
+setup3:
+  spike_atr: 4.0
+  spike_lookback_before: 15
+  channel_lookback: 50
+  min_channel_pivots: 2
+  min_pivot_gap: 4
+  min_channel_slope: 0.0
+  touch_tol: 0.22
+  touch_lower_tol: 1.5
+  min_strong_bull: 0.60
+  stop_atr: 0.2
+  max_sl_pct: 0.08
+
+filters:
+  rsi_enabled: true
+  rsi_min: 0
+  rsi_max: 75
+  adx_enabled: true
+  adx_min: 0
+  rvol_enabled: true
+  rvol_min: 0
+  ema_dist_enabled: true
+  ema_dist_max_atr: 5.0
+  trend_4h_enabled: false
+  btc_enabled: false
+
+entry:
+  mode: "SIGNAL"
+  pullback_atr: 0.5
+  pullback_wait_bars: 6
+
+sl_tp:
+  mode: "R_MULTIPLE"
+  tp1_r: 1.5
+  tp2_r: 3.0
+  sl_atr: 0.2
+  sl_atr_mult: 1.0
+  tp1_atr_mult: 3.0
+  tp2_atr_mult: 5.0
+
+backtest:
+  horizon_hours: 24
+  fee_pct: 0.05
+  slippage_pct: 0.05
+  initial_capital: 1000
+  risk_per_trade_pct: 1.0
