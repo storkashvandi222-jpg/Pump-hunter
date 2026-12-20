@@ -1,0 +1,33 @@
+name: Backtest SETUP_3
+
+on:
+  push:
+    paths:
+      - "bt_*.py"
+      - "bt_*.yaml"
+  workflow_dispatch:
+
+jobs:
+  backtest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install -r bt_requirements.txt
+
+      - name: Download data (if not exists)
+        run: python bt_download.py
+
+      - name: Run backtest
+        run: python bt_backtest_setup3.py
+
+      - name: Upload results
+        uses: actions/upload-artifact@v4
+        with:
+          name: setup3-results
+          path: bt_output/
