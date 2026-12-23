@@ -1,0 +1,401 @@
+import argparse
+import os
+import time
+from typing import Dict, List, Optional, Tuple
+
+import numpy as np
+import pandas as pd
+import requests
+
+OKX_BASE = "https://www.okx.com"
+
+
+def fetch_instruments(limit: int = 80) -> List[str]:
+    url = f"{OKX_BASE}/api/v5/public/instruments"
+    params = {"instType": "SWAP", "uly": "USDT"}
+    r = requests.get(url, params=params, timeout=20)
+    r.raise_for_status()
+    data = r.json().get("data", [])
+    insts = [
+        d["instId"]
+        for d in data
+        if d.get("state") == "live" and str(d.get("instId", "")).endswith("-USDT-SWAP")
+    ]
+    insts.sort()
+    return insts[:limit] if limit > 0 else insts
+
+
+def fetch_candles_1h(inst_id: str, bars: int = 600) -> pd.DataFrame:
+    """دریافت کندل‌های 1H بسته/تازه‌تر از OKX با صفحه‌بندی بدون lookahead."""
+    all_rows: List[List[str]] = []
+    after: Optional[str] = None
+    remaining = bars
+
+    while remaining > 0:
+        fetch_limit = min(300, remaining)
+        params = {"instId": inst_id, "bar": "1H", "limit": str(fetch_limit)}
+        if after:
+            params["after"] = after
+        r = requests.get(f"{OKX_BASE}/api/v5/market/candles", params=params, timeout=20)
+        r.raise_for_status()
+        rows = r.json().get("data", [])
+        if not rows:
+            break
+        all_rows.extend(rows)
+        after = rows[-1][0]
+        remaining -= len(rows)
+        if len(rows) < fetch_limit:
+            break
+        time.sleep(0.08)
+
+    if not all_rows:
+        return pd.DataFrame()
+
+    cols = ["ts", "o", "h", "l", "c", "vol", "volCcy", "volCcyQuote", "confirm"]
+    df = pd.DataFrame(all_rows, columns=cols[: len(all_rows[0])])
+    df["ts_ms"] = pd.to_numeric(df["ts"], errors="coerce")
+    for col in ["o", "h", "l", "c", "vol"]:
+        df[col] = pd.to_numeric(df[col], errors="coerce")
+    df["confirm"] = pd.to_numeric(df["confirm"], errors="coerce").fillna(1)
+
+    df = df.dropna(subset=["ts_ms", "o", "h", "l", "c"]).drop_duplicates(subset=["ts_ms"])
+    df = df.sort_values("ts_ms").reset_index(drop=True)
+
+    # فقط کندل‌های قطعی/بسته شده
+    df = df[df["confirm"] == 1].reset_index(drop=True)
+    df["dt"] = pd.to_datetime(df["ts_ms"], unit="ms", utc=True)
+    return df
+
+
+def compute_atr(df: pd.DataFrame, period: int = 14) -> pd.Series:
+    prev_c = df["c"].shift(1)
+    tr = pd.concat(
+        [
+            (df["h"] - df["l"]).abs(),
+            (df["h"] - prev_c).abs(),
+            (df["l"] - prev_c).abs(),
+        ],
+        axis=1,
+    ).max(axis=1)
+    return tr.rolling(period, min_periods=period).mean()
+
+
+def super_ichi_avg(df: pd.DataFrame, length: int, mult: float) -> np.ndarray:
+    """معادل تابع avg() در BITPROFIT بدون نگاه به آینده."""
+    n = len(df)
+    if n == 0:
+        return np.array([])
+
+    h = df["h"].to_numpy(dtype=float)
+    l = df["l"].to_numpy(dtype=float)
+    c = df["c"].to_numpy(dtype=float)
+    hl2 = (h + l) / 2.0
+    atr = compute_atr(df, length).bfill().to_numpy(dtype=float)
+
+    upper = np.zeros(n, dtype=float)
+    lower = np.zeros(n, dtype=float)
+    os_arr = np.zeros(n, dtype=int)
+    max_val = np.zeros(n, dtype=float)
+    min_val = np.zeros(n, dtype=float)
+    avg_out = np.zeros(n, dtype=float)
+
+    for i in range(n):
+        up = hl2[i] + atr[i] * mult
+        dn = hl2[i] - atr[i] * mult
+
+        if i == 0:
+            upper[i] = up
+            lower[i] = dn
+            os_arr[i] = 1 if c[i] > upper[i] else 0
+            spt = lower[i] if os_arr[i] == 1 else upper[i]
+            max_val[i] = c[i] if os_arr[i] == 1 else spt
+            min_val[i] = c[i] if os_arr[i] == 0 else spt
+            avg_out[i] = 0.5 * (max_val[i] + min_val[i])
+            continue
+
+        upper[i] = min(up, upper[i - 1]) if c[i - 1] < upper[i - 1] else up
+        lower[i] = max(dn, lower[i - 1]) if c[i - 1] > lower[i - 1] else dn
+
+        if c[i] > upper[i]:
+            os_arr[i] = 1
+        elif c[i] < lower[i]:
+            os_arr[i] = 0
+        else:
+            os_arr[i] = os_arr[i - 1]
+
+        spt = lower[i] if os_arr[i] == 1 else upper[i]
+        crossed = (c[i - 1] < spt and c[i] >= spt) or (c[i - 1] > spt and c[i] <= spt)
+
+        if crossed:
+            max_val[i] = max(c[i], max_val[i - 1])
+            min_val[i] = min(c[i], min_val[i - 1])
+        else:
+            max_val[i] = max(c[i], max_val[i - 1]) if os_arr[i] == 1 else spt
+            min_val[i] = min(c[i], min_val[i - 1]) if os_arr[i] == 0 else spt
+
+        avg_out[i] = 0.5 * (max_val[i] + min_val[i])
+
+    return avg_out
+
+
+def build_btc_regime_map(bars: int = 600) -> Dict[int, int]:
+    """پروکسی ساده از رژیم BTC (0..2) بر اساس EMA20 و EMA50 ساعتی."""
+    btc = fetch_candles_1h("BTC-USDT-SWAP", bars=bars)
+    if btc.empty:
+        return {}
+    ema20 = btc["c"].ewm(span=20, adjust=False).mean()
+    ema50 = btc["c"].ewm(span=50, adjust=False).mean()
+    ret4 = btc["c"].pct_change(4)
+    regime: Dict[int, int] = {}
+    for i in range(len(btc)):
+        score = 0
+        if btc["c"].iloc[i] > ema20.iloc[i]:
+            score += 1
+        if ema20.iloc[i] > ema50.iloc[i] and ret4.iloc[i] > 0:
+            score += 1
+        regime[int(btc["ts_ms"].iloc[i])] = score
+    return regime
+
+
+def simulate_trade_24h(
+    df: pd.DataFrame,
+    idx: int,
+    direction: str,
+    atr_val: float,
+    sl_atr: float = 1.5,
+    tp1_atr: float = 2.0,
+    tp2_atr: float = 4.0,
+    horizon: int = 24,
+) -> Tuple[str, float, float, float, float, float, int]:
+    """شبیه‌سازی خروج در افق 24 کندل آینده (TP1, TP2, TP1>SL, SL, none)."""
+    entry = float(df["c"].iloc[idx])
+    if atr_val <= 0 or np.isnan(atr_val):
+        return "none", 0.0, 0.0, 0.0, 0.0, 0.0, 0
+
+    if direction == "LONG":
+        sl = entry - sl_atr * atr_val
+        tp1 = entry + tp1_atr * atr_val
+        tp2 = entry + tp2_atr * atr_val
+    else:
+        sl = entry + sl_atr * atr_val
+        tp1 = entry - tp1_atr * atr_val
+        tp2 = entry - tp2_atr * atr_val
+
+    end_idx = min(len(df) - 1, idx + horizon)
+    hit_tp1 = False
+    hit_tp2 = False
+    outcome = "none"
+    bars_to_hit = 0
+
+    highs = df["h"].iloc[idx + 1 : end_idx + 1].to_numpy(dtype=float)
+    lows = df["l"].iloc[idx + 1 : end_idx + 1].to_numpy(dtype=float)
+
+    if len(highs) == 0:
+        return "none", 0.0, 0.0, 0.0, 0.0, 0.0, 0
+
+    if direction == "LONG":
+        mfe = float((highs.max() - entry) / entry * 100.0)
+        mae = float((lows.min() - entry) / entry * 100.0)
+        for step, (hi, lo) in enumerate(zip(highs, lows), start=1):
+            if lo <= sl:
+                outcome = "TP1>SL" if hit_tp1 else "SL"
+                bars_to_hit = step
+                break
+            if hi >= tp2:
+                hit_tp2 = True
+                hit_tp1 = True
+                outcome = "TP2"
+                bars_to_hit = step
+                break
+            if hi >= tp1:
+                hit_tp1 = True
+                outcome = "TP1"
+                bars_to_hit = step
+    else:
+        mfe = float((entry - lows.min()) / entry * 100.0)
+        mae = float((entry - highs.max()) / entry * 100.0)
+        for step, (hi, lo) in enumerate(zip(highs, lows), start=1):
+            if hi >= sl:
+                outcome = "TP1>SL" if hit_tp1 else "SL"
+                bars_to_hit = step
+                break
+            if lo <= tp2:
+                hit_tp2 = True
+                hit_tp1 = True
+                outcome = "TP2"
+                bars_to_hit = step
+                break
+            if lo <= tp1:
+                hit_tp1 = True
+                outcome = "TP1"
+                bars_to_hit = step
+
+    def ret_at(k: int) -> float:
+        target = idx + k
+        if target >= len(df):
+            return np.nan
+        c_k = float(df["c"].iloc[target])
+        return ((c_k - entry) / entry * 100.0) if direction == "LONG" else ((entry - c_k) / entry * 100.0)
+
+    return outcome, ret_at(1), ret_at(4), ret_at(24), mfe, mae, bars_to_hit
+
+
+def backtest_symbol(
+    inst_id: str,
+    bars: int,
+    btc_regime: Dict[int, int],
+    body_atr_min: float = 1.2,
+    rvol_min: float = 1.5,
+) -> List[Dict]:
+    df = fetch_candles_1h(inst_id, bars=bars)
+    if len(df) < 80:
+        return []
+
+    atr = compute_atr(df, 14)
+    vol_sma = df["vol"].rolling(20, min_periods=10).mean()
+    body = (df["c"] - df["o"]).abs()
+    body_atr = body / atr.replace(0, np.nan)
+    rvol = df["vol"] / vol_sma.replace(0, np.nan)
+
+    tenkan = super_ichi_avg(df, length=3, mult=1.0)
+    kijun = super_ichi_avg(df, length=5, mult=2.0)
+
+    # سقف/کف اسوینگ 14 کندلی قبل (بدون نگاه به آینده)
+    recent_high_14 = df["h"].shift(1).rolling(14, min_periods=14).max()
+    recent_low_14 = df["l"].shift(1).rolling(14, min_periods=14).min()
+
+    results: List[Dict] = []
+    # 24 کندل آخر را برای ارزیابی افق 24h باز می‌گذاریم
+    for i in range(30, len(df) - 24):
+        atr_val = float(atr.iloc[i])
+        if np.isnan(atr_val) or atr_val <= 0:
+            continue
+
+        b_atr = float(body_atr.iloc[i]) if not np.isnan(body_atr.iloc[i]) else 0.0
+        rv = float(rvol.iloc[i]) if not np.isnan(rvol.iloc[i]) else 0.0
+        if b_atr < body_atr_min or rv < rvol_min:
+            continue
+
+        cross_up = tenkan[i - 1] <= kijun[i - 1] and tenkan[i] > kijun[i]
+        cross_dn = tenkan[i - 1] >= kijun[i - 1] and tenkan[i] < kijun[i]
+
+        close_i = float(df["c"].iloc[i])
+        res_dist_atr = (float(recent_high_14.iloc[i]) - close_i) / atr_val if not np.isnan(recent_high_14.iloc[i]) else 99.0
+        sup_dist_atr = (close_i - float(recent_low_14.iloc[i])) / atr_val if not np.isnan(recent_low_14.iloc[i]) else 99.0
+
+        # جلوگیری از ورود دیرهنگام بعد از کندل اکستنشنِ چند-ATR-ای
+        prev_move_atr = abs(float(df["c"].iloc[i - 1]) - float(df["o"].iloc[i - 1])) / atr_val
+        is_extended = prev_move_atr >= 3.0
+
+        setup_name: Optional[str] = None
+        direction: Optional[str] = None
+
+        if cross_up and (not is_extended) and res_dist_atr >= 0.8 and close_i > float(df["o"].iloc[i]):
+            setup_name = "ICHI_FAST_LONG_1H"
+            direction = "LONG"
+        elif cross_dn and (not is_extended) and sup_dist_atr >= 0.8 and close_i < float(df["o"].iloc[i]):
+            setup_name = "ICHI_FAST_SHORT_1H"
+            direction = "SHORT"
+
+        if not setup_name or not direction:
+            continue
+
+        ts_ms = int(df["ts_ms"].iloc[i])
+        outcome, r1h, r4h, r24h, mfe, mae, bars_to_hit = simulate_trade_24h(df, i, direction, atr_val)
+
+        results.append(
+            {
+                "symbol": inst_id,
+                "candle_time": df["dt"].iloc[i].strftime("%Y-%m-%d %H:%M"),
+                "ts_ms": ts_ms,
+                "setup_name": setup_name,
+                "direction": direction,
+                "btc_score_proxy": btc_regime.get(ts_ms, -1),
+                "entry": round(close_i, 6),
+                "body_atr": round(b_atr, 2),
+                "rvol": round(rv, 2),
+                "res_dist_atr": round(res_dist_atr, 2),
+                "sup_dist_atr": round(sup_dist_atr, 2),
+                "outcome_24h": outcome,
+                "r1h": round(r1h, 2) if not np.isnan(r1h) else np.nan,
+                "r4h": round(r4h, 2) if not np.isnan(r4h) else np.nan,
+                "r24h": round(r24h, 2) if not np.isnan(r24h) else np.nan,
+                "mfe": round(mfe, 2),
+                "mae": round(mae, 2),
+                "bars_to_hit": bars_to_hit,
+            }
+        )
+
+    return results
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--symbols-limit", type=int, default=40)
+    parser.add_argument("--bars", type=int, default=500)
+    parser.add_argument("--body-atr-min", type=float, default=1.2)
+    parser.add_argument("--rvol-min", type=float, default=1.5)
+    parser.add_argument("--out-csv", type=str, default="backtest_ichi_fast_results.csv")
+    args = parser.parse_args()
+
+    btc_regime = build_btc_regime_map(bars=args.bars)
+    symbols = fetch_instruments(limit=args.symbols_limit)
+
+    all_rows: List[Dict] = []
+    for idx, sym in enumerate(symbols, start=1):
+        try:
+            rows = backtest_symbol(
+                sym,
+                bars=args.bars,
+                btc_regime=btc_regime,
+                body_atr_min=args.body_atr_min,
+                rvol_min=args.rvol_min,
+            )
+            all_rows.extend(rows)
+        except Exception as exc:
+            print(f"[WARN] {sym}: {exc}")
+        if idx % 10 == 0:
+            print(f"Processed {idx}/{len(symbols)} symbols | signals so far: {len(all_rows)}")
+
+    out_df = pd.DataFrame(all_rows)
+    out_df.to_csv(args.out_csv, index=False)
+
+    summary_lines = ["## ICHI FAST Backtest Summary", ""]
+    if out_df.empty:
+        summary_lines.append("No signals matched the filters.")
+    else:
+        out_df["hit_tp1"] = out_df["outcome_24h"].isin(["TP1", "TP2", "TP1>SL"])
+        out_df["pure_win"] = out_df["outcome_24h"].isin(["TP1", "TP2"])
+        out_df["is_sl"] = out_df["outcome_24h"] == "SL"
+
+        grp = out_df.groupby("setup_name").agg(
+            n=("outcome_24h", "count"),
+            tp1_pct=("hit_tp1", lambda s: round(s.mean() * 100, 1)),
+            pure_pct=("pure_win", lambda s: round(s.mean() * 100, 1)),
+            sl_pct=("is_sl", lambda s: round(s.mean() * 100, 1)),
+            avg_r24h=("r24h", "mean"),
+            avg_mfe=("mfe", "mean"),
+            avg_mae=("mae", "mean"),
+        )
+        summary_lines.append(grp.round(2).to_markdown())
+        summary_lines.append("")
+        summary_lines.append("### By Setup & BTC Regime Proxy")
+        grp_reg = out_df.groupby(["setup_name", "btc_score_proxy"]).agg(
+            n=("outcome_24h", "count"),
+            tp1_pct=("hit_tp1", lambda s: round(s.mean() * 100, 1)),
+            pure_pct=("pure_win", lambda s: round(s.mean() * 100, 1)),
+            avg_r24h=("r24h", "mean"),
+        )
+        summary_lines.append(grp_reg.round(2).to_markdown())
+
+    summary_text = "\n".join(summary_lines)
+    print("\n" + summary_text)
+
+    summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary_path:
+        with open(summary_path, "a", encoding="utf-8") as f:
+            f.write(summary_text + "\n")
+
+
+if __name__ == "__main__":
+    main()
