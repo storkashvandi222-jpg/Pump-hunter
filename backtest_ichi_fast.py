@@ -12,7 +12,7 @@ OKX_BASE = "https://www.okx.com"
 
 def fetch_instruments(limit: int = 100) -> List[str]:
     url = f"{OKX_BASE}/api/v5/public/instruments"
-    params = {"instType": "SWAP", "uly": "USDT"}
+    params = {"instType": "SWAP"}
     r = requests.get(url, params=params, timeout=25)
     r.raise_for_status()
     payload = r.json()
@@ -22,7 +22,9 @@ def fetch_instruments(limit: int = 100) -> List[str]:
     insts = [
         d["instId"]
         for d in data
-        if d.get("state") == "live" and str(d.get("instId", "")).endswith("-USDT-SWAP")
+        if d.get("state") == "live"
+        and str(d.get("instId", "")).endswith("-USDT-SWAP")
+        and d.get("ctType") == "linear"
     ]
     insts.sort()
     return insts[:limit] if limit > 0 else insts
