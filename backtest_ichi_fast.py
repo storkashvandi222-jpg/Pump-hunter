@@ -233,58 +233,120 @@ def build_btc_regime_map(bars: int = 2400, sleep_sec: float = 0.12) -> Dict[int,
     return regime
 
 
-def simulate_long_24h(
+def simulate_long_variants_24h(
     df: pd.DataFrame,
     idx: int,
     atr_val: float,
     sl_atr: float = 1.5,
     tp1_atr: float = 2.0,
     tp2_atr: float = 4.0,
+    swing_lookback: int = 5,
     horizon: int = 24,
-) -> Tuple[str, float, float, float, float, float, int]:
+) -> Dict[str, object]:
     entry = float(df["c"].iloc[idx])
     if atr_val <= 0 or np.isnan(atr_val):
-        return "none", 0.0, 0.0, 0.0, 0.0, 0.0, 0
-
-    sl = entry - sl_atr * atr_val
-    tp1 = entry + tp1_atr * atr_val
-    tp2 = entry + tp2_atr * atr_val
+        return {
+            "outcome_24h": "none",
+            "outcome_be": "none",
+            "outcome_swing": "none",
+            "r1h": 0.0,
+            "r4h": 0.0,
+            "r24h": 0.0,
+            "mfe": 0.0,
+            "mae": 0.0,
+            "bars_to_hit": 0,
+        }
 
     end_idx = min(len(df) - 1, idx + horizon)
     highs = df["h"].iloc[idx + 1 : end_idx + 1].to_numpy(dtype=float)
     lows = df["l"].iloc[idx + 1 : end_idx + 1].to_numpy(dtype=float)
     if len(highs) == 0:
-        return "none", 0.0, 0.0, 0.0, 0.0, 0.0, 0
+        return {
+            "outcome_24h": "none",
+            "outcome_be": "none",
+            "outcome_swing": "none",
+            "r1h": np.nan,
+            "r4h": np.nan,
+            "r24h": np.nan,
+            "mfe": 0.0,
+            "mae": 0.0,
+            "bars_to_hit": 0,
+        }
 
+    tp1 = entry + tp1_atr * atr_val
+    tp2 = entry + tp2_atr * atr_val
+
+    # 1) Base (1.5 ATR SL, no BE)
+    sl_base = entry - sl_atr * atr_val
     hit_tp1 = False
-    outcome = "none"
+    outcome_base = "none"
     bars_to_hit = 0
-    mfe = float((highs.max() - entry) / entry * 100.0)
-    mae = float((lows.min() - entry) / entry * 100.0)
-
     for step, (hi, lo) in enumerate(zip(highs, lows), start=1):
-        if lo <= sl:
-            outcome = "TP1>SL" if hit_tp1 else "SL"
+        if lo <= sl_base:
+            outcome_base = "TP1>SL" if hit_tp1 else "SL"
             bars_to_hit = step
             break
         if hi >= tp2:
             hit_tp1 = True
-            outcome = "TP2"
+            outcome_base = "TP2"
             bars_to_hit = step
             break
         if hi >= tp1:
             hit_tp1 = True
-            outcome = "TP1"
+            outcome_base = "TP1"
             bars_to_hit = step
+
+    # 2) Break-even after TP1
+    sl_be = sl_base
+    armed_be = False
+    outcome_be = "none"
+    for hi, lo in zip(highs, lows):
+        if lo <= sl_be:
+            outcome_be = "BE" if armed_be else "SL"
+            break
+        if hi >= tp2:
+            outcome_be = "TP2"
+            break
+        if hi >= tp1:
+            armed_be = True
+            sl_be = entry
+            outcome_be = "TP1"
+
+    # 3) Swing low SL (capped at 2.5 ATR to avoid runaway stops)
+    start_sw = max(0, idx - swing_lookback)
+    swing_low = float(df["l"].iloc[start_sw:idx].min()) if idx > start_sw else sl_base
+    sl_swing = max(min(sl_base, swing_low), entry - 2.5 * atr_val)
+    hit_tp1_sw = False
+    outcome_swing = "none"
+    for hi, lo in zip(highs, lows):
+        if lo <= sl_swing:
+            outcome_swing = "TP1>SL" if hit_tp1_sw else "SL"
+            break
+        if hi >= tp2:
+            hit_tp1_sw = True
+            outcome_swing = "TP2"
+            break
+        if hi >= tp1:
+            hit_tp1_sw = True
+            outcome_swing = "TP1"
 
     def ret_at(k: int) -> float:
         target = idx + k
         if target >= len(df):
             return np.nan
-        c_k = float(df["c"].iloc[target])
-        return (c_k - entry) / entry * 100.0
+        return (float(df["c"].iloc[target]) - entry) / entry * 100.0
 
-    return outcome, ret_at(1), ret_at(4), ret_at(24), mfe, mae, bars_to_hit
+    return {
+        "outcome_24h": outcome_base,
+        "outcome_be": outcome_be,
+        "outcome_swing": outcome_swing,
+        "r1h": ret_at(1),
+        "r4h": ret_at(4),
+        "r24h": ret_at(24),
+        "mfe": float((highs.max() - entry) / entry * 100.0),
+        "mae": float((lows.min() - entry) / entry * 100.0),
+        "bars_to_hit": bars_to_hit,
+    }
 
 
 def backtest_symbol_long(
@@ -361,14 +423,19 @@ def backtest_symbol_long(
         diag["pass_dist"] += 1
 
         ema200_slope_ok = bool(ema200.iloc[i] >= ema200.iloc[i - 6])
-        trend_ok = bool(close_i > float(ema200.iloc[i]) and ema50.iloc[i] >= ema200.iloc[i] and ema200_slope_ok)
+        trend_ok = bool(
+            close_i > float(ema200.iloc[i])
+            and ema50.iloc[i] >= ema200.iloc[i]
+            and ema200_slope_ok
+        )
         if trend_ok:
             diag["pass_trend"] += 1
         if require_trend and not trend_ok:
             continue
 
         ts_ms = int(df["ts_ms"].iloc[i])
-        outcome, r1h, r4h, r24h, mfe, mae, bars_to_hit = simulate_long_24h(df, i, atr_val)
+        sim = simulate_long_variants_24h(df, i, atr_val)
+        outcome_base = str(sim["outcome_24h"])
 
         results.append(
             {
@@ -385,18 +452,30 @@ def backtest_symbol_long(
                 "rvol": round(rv, 2),
                 "res_dist_atr": round(res_dist_atr, 2),
                 "sup_dist_atr": round(sup_dist_atr, 2),
-                "outcome_24h": outcome,
-                "tp1_gave_back": int(outcome == "TP1>SL"),
-                "r1h": round(r1h, 2) if not np.isnan(r1h) else np.nan,
-                "r4h": round(r4h, 2) if not np.isnan(r4h) else np.nan,
-                "r24h": round(r24h, 2) if not np.isnan(r24h) else np.nan,
-                "mfe": round(mfe, 2),
-                "mae": round(mae, 2),
-                "bars_to_hit": bars_to_hit,
+                "outcome_24h": outcome_base,
+                "outcome_be": str(sim["outcome_be"]),
+                "outcome_swing": str(sim["outcome_swing"]),
+                "tp1_gave_back": int(outcome_base == "TP1>SL"),
+                "r1h": round(float(sim["r1h"]), 2) if not np.isnan(float(sim["r1h"])) else np.nan,
+                "r4h": round(float(sim["r4h"]), 2) if not np.isnan(float(sim["r4h"])) else np.nan,
+                "r24h": round(float(sim["r24h"]), 2) if not np.isnan(float(sim["r24h"])) else np.nan,
+                "mfe": round(float(sim["mfe"]), 2),
+                "mae": round(float(sim["mae"]), 2),
+                "bars_to_hit": int(sim["bars_to_hit"]),
             }
         )
 
     return results
+
+
+def _variant_metrics(series: pd.Series, label: str) -> Dict[str, object]:
+    n = len(series)
+    if n == 0:
+        return {"variant": label, "n": 0, "win_pct": 0.0, "be_pct": 0.0, "sl_pct": 0.0}
+    win_pct = round(float(series.isin(["TP1", "TP2"]).mean() * 100.0), 1)
+    be_pct = round(float((series == "BE").mean() * 100.0), 1)
+    sl_pct = round(float((series == "SL").mean() * 100.0), 1)
+    return {"variant": label, "n": n, "win_pct": win_pct, "be_pct": be_pct, "sl_pct": sl_pct}
 
 
 def main() -> None:
@@ -459,7 +538,7 @@ def main() -> None:
     out_df.to_csv(args.out_csv, index=False)
 
     summary_lines = [
-        "## ICHI FAST LONG Top-100 Trend Backtest",
+        "## ICHI FAST LONG Exit Variants Backtest",
         f"- Symbols requested: `{len(symbols)}` | With data: `{diag['symbols_with_data']}` | Errors: `{diag['errors']}`",
         f"- Diagnostics: `bars={diag['total_bars']}`, `cross={diag['pass_cross']}`, `body>={args.body_atr_min}:{diag['pass_body']}`, `rvol>={args.rvol_min}:{diag['pass_rvol']}`, `no_ext:{diag['pass_ext']}`, `dist:{diag['pass_dist']}`, `trend_ok:{diag['pass_trend']}`",
         "",
@@ -468,22 +547,14 @@ def main() -> None:
     if out_df.empty:
         summary_lines.append("No LONG signals matched the filters.")
     else:
-        out_df["hit_tp1"] = out_df["outcome_24h"].isin(["TP1", "TP2", "TP1>SL"])
-        out_df["pure_win"] = out_df["outcome_24h"].isin(["TP1", "TP2"])
-        out_df["is_sl"] = out_df["outcome_24h"] == "SL"
-        out_df["gave_back"] = out_df["outcome_24h"] == "TP1>SL"
-
-        grp = out_df.groupby("trend_ok").agg(
-            n=("outcome_24h", "count"),
-            tp1_pct=("hit_tp1", lambda s: round(s.mean() * 100, 1)),
-            pure_pct=("pure_win", lambda s: round(s.mean() * 100, 1)),
-            tp1_sl_pct=("gave_back", lambda s: round(s.mean() * 100, 1)),
-            sl_pct=("is_sl", lambda s: round(s.mean() * 100, 1)),
-            avg_r24h=("r24h", "mean"),
-            avg_mfe=("mfe", "mean"),
-            avg_mae=("mae", "mean"),
+        comp = pd.DataFrame(
+            [
+                _variant_metrics(out_df["outcome_24h"], "base_1.5atr"),
+                _variant_metrics(out_df["outcome_be"], "be_after_tp1"),
+                _variant_metrics(out_df["outcome_swing"], "swing_sl"),
+            ]
         )
-        summary_lines.append(grp.round(2).to_markdown())
+        summary_lines.append(comp.to_markdown(index=False))
 
     summary_text = "\n".join(summary_lines)
     print("\n" + summary_text)
