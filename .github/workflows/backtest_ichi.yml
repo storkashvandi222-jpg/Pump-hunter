@@ -1,14 +1,18 @@
-name: Backtest ICHI Fast (Long & Short)
+name: Backtest ICHI Fast (Long Top-Volume)
 
 on:
   workflow_dispatch:
     inputs:
       symbols_limit:
-        description: "Number of USDT-SWAP pairs to test"
+        description: "Top N USDT-SWAP pairs by 24h volume"
         required: true
-        default: "100"
+        default: "50"
+      min_vol_quote:
+        description: "Minimum 24h quote volume in USDT (0 = none)"
+        required: true
+        default: "0"
       bars:
-        description: "1H candles per symbol (100 days ~ 2400)"
+        description: "1H candles per symbol"
         required: true
         default: "2400"
       body_atr_min:
@@ -20,20 +24,18 @@ on:
         required: true
         default: "1.5"
       min_dist_atr:
-        description: "Minimum distance to S/R in ATR"
+        description: "Minimum distance to resistance in ATR"
         required: true
         default: "0.8"
       sleep_ms:
         description: "Delay between OKX page requests (ms)"
         required: true
         default: "120"
-  schedule:
-    - cron: "30 2 * * *"
 
 jobs:
   backtest:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 60
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -48,10 +50,11 @@ jobs:
           python -m pip install --upgrade pip
           pip install "requests>=2.31.0" "pandas>=2.1.0" "numpy>=1.26.0" tabulate
 
-      - name: Run ICHI Fast Backtest
+      - name: Run ICHI Fast LONG Backtest
         run: |
           python backtest_ichi_fast.py \
-            --symbols-limit "${{ inputs.symbols_limit || '100' }}" \
+            --symbols-limit "${{ inputs.symbols_limit || '50' }}" \
+            --min-vol-quote "${{ inputs.min_vol_quote || '0' }}" \
             --bars "${{ inputs.bars || '2400' }}" \
             --body-atr-min "${{ inputs.body_atr_min || '1.2' }}" \
             --rvol-min "${{ inputs.rvol_min || '1.5' }}" \
@@ -63,7 +66,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ichi-fast-backtest-results
+          name: ichi-fast-long-topvol-results
           path: backtest_ichi_fast_results.csv
           if-no-files-found: warn
           retention-days: 30
