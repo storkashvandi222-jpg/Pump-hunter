@@ -9,9 +9,24 @@ import requests
 
 OKX_BASE = "https://www.okx.com"
 
+# در صورت نیاز، نمادهای غیرکریپتویی/سهامِ سواپ را اینجا اضافه کن
+EXCLUDE_SYMBOLS = {
+    "AAPL-USDT-SWAP",
+    "AMZN-USDT-SWAP",
+    "GOOGL-USDT-SWAP",
+    "META-USDT-SWAP",
+    "MSFT-USDT-SWAP",
+    "NVDA-USDT-SWAP",
+    "TSLA-USDT-SWAP",
+}
 
-def fetch_top_volume_symbols(limit: int = 50, min_vol_quote: float = 0.0) -> List[str]:
-    """انتخاب نمادهای فعال USDT-SWAP بر اساس بیشترین حجم دلاری 24 ساعته."""
+
+def fetch_top_symbols_long(
+    limit: int = 100,
+    min_vol_quote: float = 0.0,
+    exclude_non_crypto: bool = True,
+) -> List[str]:
+    """انتخاب نمادهای فعال USDT-SWAP بر اساس حجم دلاری 24 ساعته با پاک‌سازی پایه."""
     inst_resp = requests.get(
         f"{OKX_BASE}/api/v5/public/instruments",
         params={"instType": "SWAP"},
@@ -45,6 +60,8 @@ def fetch_top_volume_symbols(limit: int = 50, min_vol_quote: float = 0.0) -> Lis
         inst_id = str(item.get("instId", ""))
         if inst_id not in live_linear:
             continue
+        if exclude_non_crypto and inst_id in EXCLUDE_SYMBOLS:
+            continue
         raw_vol = item.get("volCcy24h")
         try:
             vol_quote = float(raw_vol) if raw_vol not in (None, "") else 0.0
@@ -56,8 +73,8 @@ def fetch_top_volume_symbols(limit: int = 50, min_vol_quote: float = 0.0) -> Lis
     ranked.sort(key=lambda x: x[1], reverse=True)
     selected = ranked[:limit] if limit > 0 else ranked
     if selected:
-        top_preview = [(s, round(v / 1e6, 1)) for s, v in selected[:5]]
-        print(f"[INFO] Top volume USDT-SWAP (M USDT/24h): {top_preview}")
+        preview = [(s, round(v / 1e6, 2)) for s, v in selected[:5]]
+        print(f"[INFO] Top USDT-SWAP preview (volCcy24h / 1e6): {preview}")
     return [inst_id for inst_id, _ in selected]
 
 
@@ -271,19 +288,20 @@ def simulate_long_24h(
     return outcome, ret_at(1), ret_at(4), ret_at(24), mfe, mae, bars_to_hit
 
 
-def backtest_symbol(
+def backtest_symbol_long(
     inst_id: str,
     bars: int,
     btc_regime: Dict[int, int],
     body_atr_min: float,
     rvol_min: float,
     min_dist_atr: float,
+    require_trend: bool,
     sleep_sec: float,
     diag: Dict[str, int],
 ) -> List[Dict]:
     df = fetch_candles_1h(inst_id, bars=bars, sleep_sec=sleep_sec)
     diag["symbols_with_data"] += 1 if not df.empty else 0
-    if len(df) < 80:
+    if len(df) < 220:
         return []
 
     diag["total_bars"] += len(df)
@@ -293,13 +311,16 @@ def backtest_symbol(
     body_atr = body / atr.replace(0, np.nan)
     rvol = df["vol"] / vol_sma.replace(0, np.nan)
 
+    ema50 = df["c"].ewm(span=50, adjust=False).mean()
+    ema200 = df["c"].ewm(span=200, adjust=False).mean()
+
     tenkan = super_ichi_avg(df, length=3, mult=1.0)
     kijun = super_ichi_avg(df, length=5, mult=2.0)
     recent_high_14 = df["h"].shift(1).rolling(14, min_periods=14).max()
     recent_low_14 = df["l"].shift(1).rolling(14, min_periods=14).min()
 
     results: List[Dict] = []
-    for i in range(30, len(df) - 24):
+    for i in range(205, len(df) - 24):
         atr_val = float(atr.iloc[i])
         if np.isnan(atr_val) or atr_val <= 0:
             continue
@@ -340,6 +361,13 @@ def backtest_symbol(
             continue
         diag["pass_dist"] += 1
 
+        ema200_slope_ok = bool(ema200.iloc[i] >= ema200.iloc[i - 6])
+        trend_ok = bool(close_i > float(ema200.iloc[i]) and ema50.iloc[i] >= ema200.iloc[i] and ema200_slope_ok)
+        if trend_ok:
+            diag["pass_trend"] += 1
+        if require_trend and not trend_ok:
+            continue
+
         ts_ms = int(df["ts_ms"].iloc[i])
         outcome, r1h, r4h, r24h, mfe, mae, bars_to_hit = simulate_long_24h(df, i, atr_val)
 
@@ -351,6 +379,8 @@ def backtest_symbol(
                 "setup_name": "ICHI_FAST_LONG_1H",
                 "direction": "LONG",
                 "btc_score_proxy": btc_regime.get(ts_ms, -1),
+                "trend_ok": int(trend_ok),
+                "ema200_slope_ok": int(ema200_slope_ok),
                 "entry": round(close_i, 6),
                 "body_atr": round(b_atr, 2),
                 "rvol": round(rv, 2),
@@ -372,20 +402,25 @@ def backtest_symbol(
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--symbols-limit", type=int, default=50)
+    parser.add_argument("--symbols-limit", type=int, default=100)
     parser.add_argument("--min-vol-quote", type=float, default=0.0)
     parser.add_argument("--bars", type=int, default=2400)
     parser.add_argument("--body-atr-min", type=float, default=1.2)
     parser.add_argument("--rvol-min", type=float, default=1.5)
     parser.add_argument("--min-dist-atr", type=float, default=0.8)
+    parser.add_argument("--require-trend", action="store_true")
     parser.add_argument("--sleep-ms", type=int, default=120)
     parser.add_argument("--out-csv", type=str, default="backtest_ichi_fast_results.csv")
     args = parser.parse_args()
 
     sleep_sec = max(0.02, args.sleep_ms / 1000.0)
     btc_regime = build_btc_regime_map(bars=args.bars, sleep_sec=sleep_sec)
-    symbols = fetch_top_volume_symbols(limit=args.symbols_limit, min_vol_quote=args.min_vol_quote)
-    print(f"[INFO] Loaded {len(symbols)} top-volume symbols | sample={symbols[:3]}")
+    symbols = fetch_top_symbols_long(
+        limit=args.symbols_limit,
+        min_vol_quote=args.min_vol_quote,
+        exclude_non_crypto=True,
+    )
+    print(f"[INFO] Loaded {len(symbols)} symbols | sample={symbols[:3]}")
 
     diag: Dict[str, int] = {
         "symbols_with_data": 0,
@@ -396,18 +431,20 @@ def main() -> None:
         "pass_rvol": 0,
         "pass_ext": 0,
         "pass_dist": 0,
+        "pass_trend": 0,
     }
 
     all_rows: List[Dict] = []
     for idx, sym in enumerate(symbols, start=1):
         try:
-            rows = backtest_symbol(
+            rows = backtest_symbol_long(
                 sym,
                 bars=args.bars,
                 btc_regime=btc_regime,
                 body_atr_min=args.body_atr_min,
                 rvol_min=args.rvol_min,
                 min_dist_atr=args.min_dist_atr,
+                require_trend=args.require_trend,
                 sleep_sec=sleep_sec,
                 diag=diag,
             )
@@ -415,16 +452,16 @@ def main() -> None:
         except Exception as exc:
             diag["errors"] += 1
             print(f"[WARN] {sym}: {exc}")
-        if idx % 10 == 0 or idx == len(symbols):
+        if idx % 20 == 0 or idx == len(symbols):
             print(f"Processed {idx}/{len(symbols)} | signals={len(all_rows)} | diag={diag}")
 
     out_df = pd.DataFrame(all_rows)
     out_df.to_csv(args.out_csv, index=False)
 
     summary_lines = [
-        "## ICHI FAST LONG Top-Volume Backtest",
+        "## ICHI FAST LONG Top-100 Trend Backtest",
         f"- Symbols requested: `{len(symbols)}` | With data: `{diag['symbols_with_data']}` | Errors: `{diag['errors']}`",
-        f"- Diagnostics: `bars={diag['total_bars']}`, `cross={diag['pass_cross']}`, `body>={args.body_atr_min}:{diag['pass_body']}`, `rvol>={args.rvol_min}:{diag['pass_rvol']}`, `no_ext:{diag['pass_ext']}`, `signals:{diag['pass_dist']}`",
+        f"- Diagnostics: `bars={diag['total_bars']}`, `cross={diag['pass_cross']}`, `body>={args.body_atr_min}:{diag['pass_body']}`, `rvol>={args.rvol_min}:{diag['pass_rvol']}`, `no_ext:{diag['pass_ext']}`, `dist:{diag['pass_dist']}`, `trend_ok:{diag['pass_trend']}`",
         "",
     ]
 
@@ -436,7 +473,7 @@ def main() -> None:
         out_df["is_sl"] = out_df["outcome_24h"] == "SL"
         out_df["gave_back"] = out_df["outcome_24h"] == "TP1>SL"
 
-        grp = out_df.groupby("setup_name").agg(
+        grp = out_df.groupby("trend_ok").agg(
             n=("outcome_24h", "count"),
             tp1_pct=("hit_tp1", lambda s: round(s.mean() * 100, 1)),
             pure_pct=("pure_win", lambda s: round(s.mean() * 100, 1)),
