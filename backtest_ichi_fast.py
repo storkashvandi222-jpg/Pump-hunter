@@ -9,7 +9,6 @@ import requests
 
 OKX_BASE = "https://www.okx.com"
 
-# در صورت نیاز، نمادهای غیرکریپتویی/سهامِ سواپ را اینجا اضافه کن
 EXCLUDE_SYMBOLS = {
     "AAPL-USDT-SWAP",
     "AMZN-USDT-SWAP",
@@ -413,6 +412,7 @@ def main() -> None:
     parser.add_argument("--out-csv", type=str, default="backtest_ichi_fast_results.csv")
     args = parser.parse_args()
 
+    require_trend = args.require_trend or (os.environ.get("ICHI_REQUIRE_TREND", "0").strip() == "1")
     sleep_sec = max(0.02, args.sleep_ms / 1000.0)
     btc_regime = build_btc_regime_map(bars=args.bars, sleep_sec=sleep_sec)
     symbols = fetch_top_symbols_long(
@@ -420,7 +420,7 @@ def main() -> None:
         min_vol_quote=args.min_vol_quote,
         exclude_non_crypto=True,
     )
-    print(f"[INFO] Loaded {len(symbols)} symbols | sample={symbols[:3]}")
+    print(f"[INFO] Loaded {len(symbols)} symbols | sample={symbols[:3]} | require_trend={require_trend}")
 
     diag: Dict[str, int] = {
         "symbols_with_data": 0,
@@ -444,7 +444,7 @@ def main() -> None:
                 body_atr_min=args.body_atr_min,
                 rvol_min=args.rvol_min,
                 min_dist_atr=args.min_dist_atr,
-                require_trend=args.require_trend,
+                require_trend=require_trend,
                 sleep_sec=sleep_sec,
                 diag=diag,
             )
