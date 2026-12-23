@@ -10,12 +10,15 @@ import requests
 OKX_BASE = "https://www.okx.com"
 
 
-def fetch_instruments(limit: int = 80) -> List[str]:
+def fetch_instruments(limit: int = 100) -> List[str]:
     url = f"{OKX_BASE}/api/v5/public/instruments"
     params = {"instType": "SWAP", "uly": "USDT"}
-    r = requests.get(url, params=params, timeout=20)
+    r = requests.get(url, params=params, timeout=25)
     r.raise_for_status()
-    data = r.json().get("data", [])
+    payload = r.json()
+    if str(payload.get("code", "0")) != "0":
+        raise RuntimeError(f"OKX instruments error: {payload}")
+    data = payload.get("data", [])
     insts = [
         d["instId"]
         for d in data
@@ -25,28 +28,53 @@ def fetch_instruments(limit: int = 80) -> List[str]:
     return insts[:limit] if limit > 0 else insts
 
 
-def fetch_candles_1h(inst_id: str, bars: int = 600) -> pd.DataFrame:
-    """دریافت کندل‌های 1H بسته/تازه‌تر از OKX با صفحه‌بندی بدون lookahead."""
+def fetch_candles_1h(inst_id: str, bars: int = 2400, sleep_sec: float = 0.12) -> pd.DataFrame:
+    """دریافت کندل‌های 1H از OKX با صفحه‌بندی به عقب و بدون lookahead."""
     all_rows: List[List[str]] = []
     after: Optional[str] = None
     remaining = bars
+    seen_after: set[str] = set()
 
     while remaining > 0:
         fetch_limit = min(300, remaining)
         params = {"instId": inst_id, "bar": "1H", "limit": str(fetch_limit)}
         if after:
             params["after"] = after
-        r = requests.get(f"{OKX_BASE}/api/v5/market/candles", params=params, timeout=20)
-        r.raise_for_status()
-        rows = r.json().get("data", [])
+
+        last_err: Optional[Exception] = None
+        rows: List[List[str]] = []
+        for attempt in range(3):
+            try:
+                r = requests.get(f"{OKX_BASE}/api/v5/market/candles", params=params, timeout=25)
+                if r.status_code == 429:
+                    time.sleep(1.5 * (attempt + 1))
+                    continue
+                r.raise_for_status()
+                payload = r.json()
+                if str(payload.get("code", "0")) != "0":
+                    raise RuntimeError(f"OKX candles error ({inst_id}): {payload}")
+                rows = payload.get("data", [])
+                last_err = None
+                break
+            except Exception as exc:
+                last_err = exc
+                time.sleep(0.8 * (attempt + 1))
+
+        if last_err is not None:
+            raise last_err
         if not rows:
             break
+
         all_rows.extend(rows)
-        after = rows[-1][0]
+        next_after = str(rows[-1][0])
+        if next_after in seen_after:
+            break
+        seen_after.add(next_after)
+        after = next_after
         remaining -= len(rows)
         if len(rows) < fetch_limit:
             break
-        time.sleep(0.08)
+        time.sleep(sleep_sec)
 
     if not all_rows:
         return pd.DataFrame()
@@ -61,7 +89,6 @@ def fetch_candles_1h(inst_id: str, bars: int = 600) -> pd.DataFrame:
     df = df.dropna(subset=["ts_ms", "o", "h", "l", "c"]).drop_duplicates(subset=["ts_ms"])
     df = df.sort_values("ts_ms").reset_index(drop=True)
 
-    # فقط کندل‌های قطعی/بسته شده
     df = df[df["confirm"] == 1].reset_index(drop=True)
     df["dt"] = pd.to_datetime(df["ts_ms"], unit="ms", utc=True)
     return df
@@ -138,14 +165,15 @@ def super_ichi_avg(df: pd.DataFrame, length: int, mult: float) -> np.ndarray:
     return avg_out
 
 
-def build_btc_regime_map(bars: int = 600) -> Dict[int, int]:
+def build_btc_regime_map(bars: int = 2400, sleep_sec: float = 0.12) -> Dict[int, int]:
     """پروکسی ساده از رژیم BTC (0..2) بر اساس EMA20 و EMA50 ساعتی."""
-    btc = fetch_candles_1h("BTC-USDT-SWAP", bars=bars)
+    btc = fetch_candles_1h("BTC-USDT-SWAP", bars=bars, sleep_sec=sleep_sec)
     if btc.empty:
+        print("[WARN] BTC-USDT-SWAP returned empty candles.")
         return {}
     ema20 = btc["c"].ewm(span=20, adjust=False).mean()
     ema50 = btc["c"].ewm(span=50, adjust=False).mean()
-    ret4 = btc["c"].pct_change(4)
+    ret4 = btc["c"].pct_change(4).fillna(0.0)
     regime: Dict[int, int] = {}
     for i in range(len(btc)):
         score = 0
@@ -154,6 +182,7 @@ def build_btc_regime_map(bars: int = 600) -> Dict[int, int]:
         if ema20.iloc[i] > ema50.iloc[i] and ret4.iloc[i] > 0:
             score += 1
         regime[int(btc["ts_ms"].iloc[i])] = score
+    print(f"[INFO] BTC regime map built: {len(regime)} bars")
     return regime
 
 
@@ -167,7 +196,6 @@ def simulate_trade_24h(
     tp2_atr: float = 4.0,
     horizon: int = 24,
 ) -> Tuple[str, float, float, float, float, float, int]:
-    """شبیه‌سازی خروج در افق 24 کندل آینده (TP1, TP2, TP1>SL, SL, none)."""
     entry = float(df["c"].iloc[idx])
     if atr_val <= 0 or np.isnan(atr_val):
         return "none", 0.0, 0.0, 0.0, 0.0, 0.0, 0
@@ -183,13 +211,11 @@ def simulate_trade_24h(
 
     end_idx = min(len(df) - 1, idx + horizon)
     hit_tp1 = False
-    hit_tp2 = False
     outcome = "none"
     bars_to_hit = 0
 
     highs = df["h"].iloc[idx + 1 : end_idx + 1].to_numpy(dtype=float)
     lows = df["l"].iloc[idx + 1 : end_idx + 1].to_numpy(dtype=float)
-
     if len(highs) == 0:
         return "none", 0.0, 0.0, 0.0, 0.0, 0.0, 0
 
@@ -202,7 +228,6 @@ def simulate_trade_24h(
                 bars_to_hit = step
                 break
             if hi >= tp2:
-                hit_tp2 = True
                 hit_tp1 = True
                 outcome = "TP2"
                 bars_to_hit = step
@@ -220,7 +245,6 @@ def simulate_trade_24h(
                 bars_to_hit = step
                 break
             if lo <= tp2:
-                hit_tp2 = True
                 hit_tp1 = True
                 outcome = "TP2"
                 bars_to_hit = step
@@ -244,13 +268,18 @@ def backtest_symbol(
     inst_id: str,
     bars: int,
     btc_regime: Dict[int, int],
-    body_atr_min: float = 1.2,
-    rvol_min: float = 1.5,
+    body_atr_min: float,
+    rvol_min: float,
+    min_dist_atr: float,
+    sleep_sec: float,
+    diag: Dict[str, int],
 ) -> List[Dict]:
-    df = fetch_candles_1h(inst_id, bars=bars)
+    df = fetch_candles_1h(inst_id, bars=bars, sleep_sec=sleep_sec)
+    diag["symbols_with_data"] += 1 if not df.empty else 0
     if len(df) < 80:
         return []
 
+    diag["total_bars"] += len(df)
     atr = compute_atr(df, 14)
     vol_sma = df["vol"].rolling(20, min_periods=10).mean()
     body = (df["c"] - df["o"]).abs()
@@ -260,45 +289,61 @@ def backtest_symbol(
     tenkan = super_ichi_avg(df, length=3, mult=1.0)
     kijun = super_ichi_avg(df, length=5, mult=2.0)
 
-    # سقف/کف اسوینگ 14 کندلی قبل (بدون نگاه به آینده)
     recent_high_14 = df["h"].shift(1).rolling(14, min_periods=14).max()
     recent_low_14 = df["l"].shift(1).rolling(14, min_periods=14).min()
 
     results: List[Dict] = []
-    # 24 کندل آخر را برای ارزیابی افق 24h باز می‌گذاریم
     for i in range(30, len(df) - 24):
         atr_val = float(atr.iloc[i])
         if np.isnan(atr_val) or atr_val <= 0:
             continue
 
-        b_atr = float(body_atr.iloc[i]) if not np.isnan(body_atr.iloc[i]) else 0.0
-        rv = float(rvol.iloc[i]) if not np.isnan(rvol.iloc[i]) else 0.0
-        if b_atr < body_atr_min or rv < rvol_min:
-            continue
-
         cross_up = tenkan[i - 1] <= kijun[i - 1] and tenkan[i] > kijun[i]
         cross_dn = tenkan[i - 1] >= kijun[i - 1] and tenkan[i] < kijun[i]
+        if not (cross_up or cross_dn):
+            continue
+        diag["pass_cross"] += 1
+
+        b_atr = float(body_atr.iloc[i]) if not np.isnan(body_atr.iloc[i]) else 0.0
+        if b_atr < body_atr_min:
+            continue
+        diag["pass_body"] += 1
+
+        rv = float(rvol.iloc[i]) if not np.isnan(rvol.iloc[i]) else 0.0
+        if rv < rvol_min:
+            continue
+        diag["pass_rvol"] += 1
+
+        prev_move_atr = abs(float(df["c"].iloc[i - 1]) - float(df["o"].iloc[i - 1])) / atr_val
+        if prev_move_atr >= 3.0:
+            continue
+        diag["pass_ext"] += 1
 
         close_i = float(df["c"].iloc[i])
-        res_dist_atr = (float(recent_high_14.iloc[i]) - close_i) / atr_val if not np.isnan(recent_high_14.iloc[i]) else 99.0
-        sup_dist_atr = (close_i - float(recent_low_14.iloc[i])) / atr_val if not np.isnan(recent_low_14.iloc[i]) else 99.0
-
-        # جلوگیری از ورود دیرهنگام بعد از کندل اکستنشنِ چند-ATR-ای
-        prev_move_atr = abs(float(df["c"].iloc[i - 1]) - float(df["o"].iloc[i - 1])) / atr_val
-        is_extended = prev_move_atr >= 3.0
+        res_dist_atr = (
+            (float(recent_high_14.iloc[i]) - close_i) / atr_val
+            if not np.isnan(recent_high_14.iloc[i])
+            else 99.0
+        )
+        sup_dist_atr = (
+            (close_i - float(recent_low_14.iloc[i])) / atr_val
+            if not np.isnan(recent_low_14.iloc[i])
+            else 99.0
+        )
 
         setup_name: Optional[str] = None
         direction: Optional[str] = None
 
-        if cross_up and (not is_extended) and res_dist_atr >= 0.8 and close_i > float(df["o"].iloc[i]):
+        if cross_up and res_dist_atr >= min_dist_atr and close_i > float(df["o"].iloc[i]):
             setup_name = "ICHI_FAST_LONG_1H"
             direction = "LONG"
-        elif cross_dn and (not is_extended) and sup_dist_atr >= 0.8 and close_i < float(df["o"].iloc[i]):
+        elif cross_dn and sup_dist_atr >= min_dist_atr and close_i < float(df["o"].iloc[i]):
             setup_name = "ICHI_FAST_SHORT_1H"
             direction = "SHORT"
 
         if not setup_name or not direction:
             continue
+        diag["pass_dist"] += 1
 
         ts_ms = int(df["ts_ms"].iloc[i])
         outcome, r1h, r4h, r24h, mfe, mae, bars_to_hit = simulate_trade_24h(df, i, direction, atr_val)
@@ -331,15 +376,30 @@ def backtest_symbol(
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--symbols-limit", type=int, default=40)
-    parser.add_argument("--bars", type=int, default=500)
+    parser.add_argument("--symbols-limit", type=int, default=100)
+    parser.add_argument("--bars", type=int, default=2400)
     parser.add_argument("--body-atr-min", type=float, default=1.2)
     parser.add_argument("--rvol-min", type=float, default=1.5)
+    parser.add_argument("--min-dist-atr", type=float, default=0.8)
+    parser.add_argument("--sleep-ms", type=int, default=120)
     parser.add_argument("--out-csv", type=str, default="backtest_ichi_fast_results.csv")
     args = parser.parse_args()
 
-    btc_regime = build_btc_regime_map(bars=args.bars)
+    sleep_sec = max(0.02, args.sleep_ms / 1000.0)
+    btc_regime = build_btc_regime_map(bars=args.bars, sleep_sec=sleep_sec)
     symbols = fetch_instruments(limit=args.symbols_limit)
+    print(f"[INFO] Loaded {len(symbols)} symbols | sample={symbols[:3]}")
+
+    diag: Dict[str, int] = {
+        "symbols_with_data": 0,
+        "errors": 0,
+        "total_bars": 0,
+        "pass_cross": 0,
+        "pass_body": 0,
+        "pass_rvol": 0,
+        "pass_ext": 0,
+        "pass_dist": 0,
+    }
 
     all_rows: List[Dict] = []
     for idx, sym in enumerate(symbols, start=1):
@@ -350,17 +410,27 @@ def main() -> None:
                 btc_regime=btc_regime,
                 body_atr_min=args.body_atr_min,
                 rvol_min=args.rvol_min,
+                min_dist_atr=args.min_dist_atr,
+                sleep_sec=sleep_sec,
+                diag=diag,
             )
             all_rows.extend(rows)
         except Exception as exc:
+            diag["errors"] += 1
             print(f"[WARN] {sym}: {exc}")
-        if idx % 10 == 0:
-            print(f"Processed {idx}/{len(symbols)} symbols | signals so far: {len(all_rows)}")
+        if idx % 20 == 0 or idx == len(symbols):
+            print(f"Processed {idx}/{len(symbols)} | signals={len(all_rows)} | diag={diag}")
 
     out_df = pd.DataFrame(all_rows)
     out_df.to_csv(args.out_csv, index=False)
 
-    summary_lines = ["## ICHI FAST Backtest Summary", ""]
+    summary_lines = [
+        "## ICHI FAST Backtest Summary",
+        f"- Symbols requested: `{len(symbols)}` | With data: `{diag['symbols_with_data']}` | Errors: `{diag['errors']}`",
+        f"- Diagnostics: `bars={diag['total_bars']}`, `cross={diag['pass_cross']}`, `body>={args.body_atr_min}:{diag['pass_body']}`, `rvol>={args.rvol_min}:{diag['pass_rvol']}`, `no_ext:{diag['pass_ext']}`, `signals:{diag['pass_dist']}`",
+        "",
+    ]
+
     if out_df.empty:
         summary_lines.append("No signals matched the filters.")
     else:
