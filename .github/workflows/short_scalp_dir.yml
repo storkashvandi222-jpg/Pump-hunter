@@ -1,0 +1,49 @@
+name: short-scalp-dir
+
+on:
+  schedule:
+    # اجرا در دقیقه 1 هر ساعت UTC (بلافاصله بعد از بسته شدن کندل 1H)
+    - cron: "1 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          pip install --upgrade pip
+          pip install "requests>=2.31.0" "pandas>=2.1.0" "numpy>=1.26.0"
+
+      - name: Run short_scalp_dir scanner
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          SCALP_DIR_LOG: short_scalp_dir_log.csv
+          SCALP_COMBO_B_BODY_ATR: "1.0"
+          SCALP_COMBO_B_CLOSE_POS: "0.8"
+          SCALP_COMBO_B_PREV_BODY_ATR: "0.9"
+        run: python short_scalp_dir.py
+
+      - name: Commit updated log
+        run: |
+          if [ -f short_scalp_dir_log.csv ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add short_scalp_dir_log.csv
+            git diff --cached --quiet || git commit -m "Update short_scalp_dir_log.csv"
+            git push
+          fi
