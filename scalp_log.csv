@@ -1,1 +1,1 @@
-time_utc,candle_ts,symbol,signal_price,price_at_send,btc_state,btc_ret_1h,atr_pct,turnover_24h,delivery,r1h,high_1h,low_1h,status
+time_utc,candle_ts,symbol,signal_price,price_at_send,btc_state,btc_ret_1h,atr_pct,turnover_24h,delivery,r1h,high_1h,low_1h,status,logic
