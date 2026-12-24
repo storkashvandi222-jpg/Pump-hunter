@@ -1,0 +1,2 @@
+time_utc,candle_ts,symbol,signal_price,price_at_send,btc_state,atr_pct,turnover_24h,delivery,r1h,high_1h,low_1h,status,logic
+2026-12-24 23:00,1798149600000,ZBT-USDT-SWAP,0.05738,0.05709,ضعیف,0.947,480129,sent,,,,pending,SHORT_SCALP_DIR
