@@ -9,28 +9,59 @@ OKX = "https://www.okx.com"
 H1 = 3_600_000
 M15 = 900_000
 DAYS = int(os.getenv("BT_DAYS", "90"))
-TOP_N = int(os.getenv("BT_TOP_N", "40"))          # برای سرعت؛ 0 = همه
+TOP_N = int(os.getenv("BT_TOP_N", "40"))          # 0 = all
+WORKERS = max(1, int(os.getenv("BT_WORKERS", "2")))
 OUT_CSV = os.getenv("BT_OUT", "backtest_90d.csv")
+
+EXCLUDED = set("""WTI BRENT OIL CRUDE USOIL UKOIL XTI XBR NATGAS NG GAS LNG AAPL TSLA NVDA MSFT AMZN META
+GOOGL GOOG NFLX COIN MSTR AMD INTC ORCL IBM CRM AVGO QCOM MU ADBE CSCO PYPL SHOP UBER ABNB DIS NKE BA JPM
+BAC WFC C GS MS V MA XOM CVX PFE MRNA JNJ LLY UNH COST WMT KO PEP MCD SBUX T VZ F GM CAT GE PLTR SNOW PANW
+CRWD ARM SMCI DELL SPX SP500 NDX NASDAQ DJI DJIA US30 US500 US100 DAX FTSE NIKKEI HSI""".split())
 
 session = requests.Session()
 
 
 def get_candles_range(symbol, bar, start_ms, end_ms):
-    """Fetch historical candles from OKX using pagination via `after`."""
+    """Fetch historical candles from OKX using pagination with 429 retry/backoff."""
     rows = []
     after = end_ms + 1
     while True:
-        r = session.get(
-            OKX + "/api/v5/market/history-candles",
-            params={"instId": symbol, "bar": bar, "after": str(after), "limit": "100"},
-            timeout=20,
-        )
-        r.raise_for_status()
-        body = r.json()
-        data = body.get("data", []) if body.get("code") == "0" else []
+        data = []
+        for attempt in range(6):
+            try:
+                r = session.get(
+                    OKX + "/api/v5/market/history-candles",
+                    params={"instId": symbol, "bar": bar, "after": str(after), "limit": "100"},
+                    timeout=20,
+                )
+            except requests.RequestException:
+                time.sleep(min(15.0, 2.0 * (attempt + 1)))
+                continue
+
+            if r.status_code == 429:
+                retry_after = r.headers.get("Retry-After")
+                try:
+                    wait = float(retry_after) if retry_after else min(15.0, 2.5 * (attempt + 1))
+                except ValueError:
+                    wait = min(15.0, 2.5 * (attempt + 1))
+                time.sleep(max(1.0, wait))
+                continue
+
+            if r.status_code >= 500:
+                time.sleep(min(15.0, 2.0 * (attempt + 1)))
+                continue
+
+            r.raise_for_status()
+            body = r.json()
+            data = body.get("data", []) if body.get("code") == "0" else []
+            break
+        else:
+            print(f"[WARN] 429 persisted for {symbol} {bar}, skipping remaining pages.")
+            break
+
         if not data:
             break
-        batch = [r for r in data if len(r) >= 9 and r[8] == "1"]
+        batch = [x for x in data if len(x) >= 9 and x[8] == "1"]
         if not batch:
             break
         rows.extend(batch)
@@ -38,7 +69,7 @@ def get_candles_range(symbol, bar, start_ms, end_ms):
         if oldest <= start_ms or oldest >= after:
             break
         after = oldest
-        time.sleep(0.12)
+        time.sleep(0.35)
 
     if not rows:
         return pd.DataFrame(columns=["ts", "open", "high", "low", "close", "vol"])
@@ -61,7 +92,6 @@ def smoother_band(closes, h_smooth=8.0, mult=3.0):
 
 
 def eval_symbol(sym, start_ms, end_ms):
-    # نیاز به ~500 کندل گرم‌کننده قبل از start_ms برای هم‌راستایی با کد اصلی
     warmup_ms = start_ms - 600 * H1
     h1 = get_candles_range(sym, "1H", warmup_ms, end_ms)
     if len(h1) < 550:
@@ -108,7 +138,13 @@ def eval_symbol(sym, start_ms, end_ms):
 
         entry = t + H1
         base = c[i]
-        row_base = {"candle_ts": t, "symbol": sym, "signal_price": base, "body_atr": round(body_atr, 3), "close_pos": round(close_pos, 3)}
+        row_base = {
+            "candle_ts": t,
+            "symbol": sym,
+            "signal_price": base,
+            "body_atr": round(body_atr, 3),
+            "close_pos": round(close_pos, 3),
+        }
         for name, n_bars in (("15m", 1), ("1h", 4), ("4h", 16), ("24h", 96)):
             mask = (m15_ts >= entry) & (m15_ts < entry + n_bars * M15)
             win = m15.loc[mask]
@@ -138,21 +174,34 @@ def eval_symbol(sym, start_ms, end_ms):
     return signals
 
 
+def safe_eval(sym, start_ms, end_ms):
+    try:
+        return eval_symbol(sym, start_ms, end_ms)
+    except Exception as exc:
+        print(f"[WARN] {sym} failed: {exc}")
+        return []
+
+
 def main():
     end_ms = (int(time.time() * 1000) // H1) * H1 - H1
     start_ms = end_ms - DAYS * 86_400_000
 
     tickers = session.get(OKX + "/api/v5/market/tickers", params={"instType": "SWAP"}, timeout=20).json().get("data", [])
     ranked = sorted(
-        [(t["instId"], float(t.get("last") or 0) * float(t.get("volCcy24h") or 0))
-         for t in tickers if t.get("instId", "").endswith("-USDT-SWAP")],
-        key=lambda x: x[1], reverse=True,
+        [
+            (t["instId"], float(t.get("last") or 0) * float(t.get("volCcy24h") or 0))
+            for t in tickers
+            if t.get("instId", "").endswith("-USDT-SWAP") and t.get("instId", "").split("-")[0] not in EXCLUDED
+        ],
+        key=lambda x: x[1],
+        reverse=True,
     )
     syms = [s for s, _ in ranked[: TOP_N or None]]
+    print(f"Evaluating {len(syms)} symbols for {DAYS}d with workers={WORKERS}...")
 
     all_rows = []
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        for res in pool.map(lambda s: eval_symbol(s, start_ms, end_ms), syms):
+    with ThreadPoolExecutor(max_workers=WORKERS) as pool:
+        for res in pool.map(lambda s: safe_eval(s, start_ms, end_ms), syms):
             all_rows.extend(res)
 
     df = pd.DataFrame(all_rows)
@@ -163,6 +212,8 @@ def main():
 
     for side in ("SHORT", "LONG"):
         sub = df[df["side"] == side]
+        if sub.empty:
+            continue
         win_1h = (sub["r1h"] < 0) if side == "SHORT" else (sub["r1h"] > 0)
         win_4h = (sub["r4h"] < 0) if side == "SHORT" else (sub["r4h"] > 0)
         print(
