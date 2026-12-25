@@ -19,6 +19,7 @@ H1 = 3_600_000
 M15 = 900_000
 TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+CHANNEL_ID = os.getenv("TELEGRAM_CHANNEL_ID", "").strip()
 LOG_FILE = os.getenv("SCALP_LOG", "scalp_log.csv")
 
 UNIVERSE = int(os.getenv("SCALP_UNIVERSE", "0"))          # 0 = all coins
@@ -78,7 +79,7 @@ def universe():
     out = []
     for t in get("/api/v5/market/tickers", {"instType": "SWAP"}):
         sym = t.get("instId", "")
-        if sym not in live or not sym.endswith("-USDT-SWAP") or sym.split("-")[0] in EXCLUDED:
+        if not sym or sym not in live or not sym.endswith("-USDT-SWAP") or sym.split("-")[0] in EXCLUDED:
             continue
         price, vol = float(t.get("last") or 0), float(t.get("volCcy24h") or 0)
         if price > 0:
@@ -289,22 +290,60 @@ def update_results(df, now_ms):
 
 
 def send(text):
-    if not TOKEN or not CHAT_ID:
-        log.warning("TELEGRAM NOT CONFIGURED")
-        return False
-    for attempt in range(3):
-        try:
-            r = session.post(f"https://api.telegram.org/bot{TOKEN}/sendMessage",
-                             json={"chat_id": CHAT_ID, "text": text, "parse_mode": "HTML"}, timeout=15)
-            if r.ok and r.json().get("ok"):
-                return True
-            log.warning("TELEGRAM HTTP %s", r.status_code)
-            if r.status_code == 429:
-                time.sleep(float(r.json().get("parameters", {}).get("retry_after", 5)))
-        except Exception as exc:
-            log.warning("TELEGRAM FAILED: %s", type(exc).__name__)
-        time.sleep(2 * (attempt + 1))
-    return False
+    """Send the exact same alert independently to the private chat and channel."""
+    if not TOKEN:
+        log.warning("TELEGRAM BOT TOKEN MISSING")
+        return {"private": False, "channel": False}
+
+    results = {}
+    destinations = {
+        "private": CHAT_ID,
+        "channel": CHANNEL_ID,
+    }
+
+    for name, chat_id in destinations.items():
+        if not chat_id:
+            log.warning("TELEGRAM %s CHAT ID MISSING", name)
+            results[name] = False
+            continue
+
+        success = False
+        for attempt in range(3):
+            try:
+                response = session.post(
+                    f"https://api.telegram.org/bot{TOKEN}/sendMessage",
+                    json={
+                        "chat_id": chat_id,
+                        "text": text,
+                        "parse_mode": "HTML",
+                    },
+                    timeout=15,
+                )
+
+                body = response.json()
+                if response.ok and body.get("ok"):
+                    success = True
+                    log.info("TELEGRAM %s MESSAGE SENT", name)
+                    break
+
+                log.warning(
+                    "TELEGRAM %s HTTP %s: %s",
+                    name, response.status_code, str(body)[:300],
+                )
+
+                if response.status_code == 429:
+                    retry_after = float(body.get("parameters", {}).get("retry_after", 5))
+                    time.sleep(retry_after)
+
+            except Exception as exc:
+                log.warning("TELEGRAM %s FAILED: %s", name, type(exc).__name__)
+
+            if attempt < 2:
+                time.sleep(2 * (attempt + 1))
+
+        results[name] = success
+
+    return results
 
 
 def fmt(price):
@@ -390,7 +429,7 @@ def main():
             where = "inside" if low <= price <= high else f"{(low / price - 1) * 100:+.1f}%"
             ob_text = f"<code>{fmt(low)}</code> – <code>{fmt(high)}</code> ({where})"
         chg = details.get("chg_24h", "")
-        ok = send(
+        delivery_result = send(
             f"🔻 <b>SHORT</b>  |  <b>#{name}</b>\n"
             f"━━━━━━━━━━━━━━\n"
             f"💰 Signal:  <code>{fmt(x['signal_price'])}</code>\n"
@@ -399,13 +438,30 @@ def main():
             f"🕐 Time:    {time.strftime('%H:%M', tehran)} (Tehran)\n\n"
             f"₿ <b>BTC: {state}</b>\n{dots(btc['tf'])}\n\n"
             f"⚡ <b>Coin momentum</b>\n{dots(stats)}\n"
-            f"📈 24h: {'?' if chg == '' else f'{chg:+.1f}%'}")
-        rows.append(dict(x, **details, delivery="sent" if ok else "failed", time_utc=utc, candle_ts=candle_ts,
-                         btc_state=state, status="pending", hour_tehran=tehran.tm_hour,
-                         weekday=time.strftime("%a", tehran), market_up_pct=market_up, n_signals=len(found)))
+            f"📈 24h: {'?' if chg == '' else f'{chg:+.1f}%'}"
+        )
+
+        private_status = "sent" if delivery_result["private"] else "failed"
+        channel_status = "sent" if delivery_result["channel"] else "failed"
+        delivery_text = f"private:{private_status},channel:{channel_status}"
+
+        rows.append(dict(
+            x, **details,
+            delivery=delivery_text,
+            time_utc=utc,
+            candle_ts=candle_ts,
+            btc_state=state,
+            status="pending",
+            hour_tehran=tehran.tm_hour,
+            weekday=time.strftime("%a", tehran),
+            market_up_pct=market_up,
+            n_signals=len(found),
+        ))
         time.sleep(1.1)
 
-    new = pd.DataFrame(rows).reindex(columns=list(dict.fromkeys(list(df.columns) + COLUMNS))).astype(object)
+    new = pd.DataFrame(rows).reindex(
+        columns=list(dict.fromkeys(list(df.columns) + COLUMNS))
+    ).astype(object)
     save_log(new if df.empty else pd.concat([df, new], ignore_index=True))
 
 
