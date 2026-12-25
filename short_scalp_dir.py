@@ -1,8 +1,6 @@
-"""Standalone 1H SHORT_SCALP_DIR scanner (independent from scanner.py).
-Only Logic 2 is kept: red arrow + strong body + close in top 20% + calm previous body.
-Sends direction + nearest bearish order block (no entry/SL/TP).
-Everything else (momentum, BTC, funding, results up to 24h) is logged for analysis only:
-none of it filters a signal.
+"""Standalone 1H DUAL_SCALP_DIR scanner (SHORT_SCALP_DIR + LONG_SCALP_DIR in one script).
+Both logics run on the same closed 1H candle without filtering signals by momentum/BTC/funding.
+Sends dual-destination Telegram alerts (private chat + channel) and logs both sides to one CSV.
 """
 import logging
 import os
@@ -20,10 +18,10 @@ M15 = 900_000
 TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "").strip()
 CHANNEL_ID = os.getenv("TELEGRAM_CHANNEL_ID", "").strip()
-LOG_FILE = os.getenv("SCALP_LOG", "scalp_log.csv")
+LOG_FILE = os.getenv("SCALP_LOG", "dual_scalp_dir_log.csv")
 
 UNIVERSE = int(os.getenv("SCALP_UNIVERSE", "0"))          # 0 = all coins
-MAX_PER_SCAN = int(os.getenv("SCALP_MAX_PER_SCAN", "0"))  # 0 = no limit
+MAX_PER_SCAN = int(os.getenv("SCALP_MAX_PER_SCAN", "0"))  # 0 = no limit (applied per side or total below)
 RETENTION_DAYS = int(os.getenv("SCALP_RETENTION_DAYS", "90"))
 
 EXCLUDED = set("""WTI BRENT OIL CRUDE USOIL UKOIL XTI XBR NATGAS NG GAS LNG AAPL TSLA NVDA MSFT AMZN META
@@ -31,19 +29,21 @@ GOOGL GOOG NFLX COIN MSTR AMD INTC ORCL IBM CRM AVGO QCOM MU ADBE CSCO PYPL SHOP
 BAC WFC C GS MS V MA XOM CVX PFE MRNA JNJ LLY UNH COST WMT KO PEP MCD SBUX T VZ F GM CAT GE PLTR SNOW PANW
 CRWD ARM SMCI DELL SPX SP500 NDX NASDAQ DJI DJIA US30 US500 US100 DAX FTSE NIKKEI HSI""".split())
 
-COLUMNS = ["time_utc", "candle_ts", "symbol", "signal_price", "price_at_send", "btc_state",
-           "atr_pct", "turnover_24h", "delivery", "r1h", "high_1h", "low_1h", "status", "logic",
-           "hour_tehran", "weekday", "body_atr", "close_pos", "prev_body_atr", "upper_wick_atr", "band_dist_atr",
-           "chg_24h", "dist_high24h", "ema50_dist_atr", "rs_btc_4h", "rs_btc_24h", "btc_chg_24h",
-           "funding_rate", "oi_usd", "market_up_pct", "n_signals",
-           "ob_low", "ob_high", "ob_dist_pct", "ob_inside", "ob_touch_1h", "ob_touch_4h", "ob_touch_24h",
-           "r15m", "r4h", "r24h", "mfe_4h", "mae_4h", "mfe_24h", "mae_24h", "path_4h"]
+COLUMNS = [
+    "time_utc", "candle_ts", "symbol", "side", "logic", "signal_price", "price_at_send",
+    "btc_state", "atr_pct", "turnover_24h", "delivery", "r1h", "high_1h", "low_1h", "status",
+    "hour_tehran", "weekday", "body_atr", "close_pos", "prev_body_atr", "wick_atr", "band_dist_atr",
+    "chg_24h", "dist_extreme_24h", "ema50_dist_atr", "rs_btc_4h", "rs_btc_24h", "btc_chg_24h",
+    "funding_rate", "oi_usd", "market_up_pct", "n_signals",
+    "ob_type", "ob_low", "ob_high", "ob_dist_pct", "ob_inside", "ob_touch_1h", "ob_touch_4h", "ob_touch_24h",
+    "r15m", "r4h", "r24h", "mfe_4h", "mae_4h", "mfe_24h", "mae_24h", "path_4h",
+]
 TFS = ("15m", "1H", "4H")
 TF_FIELDS = ("chg1", "chg4", "rsi", "rvol", "ema50_up")
 COLUMNS += [f"{who}_{tf.lower()}_{f}" for who in ("coin", "btc") for tf in TFS for f in TF_FIELDS]
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
-log = logging.getLogger("scalp")
+log = logging.getLogger("dual_scalp")
 session = requests.Session()
 
 
@@ -63,19 +63,25 @@ def get(path, params):
 
 
 def candles(symbol, bar="1H", limit=100):
-    rows = [r for r in get("/api/v5/market/candles", {"instId": symbol, "bar": bar, "limit": str(limit)})
-            if len(r) >= 9 and r[8] == "1"]
+    rows = [
+        r for r in get("/api/v5/market/candles", {"instId": symbol, "bar": bar, "limit": str(limit)})
+        if len(r) >= 9 and r[8] == "1"
+    ]
     if not rows:
         return None
-    df = pd.DataFrame([[int(r[0]), *map(float, r[1:6])] for r in rows],
-                      columns=["ts", "open", "high", "low", "close", "vol"])
+    df = pd.DataFrame(
+        [[int(r[0]), *map(float, r[1:6])] for r in rows],
+        columns=["ts", "open", "high", "low", "close", "vol"],
+    )
     return df.sort_values("ts").drop_duplicates("ts").reset_index(drop=True)
 
 
 def universe():
-    live = {i["instId"] for i in get("/api/v5/public/instruments", {"instType": "SWAP"})
-            if i.get("settleCcy") == "USDT" and i.get("state") == "live"
-            and str(i.get("instCategory", "") or "") not in ("3", "4", "5", "6")}
+    live = {
+        i["instId"] for i in get("/api/v5/public/instruments", {"instType": "SWAP"})
+        if i.get("settleCcy") == "USDT" and i.get("state") == "live"
+        and str(i.get("instCategory", "") or "") not in ("3", "4", "5", "6")
+    }
     out = []
     for t in get("/api/v5/market/tickers", {"instType": "SWAP"}):
         sym = t.get("instId", "")
@@ -88,7 +94,6 @@ def universe():
 
 
 def tf_stats(df):
-    """Momentum of one timeframe on closed candles."""
     if df is None or len(df) < 55:
         return {}
     c = df["close"]
@@ -96,11 +101,13 @@ def tf_stats(df):
     up = d.clip(lower=0).ewm(alpha=1 / 14, adjust=False).mean().iloc[-1]
     down = (-d.clip(upper=0)).ewm(alpha=1 / 14, adjust=False).mean().iloc[-1]
     base_vol = df["vol"].iloc[-21:-1].mean()
-    return {"chg1": round((c.iloc[-1] / c.iloc[-2] - 1) * 100, 3),
-            "chg4": round((c.iloc[-1] / c.iloc[-5] - 1) * 100, 3),
-            "rsi": round(100 * up / (up + down), 1) if up + down > 0 else 50.0,
-            "rvol": round(df["vol"].iloc[-1] / base_vol, 2) if base_vol > 0 else "",
-            "ema50_up": int(c.iloc[-1] > c.ewm(span=50, adjust=False).mean().iloc[-1])}
+    return {
+        "chg1": round((c.iloc[-1] / c.iloc[-2] - 1) * 100, 3),
+        "chg4": round((c.iloc[-1] / c.iloc[-5] - 1) * 100, 3),
+        "rsi": round(100 * up / (up + down), 1) if up + down > 0 else 50.0,
+        "rvol": round(df["vol"].iloc[-1] / base_vol, 2) if base_vol > 0 else "",
+        "ema50_up": int(c.iloc[-1] > c.ewm(span=50, adjust=False).mean().iloc[-1]),
+    }
 
 
 def flat_stats(who, stats):
@@ -113,11 +120,12 @@ def dots(stats):
 
 
 def btc_info():
-    """state: Strong if 4H and 1D are above EMA50, Short Squeeze if BTC rose 1.5% in 4h, else Weak."""
     data = {tf: candles("BTC-USDT-SWAP", tf, 100) for tf in TFS}
     daily = candles("BTC-USDT-SWAP", "1Dutc", 100)
-    strong = all(d is not None and d["close"].iloc[-1] > d["close"].ewm(span=50, adjust=False).mean().iloc[-1]
-                 for d in (data["4H"], daily))
+    strong = all(
+        d is not None and d["close"].iloc[-1] > d["close"].ewm(span=50, adjust=False).mean().iloc[-1]
+        for d in (data["4H"], daily)
+    )
     h1 = data["1H"]
     chg4 = chg24 = None
     if h1 is not None and len(h1) >= 25:
@@ -127,13 +135,34 @@ def btc_info():
     return {"state": state, "chg4": chg4, "chg24": chg24, "tf": {tf: tf_stats(d) for tf, d in data.items()}}
 
 
-def bearish_order_block(df):
-    """Nearest bearish order block that is still unbroken and reaches above the last close (1H).
+def _smoother_band(df, h_smooth=8.0, mult=3.0):
+    src = df["close"].to_numpy(dtype=float)[-500:][::-1]
+    n = len(src)
+    idx = np.arange(n, dtype=float)
+    k = np.exp(-((idx[:, None] - idx[None, :]) ** 2) / (2.0 * h_smooth * h_smooth))
+    y = (k @ src) / k.sum(axis=1)
+    sae = float(np.abs(src - y).sum()) / (n - 1) * mult
+    return src, y, sae
 
-    Order block: the last green candle before a drop which, within 5 candles, closes below the
-    lowest low of the previous 10 candles and at least 1.5 ATR under the block's high.
-    Broken: any later close above the block's high. Returns (low, high) or None.
-    """
+
+def red_arrow(df, h_smooth=8.0, mult=3.0):
+    src, y, sae = _smoother_band(df, h_smooth, mult)
+    return bool(src[0] > y[0] + sae and src[1] < y[0] + sae)
+
+
+def green_arrow(df, h_smooth=8.0, mult=3.0):
+    src, y, sae = _smoother_band(df, h_smooth, mult)
+    return bool(src[0] < y[0] - sae and src[1] > y[0] - sae)
+
+
+def band_distance(df, atr, side, h_smooth=8.0, mult=3.0):
+    src, y, sae = _smoother_band(df, h_smooth, mult)
+    if side == "SHORT":
+        return float((src[0] - (y[0] + sae)) / atr)
+    return float(((y[0] - sae) - src[0]) / atr)
+
+
+def bearish_order_block(df):
     o, h, l, c = (df[k].to_numpy(dtype=float) for k in ("open", "high", "low", "close"))
     prev = df["close"].shift(1)
     tr = pd.concat([df["high"] - df["low"], (df["high"] - prev).abs(), (df["low"] - prev).abs()], axis=1).max(axis=1)
@@ -151,13 +180,62 @@ def bearish_order_block(df):
     return best
 
 
-def band_distance(df, atr, h_smooth=8.0, mult=3.0):
-    """How far (in ATR) the close is above the arrow line. Same band as red_arrow()."""
-    src = df["close"].to_numpy(dtype=float)[-500:][::-1]
-    idx = np.arange(len(src), dtype=float)
-    k = np.exp(-((idx[:, None] - idx[None, :]) ** 2) / (2.0 * h_smooth * h_smooth))
-    y = (k @ src) / k.sum(axis=1)
-    return float((src[0] - y[0] - np.abs(src - y).sum() / (len(src) - 1) * mult) / atr)
+def bullish_order_block(df):
+    o, h, l, c = (df[k].to_numpy(dtype=float) for k in ("open", "high", "low", "close"))
+    prev = df["close"].shift(1)
+    tr = pd.concat([df["high"] - df["low"], (df["high"] - prev).abs(), (df["low"] - prev).abs()], axis=1).max(axis=1)
+    atr = tr.ewm(alpha=1 / 14, adjust=False).mean().to_numpy()
+    price, best = c[-1], None
+    for i in range(10, len(df) - 1):
+        if not (c[i] < o[i] and c[i + 1] > o[i + 1] and l[i] <= price):
+            continue
+        swing = h[i - 10:i + 1].max()
+        for j in range(i + 1, min(i + 6, len(df))):
+            if c[j] > swing and c[j] - l[i] >= 1.5 * atr[i]:
+                if not (c[j + 1:] < l[i]).any() and (best is None or h[i] > best[1]):
+                    best = (float(l[i]), float(h[i]))
+                break
+    return best
+
+
+def detect_signals(df):
+    """Return list of matched signals for this candle: SHORT_SCALP_DIR and/or LONG_SCALP_DIR."""
+    if len(df) < 252:
+        return []
+    last, prev = df.iloc[-1], df.iloc[-2]
+    prev_close = df["close"].shift(1)
+    tr = pd.concat([df["high"] - df["low"], (df["high"] - prev_close).abs(), (df["low"] - prev_close).abs()], axis=1).max(axis=1)
+    atr = float(tr.ewm(alpha=1 / 14, adjust=False).mean().iloc[-1])
+    rng = last["high"] - last["low"]
+    if not (atr > 0 and rng > 0):
+        return []
+
+    body_atr = abs(last["close"] - last["open"]) / atr
+    close_pos = (last["close"] - last["low"]) / rng
+    prev_body_atr = abs(prev["close"] - prev["open"]) / atr
+    if not (body_atr >= 1.0 and prev_body_atr <= 0.9):
+        return []
+
+    hits = []
+    if close_pos >= 0.8 and red_arrow(df):
+        hits.append({
+            "side": "SHORT",
+            "logic": "SHORT_SCALP_DIR",
+            "atr": atr,
+            "body_atr": body_atr,
+            "close_pos": close_pos,
+            "prev_body_atr": prev_body_atr,
+        })
+    if close_pos >= 0.75 and green_arrow(df):
+        hits.append({
+            "side": "LONG",
+            "logic": "LONG_SCALP_DIR",
+            "atr": atr,
+            "body_atr": body_atr,
+            "close_pos": close_pos,
+            "prev_body_atr": prev_body_atr,
+        })
+    return hits
 
 
 def snapshot(path, symbol, field, **extra):
@@ -169,73 +247,65 @@ def snapshot(path, symbol, field, **extra):
 
 
 def signal_details(symbol, d, sig, btc):
-    """Extra columns for one signal. Information only, never a filter."""
+    side = sig["side"]
     c = float(d["close"].iloc[-1])
     last = d.iloc[-1]
-    stats = {"15m": tf_stats(candles(symbol, "15m", 100)), "1H": tf_stats(d),
-             "4H": tf_stats(candles(symbol, "4H", 100))}
+    stats = {
+        "15m": tf_stats(candles(symbol, "15m", 100)),
+        "1H": tf_stats(d),
+        "4H": tf_stats(candles(symbol, "4H", 100)),
+    }
     chg4 = (c / d["close"].iloc[-5] - 1) * 100
     chg24 = (c / d["close"].iloc[-25] - 1) * 100
-    ob = bearish_order_block(d)
-    out = {"body_atr": round(sig["body_atr"], 3), "close_pos": round(sig["close_pos"], 3),
-           "prev_body_atr": round(sig["prev_body_atr"], 3),
-           "upper_wick_atr": round((last["high"] - max(last["open"], last["close"])) / sig["atr"], 3),
-           "band_dist_atr": round(band_distance(d, sig["atr"]), 3),
-           "chg_24h": round(chg24, 3), "dist_high24h": round((c / d["high"].iloc[-24:].max() - 1) * 100, 3),
-           "ema50_dist_atr": round((c - d["close"].ewm(span=50, adjust=False).mean().iloc[-1]) / sig["atr"], 3),
-           "rs_btc_4h": "" if btc["chg4"] is None else round(chg4 - btc["chg4"], 3),
-           "rs_btc_24h": "" if btc["chg24"] is None else round(chg24 - btc["chg24"], 3),
-           "btc_chg_24h": "" if btc["chg24"] is None else round(btc["chg24"], 3),
-           "funding_rate": snapshot("/api/v5/public/funding-rate", symbol, "fundingRate"),
-           "oi_usd": snapshot("/api/v5/public/open-interest", symbol, "oiUsd", instType="SWAP"),
-           "ob_low": ob[0] if ob else "", "ob_high": ob[1] if ob else "",
-           "ob_dist_pct": round((ob[0] / c - 1) * 100, 3) if ob else "",
-           "ob_inside": int(ob[0] <= c <= ob[1]) if ob else ""}
+
+    if side == "SHORT":
+        ob = bearish_order_block(d)
+        ob_type = "Bear OB"
+        wick_atr = (last["high"] - max(last["open"], last["close"])) / sig["atr"]
+        dist_ext = (c / d["high"].iloc[-24:].max() - 1) * 100
+        ob_dist = round((ob[0] / c - 1) * 100, 3) if ob else ""
+    else:
+        ob = bullish_order_block(d)
+        ob_type = "Bull OB"
+        wick_atr = (min(last["open"], last["close"]) - last["low"]) / sig["atr"]
+        dist_ext = (c / d["low"].iloc[-24:].min() - 1) * 100
+        ob_dist = round((ob[1] / c - 1) * 100, 3) if ob else ""
+
+    out = {
+        "body_atr": round(sig["body_atr"], 3),
+        "close_pos": round(sig["close_pos"], 3),
+        "prev_body_atr": round(sig["prev_body_atr"], 3),
+        "wick_atr": round(wick_atr, 3),
+        "band_dist_atr": round(band_distance(d, sig["atr"], side), 3),
+        "chg_24h": round(chg24, 3),
+        "dist_extreme_24h": round(dist_ext, 3),
+        "ema50_dist_atr": round((c - d["close"].ewm(span=50, adjust=False).mean().iloc[-1]) / sig["atr"], 3),
+        "rs_btc_4h": "" if btc["chg4"] is None else round(chg4 - btc["chg4"], 3),
+        "rs_btc_24h": "" if btc["chg24"] is None else round(chg24 - btc["chg24"], 3),
+        "btc_chg_24h": "" if btc["chg24"] is None else round(btc["chg24"], 3),
+        "funding_rate": snapshot("/api/v5/public/funding-rate", symbol, "fundingRate"),
+        "oi_usd": snapshot("/api/v5/public/open-interest", symbol, "oiUsd", instType="SWAP"),
+        "ob_type": ob_type,
+        "ob_low": ob[0] if ob else "",
+        "ob_high": ob[1] if ob else "",
+        "ob_dist_pct": ob_dist,
+        "ob_inside": int(ob[0] <= c <= ob[1]) if ob else "",
+    }
     out.update(flat_stats("coin", stats))
     out.update(flat_stats("btc", btc["tf"]))
     return out, stats
-
-
-def red_arrow(df, h_smooth=8.0, mult=3.0):
-    """ARROW_SHORT of detect_live_arrow() for the last closed candle."""
-    src = df["close"].to_numpy(dtype=float)[-500:][::-1]  # newest first
-    n = len(src)
-    idx = np.arange(n, dtype=float)
-    k = np.exp(-((idx[:, None] - idx[None, :]) ** 2) / (2.0 * h_smooth * h_smooth))
-    y = (k @ src) / k.sum(axis=1)
-    sae = float(np.abs(src - y).sum()) / (n - 1) * mult
-    return bool(src[0] > y[0] + sae and src[1] < y[0] + sae)
-
-
-def short_scalp_signal(df):
-    """Logic 2 only: red arrow + body>=1ATR + close_pos>=0.8 + prev_body<=0.9ATR."""
-    if len(df) < 252:
-        return None
-    last, prev = df.iloc[-1], df.iloc[-2]
-    prev_close = df["close"].shift(1)
-    tr = pd.concat([df["high"] - df["low"], (df["high"] - prev_close).abs(), (df["low"] - prev_close).abs()], axis=1).max(axis=1)
-    atr = float(tr.ewm(alpha=1 / 14, adjust=False).mean().iloc[-1])
-    rng = last["high"] - last["low"]
-    if not (atr > 0 and rng > 0):
-        return None
-    body_atr = abs(last["close"] - last["open"]) / atr
-    close_pos = (last["close"] - last["low"]) / rng
-    prev_body_atr = abs(prev["close"] - prev["open"]) / atr
-    if not (body_atr >= 1.0 and close_pos >= 0.8 and prev_body_atr <= 0.9):
-        return None
-    if not red_arrow(df):
-        return None
-    return {"atr": atr, "body_atr": body_atr, "close_pos": close_pos, "prev_body_atr": prev_body_atr}
 
 
 def load_log():
     if not os.path.exists(LOG_FILE):
         return pd.DataFrame(columns=COLUMNS)
     df = pd.read_csv(LOG_FILE)
+    if "side" not in df.columns:
+        df["side"] = np.where(df.get("logic", "").astype(str).str.contains("LONG"), "LONG", "SHORT")
     for col in COLUMNS:
         if col not in df.columns:
             df[col] = np.nan
-    return df[COLUMNS + [c for c in df.columns if c not in COLUMNS]].astype(object)  # old columns are kept
+    return df[COLUMNS + [c for c in df.columns if c not in COLUMNS]].astype(object)
 
 
 def save_log(df):
@@ -248,15 +318,14 @@ def save_log(df):
 
 
 def update_results(df, now_ms):
-    """Fill 15m / 1h / 4h / 24h results from 15m candles. Percent of signal price; a short wins when r < 0.
-    mfe = best move for the short (price fall), mae = worst move against it (price rise)."""
     cache = {}
-    horizons = (("15m", 1), ("1h", 4), ("4h", 16), ("24h", 96))  # number of 15m candles
+    horizons = (("15m", 1), ("1h", 4), ("4h", 16), ("24h", 96))
     for idx, row in df[df["status"] == "pending"].iterrows():
         entry = int(float(row["candle_ts"])) + H1
         if now_ms < entry + M15:
             continue
         sym = row["symbol"]
+        side = str(row.get("side") or "SHORT").upper()
         if sym not in cache:
             cache[sym] = candles(sym, "15m", 300)
             time.sleep(0.1)
@@ -275,13 +344,23 @@ def update_results(df, now_ms):
                 if name == "1h":
                     df.at[idx, "high_1h"], df.at[idx, "low_1h"] = pct(win["high"].max()), pct(win["low"].min())
                 if name in ("4h", "24h"):
-                    df.at[idx, "mfe_" + name] = max(0.0, -pct(win["low"].min()))
-                    df.at[idx, "mae_" + name] = max(0.0, pct(win["high"].max()))
+                    if side == "LONG":
+                        df.at[idx, "mfe_" + name] = max(0.0, pct(win["high"].max()))
+                        df.at[idx, "mae_" + name] = max(0.0, -pct(win["low"].min()))
+                    else:
+                        df.at[idx, "mfe_" + name] = max(0.0, -pct(win["low"].min()))
+                        df.at[idx, "mae_" + name] = max(0.0, pct(win["high"].max()))
                 if name == "4h":
                     df.at[idx, "path_4h"] = "|".join(f"{pct(b.high)}/{pct(b.low)}/{pct(b.close)}" for b in win.itertuples())
-                ob = pd.to_numeric(row.get("ob_low"), errors="coerce")
-                if name != "15m" and pd.notna(ob):
-                    df.at[idx, "ob_touch_" + name] = int(win["high"].max() >= ob)
+                if name != "15m":
+                    if side == "LONG":
+                        ob_h = pd.to_numeric(row.get("ob_high"), errors="coerce")
+                        if pd.notna(ob_h):
+                            df.at[idx, "ob_touch_" + name] = int(win["low"].min() <= ob_h)
+                    else:
+                        ob_l = pd.to_numeric(row.get("ob_low"), errors="coerce")
+                        if pd.notna(ob_l):
+                            df.at[idx, "ob_touch_" + name] = int(win["high"].max() >= ob_l)
                 if name == "24h":
                     df.at[idx, "status"] = "done"
         if df.at[idx, "status"] == "pending" and now_ms > entry + 72 * H1:
@@ -290,59 +369,34 @@ def update_results(df, now_ms):
 
 
 def send(text):
-    """Send the exact same alert independently to the private chat and channel."""
     if not TOKEN:
         log.warning("TELEGRAM BOT TOKEN MISSING")
         return {"private": False, "channel": False}
-
     results = {}
-    destinations = {
-        "private": CHAT_ID,
-        "channel": CHANNEL_ID,
-    }
-
-    for name, chat_id in destinations.items():
+    for name, chat_id in (("private", CHAT_ID), ("channel", CHANNEL_ID)):
         if not chat_id:
             log.warning("TELEGRAM %s CHAT ID MISSING", name)
             results[name] = False
             continue
-
-        success = False
+        ok = False
         for attempt in range(3):
             try:
-                response = session.post(
+                r = session.post(
                     f"https://api.telegram.org/bot{TOKEN}/sendMessage",
-                    json={
-                        "chat_id": chat_id,
-                        "text": text,
-                        "parse_mode": "HTML",
-                    },
+                    json={"chat_id": chat_id, "text": text, "parse_mode": "HTML"},
                     timeout=15,
                 )
-
-                body = response.json()
-                if response.ok and body.get("ok"):
-                    success = True
-                    log.info("TELEGRAM %s MESSAGE SENT", name)
+                body = r.json()
+                if r.ok and body.get("ok"):
+                    ok = True
                     break
-
-                log.warning(
-                    "TELEGRAM %s HTTP %s: %s",
-                    name, response.status_code, str(body)[:300],
-                )
-
-                if response.status_code == 429:
-                    retry_after = float(body.get("parameters", {}).get("retry_after", 5))
-                    time.sleep(retry_after)
-
+                if r.status_code == 429:
+                    time.sleep(float(body.get("parameters", {}).get("retry_after", 5)))
             except Exception as exc:
                 log.warning("TELEGRAM %s FAILED: %s", name, type(exc).__name__)
-
             if attempt < 2:
                 time.sleep(2 * (attempt + 1))
-
-        results[name] = success
-
+        results[name] = ok
     return results
 
 
@@ -352,7 +406,7 @@ def fmt(price):
 
 def main():
     now_ms = int(time.time() * 1000)
-    if now_ms % H1 < 40_000:  # wait for OKX to close candle
+    if now_ms % H1 < 40_000:
         time.sleep((40_000 - now_ms % H1) / 1000)
         now_ms = int(time.time() * 1000)
     candle_ts = now_ms // H1 * H1 - H1
@@ -360,16 +414,17 @@ def main():
     df = update_results(load_log(), now_ms)
     save_log(df)
 
-    if (pd.to_numeric(df["candle_ts"], errors="coerce") == candle_ts).any():
-        log.info("SHORT_SCALP_DIR | this candle was already reported")
-        return
+    reported_pairs = set()
+    if not df.empty:
+        sub = df[pd.to_numeric(df["candle_ts"], errors="coerce") == candle_ts]
+        reported_pairs = set(zip(sub["symbol"].astype(str), sub["side"].astype(str)))
 
     btc = btc_info()
     state = btc["state"]
     log.info("BTC state: %s", state)
 
     coins = universe()
-    moves = []  # last closed candle of every checked coin: up or not (market breadth)
+    moves = []
 
     def check(item):
         sym, price, turnover = item
@@ -378,20 +433,27 @@ def main():
             if d is None or len(d) < 30 or int(d["ts"].iloc[-1]) != candle_ts:
                 return []
             moves.append(float(d["close"].iloc[-1]) > float(d["open"].iloc[-1]))
-            sig = short_scalp_signal(d)
-            if not sig:
+            hits = detect_signals(d)
+            if not hits:
                 return []
             last_close = float(d["close"].iloc[-1])
-            atr_pct_val = sig["atr"] / last_close * 100 if last_close > 0 else 0.0
-            return [{
-                "symbol": sym,
-                "signal_price": last_close,
-                "atr_pct": round(atr_pct_val, 3),
-                "turnover_24h": round(turnover),
-                "price_at_send": price,
-                "logic": "SHORT_SCALP_DIR",
-                "_d": d, "_sig": sig,
-            }]
+            out = []
+            for sig in hits:
+                if (sym, sig["side"]) in reported_pairs:
+                    continue
+                atr_pct_val = sig["atr"] / last_close * 100 if last_close > 0 else 0.0
+                out.append({
+                    "symbol": sym,
+                    "side": sig["side"],
+                    "logic": sig["logic"],
+                    "signal_price": last_close,
+                    "atr_pct": round(atr_pct_val, 3),
+                    "turnover_24h": round(turnover),
+                    "price_at_send": price,
+                    "_d": d,
+                    "_sig": sig,
+                })
+            return out
         except Exception as exc:
             log.warning("CHECK %s: %s", sym, exc)
             return []
@@ -400,7 +462,7 @@ def main():
         found = [x for hits in pool.map(check, coins) for x in hits]
 
     found = sorted(found, key=lambda x: x["turnover_24h"], reverse=True)[:MAX_PER_SCAN or None]
-    log.info("SHORT_SCALP_DIR | checked=%s | listed=%s", len(coins), len(found))
+    log.info("DUAL_SCALP_DIR | checked=%s | listed=%s", len(coins), len(found))
     if not found:
         return
 
@@ -413,38 +475,44 @@ def main():
     tehran = time.gmtime(signal_time + 3.5 * 3600)
     market_up = round(100 * sum(moves) / len(moves), 1) if moves else ""
     rows = []
+
     for x in found:
         name = escape(x["symbol"].replace("-USDT-SWAP", ""))
         price = x["price_at_send"]
+        side = x["side"]
         d, sig = x.pop("_d"), x.pop("_sig")
         try:
             details, stats = signal_details(x["symbol"], d, sig, btc)
-        except Exception as exc:  # information must never block a signal
+        except Exception as exc:
             log.warning("DETAILS %s: %s", x["symbol"], exc)
             details, stats = {}, {}
+
         low, high = details.get("ob_low", ""), details.get("ob_high", "")
+        ob_label = details.get("ob_type") or ("Bear OB" if side == "SHORT" else "Bull OB")
         if low == "":
             ob_text = "none" if details else "?"
         else:
-            where = "inside" if low <= price <= high else f"{(low / price - 1) * 100:+.1f}%"
+            ref = low if side == "SHORT" else high
+            where = "inside" if low <= price <= high else f"{(ref / price - 1) * 100:+.1f}%"
             ob_text = f"<code>{fmt(low)}</code> – <code>{fmt(high)}</code> ({where})"
+
         chg = details.get("chg_24h", "")
+        badge = "🔻 <b>SHORT</b>" if side == "SHORT" else "🟢 <b>LONG</b>"
         delivery_result = send(
-            f"🔻 <b>SHORT</b>  |  <b>#{name}</b>\n"
+            f"{badge}  |  <b>#{name}</b>\n"
             f"━━━━━━━━━━━━━━\n"
             f"💰 Signal:  <code>{fmt(x['signal_price'])}</code>\n"
             f"💵 Now:     <code>{fmt(price)}</code> ({(price / x['signal_price'] - 1) * 100:+.1f}%)\n"
-            f"🧱 Bear OB: {ob_text}\n"
+            f"🧱 {ob_label}: {ob_text}\n"
             f"🕐 Time:    {time.strftime('%H:%M', tehran)} (Tehran)\n\n"
             f"₿ <b>BTC: {state}</b>\n{dots(btc['tf'])}\n\n"
             f"⚡ <b>Coin momentum</b>\n{dots(stats)}\n"
             f"📈 24h: {'?' if chg == '' else f'{chg:+.1f}%'}"
         )
-
-        private_status = "sent" if delivery_result["private"] else "failed"
-        channel_status = "sent" if delivery_result["channel"] else "failed"
-        delivery_text = f"private:{private_status},channel:{channel_status}"
-
+        delivery_text = (
+            f"private:{'sent' if delivery_result['private'] else 'failed'},"
+            f"channel:{'sent' if delivery_result['channel'] else 'failed'}"
+        )
         rows.append(dict(
             x, **details,
             delivery=delivery_text,
@@ -459,9 +527,7 @@ def main():
         ))
         time.sleep(1.1)
 
-    new = pd.DataFrame(rows).reindex(
-        columns=list(dict.fromkeys(list(df.columns) + COLUMNS))
-    ).astype(object)
+    new = pd.DataFrame(rows).reindex(columns=list(dict.fromkeys(list(df.columns) + COLUMNS))).astype(object)
     save_log(new if df.empty else pd.concat([df, new], ignore_index=True))
 
 
