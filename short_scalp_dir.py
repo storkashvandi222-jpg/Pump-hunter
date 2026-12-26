@@ -19,6 +19,9 @@ H1 = 3_600_000
 M15 = 900_000
 TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+CHANNEL_ID = os.getenv("TELEGRAM_CHANNEL_ID", "").strip()  # private channel (bot must be admin)
+STOCKS_ENABLED = os.getenv("SCALP_STOCKS", "1") == "1"      # OKX stock perpetuals, labelled "Stock"
+STOCKS = set()  # filled by universe()
 LOG_FILE = os.getenv("SCALP_LOG", "scalp_log.csv")
 
 UNIVERSE = int(os.getenv("SCALP_UNIVERSE", "0"))          # 0 = all coins
@@ -39,6 +42,7 @@ COLUMNS = ["time_utc", "candle_ts", "symbol", "signal_price", "price_at_send", "
            "r15m", "r4h", "r24h", "mfe_4h", "mae_4h", "mfe_24h", "mae_24h", "path_4h"]
 COLUMNS += ["oi_chg_4h", "ls_ratio", "breakout_24h", "vol_ratio_20", "squeeze_score", "squeeze_checks"]
 COLUMNS += ["res_price", "res_top", "res_dist_pct", "res_touches", "res_score", "res_strength", "res_source"]
+COLUMNS += ["asset"]
 TFS = ("15m", "1H", "4H")
 TF_FIELDS = ("chg1", "chg4", "rsi", "rvol", "ema50_up")
 COLUMNS += [f"{who}_{tf.lower()}_{f}" for who in ("coin", "btc") for tf in TFS for f in TF_FIELDS]
@@ -74,13 +78,22 @@ def candles(symbol, bar="1H", limit=100):
 
 
 def universe():
-    live = {i["instId"] for i in get("/api/v5/public/instruments", {"instType": "SWAP"})
-            if i.get("settleCcy") == "USDT" and i.get("state") == "live"
-            and str(i.get("instCategory", "") or "") not in ("3", "4", "5", "6")}
+    crypto, stocks = set(), set()
+    for i in get("/api/v5/public/instruments", {"instType": "SWAP"}):
+        if i.get("settleCcy") != "USDT" or i.get("state") != "live":
+            continue
+        category = str(i.get("instCategory", "") or "")
+        if category == "3":
+            stocks.add(i["instId"])
+        elif category not in ("4", "5", "6") and i["instId"].split("-")[0] not in EXCLUDED:
+            crypto.add(i["instId"])
+    STOCKS.clear()
+    STOCKS.update(stocks if STOCKS_ENABLED else ())
+    live = crypto | STOCKS
     out = []
     for t in get("/api/v5/market/tickers", {"instType": "SWAP"}):
         sym = t.get("instId", "")
-        if sym not in live or not sym.endswith("-USDT-SWAP") or sym.split("-")[0] in EXCLUDED:
+        if sym not in live or not sym.endswith("-USDT-SWAP"):
             continue
         price, vol = float(t.get("last") or 0), float(t.get("volCcy24h") or 0)
         if price > 0:
@@ -200,7 +213,10 @@ def important_resistance(d1, d4, daily):
 
 
 def resistance_info(symbol, d, d4):
-    res = important_resistance(d, d4, candles(symbol, "1Dutc", 100))
+    daily = candles(symbol, "1Dutc", 100)
+    if daily is not None:  # a day that contains the signal candle would report its own wick as resistance
+        daily = daily[daily["ts"] + 24 * H1 <= int(d["ts"].iloc[-1])].reset_index(drop=True)
+    res = important_resistance(d, d4, daily)
     if not res:
         return {"res_strength": "none"}
     return {"res_price": res["low"], "res_top": res["top"],
@@ -431,14 +447,11 @@ def update_results(df, now_ms):
     return df
 
 
-def send(text):
-    if not TOKEN or not CHAT_ID:
-        log.warning("TELEGRAM NOT CONFIGURED")
-        return False
+def send_to(chat_id, text):
     for attempt in range(3):
         try:
             r = session.post(f"https://api.telegram.org/bot{TOKEN}/sendMessage",
-                             json={"chat_id": CHAT_ID, "text": text, "parse_mode": "HTML"}, timeout=15)
+                             json={"chat_id": chat_id, "text": text, "parse_mode": "HTML"}, timeout=15)
             if r.ok and r.json().get("ok"):
                 return True
             log.warning("TELEGRAM HTTP %s", r.status_code)
@@ -448,6 +461,20 @@ def send(text):
             log.warning("TELEGRAM FAILED: %s", type(exc).__name__)
         time.sleep(2 * (attempt + 1))
     return False
+
+
+def send(text):
+    """Send to the bot chat and the private channel. Returns "sent", "partial" or "failed"."""
+    chats = [(name, chat) for name, chat in (("bot", CHAT_ID), ("channel", CHANNEL_ID)) if chat]
+    if not TOKEN or not chats:
+        log.warning("TELEGRAM NOT CONFIGURED")
+        return "failed"
+    ok = []
+    for name, chat in chats:
+        ok.append(send_to(chat, text))
+        if not ok[-1]:
+            log.warning("NOT DELIVERED to %s", name)
+    return "sent" if all(ok) else "partial" if any(ok) else "failed"
 
 
 def fmt(price):
@@ -472,6 +499,8 @@ def main():
     state = btc["state"]
     log.info("BTC state: %s", state)
 
+    if not CHANNEL_ID:
+        log.warning("TELEGRAM_CHANNEL_ID is not set: sending to the bot only")
     coins = universe()
     moves = []  # last closed candle of every checked coin: up or not (market breadth)
 
@@ -481,7 +510,8 @@ def main():
             d = candles(sym, "1H", 300)
             if d is None or len(d) < 30 or int(d["ts"].iloc[-1]) != candle_ts:
                 return []
-            moves.append(float(d["close"].iloc[-1]) > float(d["open"].iloc[-1]))
+            if sym not in STOCKS:  # market breadth stays crypto only
+                moves.append(float(d["close"].iloc[-1]) > float(d["open"].iloc[-1]))
             sig = short_scalp_signal(d)
             if not sig:
                 return []
@@ -504,7 +534,7 @@ def main():
         found = [x for hits in pool.map(check, coins) for x in hits]
 
     found = sorted(found, key=lambda x: x["turnover_24h"], reverse=True)[:MAX_PER_SCAN or None]
-    log.info("SHORT_SCALP_DIR | checked=%s | listed=%s", len(coins), len(found))
+    log.info("SHORT_SCALP_DIR | checked=%s (stocks=%s) | listed=%s", len(coins), len(STOCKS), len(found))
     if not found:
         return
 
@@ -533,8 +563,9 @@ def main():
             where = "inside" if low <= price <= high else f"{(low / price - 1) * 100:+.1f}%"
             ob_text = f"<code>{fmt(low)}</code> – <code>{fmt(high)}</code> ({where})"
         chg = details.get("chg_24h", "")
-        ok = send(
-            f"🔻 <b>SHORT</b>  |  <b>#{name}</b>\n"
+        asset = "Stock" if x["symbol"] in STOCKS else "Crypto"
+        delivery = send(
+            f"🔻 <b>SHORT</b>  |  <b>#{name}</b>{'  ·  📊 Stock' if asset == 'Stock' else ''}\n"
             f"━━━━━━━━━━━━━━\n"
             f"💰 Signal:  <code>{fmt(x['signal_price'])}</code>\n"
             f"💵 Now:     <code>{fmt(price)}</code> ({(price / x['signal_price'] - 1) * 100:+.1f}%)\n"
@@ -545,7 +576,7 @@ def main():
             f"⚡ <b>Coin momentum</b>\n{dots(stats)}\n"
             f"📈 24h: {'?' if chg == '' else f'{chg:+.1f}%'}\n\n"
             f"{squeeze_text(details)}")
-        rows.append(dict(x, **details, delivery="sent" if ok else "failed", time_utc=utc, candle_ts=candle_ts,
+        rows.append(dict(x, **details, delivery=delivery, asset=asset, time_utc=utc, candle_ts=candle_ts,
                          btc_state=state, status="pending", hour_tehran=tehran.tm_hour,
                          weekday=time.strftime("%a", tehran), market_up_pct=market_up, n_signals=len(found)))
         time.sleep(1.1)
