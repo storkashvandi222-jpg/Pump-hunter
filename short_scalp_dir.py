@@ -50,6 +50,8 @@ COLUMNS += ["sup_price", "sup_dist_pct", "sup_touches", "sup_score", "sup_source
             "oi_chg_1h", "taker_buy_sell", "listing_age_days", "prev_signals_7d", "hours_since_prev",
             "send_delay_min", "ichi_up", "ichi_bull_bars", "ichi_bear_bars", "green_arrow_bars",
             "t_mfe_4h_min", "t_mae_4h_min", "t_mfe_24h_min", "t_mae_24h_min"]
+COLUMNS += ["zone_res_low", "zone_res_high", "zone_res_dist_pct", "zone_sup_low", "zone_sup_high",
+            "zone_sup_dist_pct", "zone_bars", "arrow_w4"]
 TFS = ("15m", "1H", "4H")
 TF_FIELDS = ("chg1", "chg4", "rsi", "rvol", "ema50_up")
 COLUMNS += [f"{who}_{tf.lower()}_{f}" for who in ("coin", "btc") for tf in TFS for f in TF_FIELDS]
@@ -233,16 +235,104 @@ def resistance_info(symbol, d, d4):
             "res_strength": res["strength"], "res_source": res["source"]}
 
 
-def resistance_text(details, price):
-    if details.get("res_strength", "") == "":
+def long_history(symbol, pages=5):
+    """Up to 1500 closed 1H candles (OKX keeps 1440 on this endpoint)."""
+    rows, after = [], None
+    for _ in range(pages):
+        params = {"instId": symbol, "bar": "1H", "limit": "300"}
+        if after:
+            params["after"] = after
+        page = get("/api/v5/market/candles", params)
+        if not page:
+            break
+        rows += [r for r in page if len(r) >= 9 and r[8] == "1"]
+        after = page[-1][0]
+        if len(page) < 300:
+            break
+    if not rows:
+        return None
+    df = pd.DataFrame([[int(r[0]), *map(float, r[1:5])] for r in rows], columns=["ts", "open", "high", "low", "close"])
+    return df.sort_values("ts").drop_duplicates("ts").reset_index(drop=True)
+
+
+def structure_boxes(df, sensitivity=15, max_boxes=50):
+    """Market Structure boxes of BITPROFIT V4 (sensitivity 15, mitigation "Close").
+    Returns (bear, bull) lists of (low, high) still on the chart after the last closed candle."""
+    o, h, l, c = (df[k].to_numpy(dtype=float) for k in ("open", "high", "low", "close"))
+    sens = sensitivity / 100.0
+    pc = np.full(len(df), np.nan)
+    pc[4:] = (o[4:] - o[:-4]) / o[:-4] * 100
+    boxes = []  # (is_bear, low, high) in creation order; TradingView keeps the newest 50
+    bear_on = bull_on = False
+    cross_at = None
+    for t in range(5, len(df)):
+        prev_cross = cross_at
+        if pc[t] < -sens and pc[t - 1] >= -sens:
+            bear_on, cross_at = True, t
+        if pc[t] > sens and pc[t - 1] <= sens:
+            bull_on, cross_at = True, t
+        # same condition as the Pine code (its two flags are never reset)
+        fresh = cross_at is not None and (prev_cross is None or cross_at - prev_cross > 5)
+        for on, is_bear in ((bear_on, True), (bull_on, False)):
+            if not (on and fresh):
+                continue
+            for i in range(4, 16):
+                j = t - i
+                if j >= 0 and (c[j] > o[j] if is_bear else c[j] < o[j]):
+                    boxes.append((is_bear, float(l[j]), float(h[j])))
+                    break
+        boxes = [b for b in boxes if not (c[t - 1] > b[2] if b[0] else c[t - 1] < b[1])][-max_boxes:]
+    # the next (forming) bar checks against the last close
+    boxes = [b for b in boxes if not (c[-1] > b[2] if b[0] else c[-1] < b[1])]
+    return [b[1:] for b in boxes if b[0]], [b[1:] for b in boxes if not b[0]]
+
+
+def nearest_zone(boxes, price, above):
+    """Nearest box above (or below) the price, merged with the boxes that overlap it."""
+    side = [b for b in boxes if (b[1] >= price if above else b[0] <= price)]
+    if not side:
+        return None
+    low, high = min(side) if above else max(side, key=lambda b: b[1])
+    grown = True
+    while grown:
+        grown = False
+        for a, b in side:
+            if a <= high and b >= low and (a < low or b > high):
+                low, high, grown = min(a, low), max(b, high), True
+    return low, high
+
+
+def zone_info(symbol, d):
+    """Indicator zones and the width-4 arrow. Information only."""
+    out = {"arrow_w4": int(red_arrow(d, mult=4.0))}  # the chart uses channel width 4, the signal uses 3
+    hist = long_history(symbol)
+    if hist is None:
+        return out
+    hist = hist[hist["ts"] <= int(d["ts"].iloc[-1])].reset_index(drop=True)
+    price = float(d["close"].iloc[-1])
+    bear, bull = structure_boxes(hist)
+    out["zone_bars"] = len(hist)
+    for key, zone in (("res", nearest_zone(bear, price, True)), ("sup", nearest_zone(bull, price, False))):
+        if zone:
+            edge = zone[0] if key == "res" else zone[1]
+            out.update({f"zone_{key}_low": zone[0], f"zone_{key}_high": zone[1],
+                        f"zone_{key}_dist_pct": round((edge / price - 1) * 100, 3)})
+    return out
+
+
+def zone_text(details, price):
+    if details.get("zone_bars", "") == "":
         return "?"
-    if details["res_strength"] == "none":
+    low, high = details.get("zone_res_low", ""), details.get("zone_res_high", "")
+    if low == "":
         return "none"
-    low, top, touches = details["res_price"], details["res_top"], details["res_touches"]
-    where = f"{(low / price - 1) * 100:+.1f}%" if price < low else "inside" if price <= top else "broken"
-    count = f" · {touches} touches" if touches > 1 else ""
-    return (f"<code>{fmt(low)}</code> ({where})\n"
-            f"      {details['res_source']}{count} · {details['res_strength']}")
+    if price < low:
+        where = f"{(low / price - 1) * 100:+.1f}%"
+    elif price <= high:
+        where = f"inside, top {(high / price - 1) * 100:+.1f}%"
+    else:
+        where = "broken"
+    return f"<code>{fmt(low)}</code> – <code>{fmt(high)}</code> ({where})"
 
 
 def swing_lows(df, side=3):
@@ -529,6 +619,10 @@ def signal_details(symbol, d, sig, btc):
     except Exception as exc:  # the rest of the details must survive
         log.warning("SQUEEZE %s: %s", symbol, exc)
     out.update(context_info(symbol, d, d4))
+    try:
+        out.update(zone_info(symbol, d))
+    except Exception as exc:
+        log.warning("ZONES %s: %s", symbol, exc)
     return out, stats
 
 
@@ -751,7 +845,7 @@ def main():
             f"💰 Signal:  <code>{fmt(x['signal_price'])}</code>\n"
             f"💵 Now:     <code>{fmt(price)}</code> ({(price / x['signal_price'] - 1) * 100:+.1f}%)\n"
             f"🧱 Bear OB: {ob_text}\n"
-            f"🚧 Resist:  {resistance_text(details, price)}\n"
+            f"🚧 Resist:  {zone_text(details, price)}\n"
             f"🕐 Time:    {time.strftime('%H:%M', tehran)} (Tehran)\n\n"
             f"₿ <b>BTC: {state}</b>\n{dots(btc['tf'])}\n\n"
             f"⚡ <b>Coin momentum</b>\n{dots(stats)}\n"
