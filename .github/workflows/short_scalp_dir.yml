@@ -1,9 +1,7 @@
 name: short-scalp-dir
 
 on:
-  schedule:
-    - cron: "6 * * * *"
-  workflow_dispatch:
+  workflow_dispatch:   # triggered by cron-job.org
 
 permissions:
   contents: write
@@ -15,11 +13,13 @@ concurrency:
 jobs:
   scan:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}   # latest log, even if this run waited in the queue
 
       - name: Setup Python
         uses: actions/setup-python@v5
@@ -38,7 +38,7 @@ jobs:
           TELEGRAM_CHANNEL_ID: ${{ secrets.TELEGRAM_CHANNEL_ID }}
           SCALP_LOG: short_scalp_dir_log.csv
           SCALP_UNIVERSE: "0"
-          SCALP_MAX_PER_SCAN: "10"
+          SCALP_MAX_PER_SCAN: "0"    # no limit
           SCALP_RETENTION_DAYS: "90"
         run: python short_scalp_dir.py
 
