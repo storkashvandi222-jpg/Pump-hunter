@@ -22,6 +22,7 @@ CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "").strip()
 CHANNEL_ID = os.getenv("TELEGRAM_CHANNEL_ID", "").strip()  # private channel (bot must be admin)
 STOCKS_ENABLED = os.getenv("SCALP_STOCKS", "1") == "1"      # OKX stock perpetuals, labelled "Stock"
 STOCKS = set()  # filled by universe()
+LIST_TIME = {}  # symbol -> listing time (ms), filled by universe()
 LOG_FILE = os.getenv("SCALP_LOG", "scalp_log.csv")
 
 UNIVERSE = int(os.getenv("SCALP_UNIVERSE", "0"))          # 0 = all coins
@@ -43,6 +44,12 @@ COLUMNS = ["time_utc", "candle_ts", "symbol", "signal_price", "price_at_send", "
 COLUMNS += ["oi_chg_4h", "ls_ratio", "breakout_24h", "vol_ratio_20", "squeeze_score", "squeeze_checks"]
 COLUMNS += ["res_price", "res_top", "res_dist_pct", "res_touches", "res_score", "res_strength", "res_source"]
 COLUMNS += ["asset"]
+# extra analysis columns (log only)
+COLUMNS += ["sup_price", "sup_dist_pct", "sup_touches", "sup_score", "sup_source",
+            "chg_3d", "chg_7d", "dist_high7d", "dist_low7d", "ema200_1h_pct", "ema200_4h_pct",
+            "oi_chg_1h", "taker_buy_sell", "listing_age_days", "prev_signals_7d", "hours_since_prev",
+            "send_delay_min", "ichi_up", "ichi_bull_bars", "ichi_bear_bars", "green_arrow_bars",
+            "t_mfe_4h_min", "t_mae_4h_min", "t_mfe_24h_min", "t_mae_24h_min"]
 TFS = ("15m", "1H", "4H")
 TF_FIELDS = ("chg1", "chg4", "rsi", "rvol", "ema50_up")
 COLUMNS += [f"{who}_{tf.lower()}_{f}" for who in ("coin", "btc") for tf in TFS for f in TF_FIELDS]
@@ -87,6 +94,7 @@ def universe():
             stocks.add(i["instId"])
         elif category not in ("4", "5", "6") and i["instId"].split("-")[0] not in EXCLUDED:
             crypto.add(i["instId"])
+        LIST_TIME[i["instId"]] = i.get("listTime", "")
     STOCKS.clear()
     STOCKS.update(stocks if STOCKS_ENABLED else ())
     live = crypto | STOCKS
@@ -237,6 +245,173 @@ def resistance_text(details, price):
             f"      {details['res_source']}{count} · {details['res_strength']}")
 
 
+def swing_lows(df, side=3):
+    """Unbroken swing lows: lowest of `side` candles on each side and no later close below it."""
+    if df is None or len(df) < 2 * side + 1:
+        return []
+    l, c = df["low"].to_numpy(dtype=float), df["close"].to_numpy(dtype=float)
+    return [float(l[i]) for i in range(side, len(df) - side)
+            if l[i] < l[i - side:i].min() and l[i] <= l[i + 1:i + side + 1].min() and not (c[i + 1:] < l[i]).any()]
+
+
+def support_info(d, d4, daily):
+    """Nearest important support below the signal close (mirror of the resistance levels). Log only."""
+    price = float(d["close"].iloc[-1])
+    prev = d["close"].shift(1)
+    tr = pd.concat([d["high"] - d["low"], (d["high"] - prev).abs(), (d["low"] - prev).abs()], axis=1).max(axis=1)
+    atr = float(tr.ewm(alpha=1 / 14, adjust=False).mean().iloc[-1])
+    items = [(v, 1, "1H low") for v in swing_lows(d)] + [(v, 2, "4H low") for v in swing_lows(d4)]
+    if daily is not None and len(daily):
+        items.append((float(daily["low"].iloc[-1]), 2, "Prev day low"))
+        if len(daily) >= 7:
+            items.append((float(daily["low"].iloc[-7:].min()), 3, "7d low"))
+    zones = []
+    for item in sorted((x for x in items if x[0] < price), reverse=True):  # nearest first
+        if zones and zones[-1][0][0] - item[0] <= 0.5 * atr:
+            zones[-1].append(item)
+        else:
+            zones.append([item])
+    for zone in zones:
+        names = [x[2] for x in zone]
+        touches = max(1, names.count("1H low"), names.count("4H low"))
+        score = max(x[1] for x in zone) + touches - 1 + (len(set(names)) > 1)
+        if score >= 2:
+            sources = [x[2] for x in sorted(zone, key=lambda x: -x[1])]
+            return {"sup_price": zone[0][0], "sup_dist_pct": round((zone[0][0] / price - 1) * 100, 3),
+                    "sup_touches": touches, "sup_score": int(score),
+                    "sup_source": " + ".join(list(dict.fromkeys(sources))[:2])}
+    return {"sup_source": "none"}
+
+
+def history_info(d, d4):
+    """Longer context from the candles already downloaded."""
+    c = d["close"]
+    price = float(c.iloc[-1])
+    pct = lambda ref: round((price / float(ref) - 1) * 100, 3)
+    out = {}
+    for name, hours in (("chg_3d", 72), ("chg_7d", 168)):
+        if len(c) > hours:
+            out[name] = pct(c.iloc[-1 - hours])
+    if len(d) >= 168:
+        out["dist_high7d"] = pct(d["high"].iloc[-168:].max())
+        out["dist_low7d"] = pct(d["low"].iloc[-168:].min())
+    for name, df in (("ema200_1h_pct", d), ("ema200_4h_pct", d4)):
+        if df is not None and len(df) >= 200:
+            out[name] = pct(df["close"].ewm(span=200, adjust=False).mean().iloc[-1])
+    return out
+
+
+def pine_rma(x, length):
+    out = np.full(len(x), np.nan)
+    if len(x) >= length:
+        out[length - 1] = x[:length].mean()
+        for i in range(length, len(x)):
+            out[i] = (out[i - 1] * (length - 1) + x[i]) / length
+    return out
+
+
+def superichi_line(df, length, mult):
+    """Same line as BITPROFIT V4 (copied from the main scanner)."""
+    high, low, close = (df[k].to_numpy(dtype=float) for k in ("high", "low", "close"))
+    pc = np.r_[close[0], close[:-1]]
+    tr = np.maximum(high - low, np.maximum(np.abs(high - pc), np.abs(low - pc)))
+    tr[0] = high[0] - low[0]
+    atr = pine_rma(tr, length)
+    out = np.full(len(df), np.nan)
+    upper = lower = max_v = min_v = spt_prev = np.nan
+    os_val = 0
+    for i in range(len(df)):
+        a = atr[i] if np.isfinite(atr[i]) else high[i] - low[i]
+        hl2 = 0.5 * (high[i] + low[i])
+        up, dn = hl2 + a * mult, hl2 - a * mult
+        if i == 0 or not np.isfinite(upper):
+            upper, lower, max_v, min_v = up, dn, close[i], close[i]
+            os_val, spt = 0, up
+        else:
+            upper = min(up, upper) if close[i - 1] < upper else up
+            lower = max(dn, lower) if close[i - 1] > lower else dn
+            if close[i] > upper:
+                os_val = 1
+            elif close[i] < lower:
+                os_val = 0
+            spt = lower if os_val == 1 else upper
+            ref = spt_prev if np.isfinite(spt_prev) else spt
+            crossed = (close[i] > spt and close[i - 1] <= ref) or (close[i] < spt and close[i - 1] >= ref)
+            max_v = max(close[i], max_v) if (crossed or os_val == 1) else spt
+            min_v = min(close[i], min_v) if (crossed or os_val == 0) else spt
+        spt_prev = spt
+        out[i] = 0.5 * (max_v + min_v)
+    return out
+
+
+def indicator_info(d):
+    """Ichi (3/1, 5/2) state and the last LIVE green arrow, as known at each candle close. Log only."""
+    fast, slow = superichi_line(d, 3, 1.0), superichi_line(d, 5, 2.0)
+    out = {"ichi_up": int(fast[-1] > slow[-1])}
+    last = len(d) - 1
+    for name, up in (("ichi_bull_bars", True), ("ichi_bear_bars", False)):
+        for i in range(last, max(0, last - 48), -1):
+            a, b = fast[i - 1] - slow[i - 1], fast[i] - slow[i]
+            if (a <= 0 < b) if up else (a >= 0 > b):
+                out[name] = last - i
+                break
+    close = d["close"].to_numpy(dtype=float)
+    for back in range(24):  # bars ago; only candles known at that moment are used
+        src = close[:len(close) - back][-500:][::-1]
+        if len(src) < 250:
+            break
+        idx = np.arange(len(src), dtype=float)
+        k = np.exp(-((idx[:, None] - idx[None, :]) ** 2) / (2.0 * 8.0 * 8.0))
+        y = (k @ src) / k.sum(axis=1)
+        sae = float(np.abs(src - y).sum()) / (len(src) - 1) * 3.0
+        if src[0] < y[0] - sae and src[1] > y[0] - sae:
+            out["green_arrow_bars"] = back
+            break
+    return out
+
+
+def taker_ratio(symbol, candle_ts):
+    """Taker buy / sell volume of the signal hour. OKX rows: [ts, sellVol, buyVol]."""
+    for row in stat_rows("/api/v5/rubik/stat/taker-volume-contract", symbol):
+        if int(row[0]) == candle_ts and float(row[1]) > 0:
+            return round(float(row[2]) / float(row[1]), 3)
+    return ""
+
+
+def context_info(symbol, d, d4):
+    """Extra analysis columns. Each part fails on its own and never blocks a signal."""
+    candle_ts = int(d["ts"].iloc[-1])
+    daily = None
+
+    def closed_days():
+        nonlocal daily
+        daily = candles(symbol, "1Dutc", 100)
+        if daily is not None:
+            daily = daily[daily["ts"] + 24 * H1 <= candle_ts].reset_index(drop=True)
+        return support_info(d, d4, daily)
+
+    def age():
+        listed = LIST_TIME.get(symbol)
+        return {"listing_age_days": round((candle_ts - int(listed)) / 86_400_000, 1)} if listed else {}
+
+    out = {}
+    for name, part in (("support", closed_days), ("history", lambda: history_info(d, d4)),
+                       ("indicators", lambda: indicator_info(d)), ("age", age),
+                       ("taker", lambda: {"taker_buy_sell": taker_ratio(symbol, candle_ts)})):
+        try:
+            out.update(part())
+        except Exception as exc:
+            log.warning("CONTEXT %s %s: %s", name, symbol, exc)
+    return out
+
+
+def previous_signals(df, symbol, candle_ts):
+    """How often this coin signalled in the last 7 days (from the log)."""
+    ts = pd.to_numeric(df.loc[df["symbol"] == symbol, "candle_ts"], errors="coerce")
+    ts = ts[(ts < candle_ts) & (ts >= candle_ts - 7 * 24 * H1)]
+    return {"prev_signals_7d": len(ts), "hours_since_prev": "" if ts.empty else round((candle_ts - ts.max()) / H1, 1)}
+
+
 def band_distance(df, atr, h_smooth=8.0, mult=3.0):
     """How far (in ATR) the close is above the arrow line. Same band as red_arrow()."""
     src = df["close"].to_numpy(dtype=float)[-500:][::-1]
@@ -273,12 +448,14 @@ def squeeze_info(symbol, d, funding):
     """Short squeeze risk, one point per sign (0-4). Information only, never a filter.
     A sign whose data is missing is not counted in squeeze_checks."""
     close_time = int(d["ts"].iloc[-1]) + H1
-    oi_chg = ls = ""
+    oi_chg = oi_chg_1h = ls = ""
     try:
         oi = {int(x[0]): float(x[2]) for x in stat_rows("/api/v5/rubik/stat/contracts/open-interest-history", symbol)
               if int(x[0]) <= close_time}  # OI in coins, so price moves do not inflate it
         if oi:
             now = max(oi)
+            if oi.get(now - H1):
+                oi_chg_1h = round((oi[now] / oi[now - H1] - 1) * 100, 3)
             if oi.get(now - 4 * H1):
                 oi_chg = round((oi[now] / oi[now - 4 * H1] - 1) * 100, 3)
     except Exception as exc:
@@ -297,7 +474,7 @@ def squeeze_info(symbol, d, funding):
              None if oi_chg == "" else oi_chg >= 10,
              None if ls == "" else ls < 1,
              None if vol_ratio == "" else bool(breakout and vol_ratio >= 2)]
-    return {"oi_chg_4h": oi_chg, "ls_ratio": ls, "breakout_24h": breakout, "vol_ratio_20": vol_ratio,
+    return {"oi_chg_1h": oi_chg_1h, "oi_chg_4h": oi_chg, "ls_ratio": ls, "breakout_24h": breakout, "vol_ratio_20": vol_ratio,
             "squeeze_score": sum(1 for x in signs if x), "squeeze_checks": sum(1 for x in signs if x is not None)}
 
 
@@ -351,6 +528,7 @@ def signal_details(symbol, d, sig, btc):
         out.update(squeeze_info(symbol, d, out["funding_rate"]))
     except Exception as exc:  # the rest of the details must survive
         log.warning("SQUEEZE %s: %s", symbol, exc)
+    out.update(context_info(symbol, d, d4))
     return out, stats
 
 
@@ -433,6 +611,9 @@ def update_results(df, now_ms):
                 if name == "1h":
                     df.at[idx, "high_1h"], df.at[idx, "low_1h"] = pct(win["high"].max()), pct(win["low"].min())
                 if name in ("4h", "24h"):
+                    # minutes after entry (15m steps) of the best (lowest) and worst (highest) price
+                    df.at[idx, f"t_mfe_{name}_min"] = (int(np.argmin(win["low"].to_numpy())) + 1) * 15
+                    df.at[idx, f"t_mae_{name}_min"] = (int(np.argmax(win["high"].to_numpy())) + 1) * 15
                     df.at[idx, "mfe_" + name] = max(0.0, -pct(win["low"].min()))
                     df.at[idx, "mae_" + name] = max(0.0, pct(win["high"].max()))
                 if name == "4h":
@@ -576,6 +757,11 @@ def main():
             f"⚡ <b>Coin momentum</b>\n{dots(stats)}\n"
             f"📈 24h: {'?' if chg == '' else f'{chg:+.1f}%'}\n\n"
             f"{squeeze_text(details)}")
+        try:
+            details.update(previous_signals(df, x["symbol"], candle_ts))
+            details["send_delay_min"] = round((time.time() - signal_time) / 60, 1)
+        except Exception as exc:
+            log.warning("CONTEXT history %s: %s", x["symbol"], exc)
         rows.append(dict(x, **details, delivery=delivery, asset=asset, time_utc=utc, candle_ts=candle_ts,
                          btc_state=state, status="pending", hour_tehran=tehran.tm_hour,
                          weekday=time.strftime("%a", tehran), market_up_pct=market_up, n_signals=len(found)))
