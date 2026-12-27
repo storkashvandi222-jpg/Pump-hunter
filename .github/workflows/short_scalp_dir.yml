@@ -40,17 +40,19 @@ jobs:
           SCALP_UNIVERSE: "0"
           SCALP_MAX_PER_SCAN: "0"    # no limit
           SCALP_RETENTION_DAYS: "90"
+          LONG_LOG: long_log.csv          # long events, log only
+          LONG_RETENTION_DAYS: "21"
         run: python short_scalp_dir.py
 
-      - name: Commit updated log
+      - name: Commit updated logs
         run: |
-          if [ -f short_scalp_dir_log.csv ]; then
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add short_scalp_dir_log.csv
-            git diff --cached --quiet || {
-              git commit -m "Update short_scalp_dir_log.csv"
-              git pull --rebase --autostash
-              git push
-            }
-          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          for f in short_scalp_dir_log.csv long_log.csv; do
+            if [ -f "$f" ]; then git add "$f"; fi
+          done
+          git diff --cached --quiet || {
+            git commit -m "Update scanner logs"
+            git pull --rebase --autostash
+            git push
+          }
