@@ -38,6 +38,7 @@ jobs:
           TELEGRAM_CHANNEL_ID: ${{ secrets.TELEGRAM_CHANNEL_ID }}
           SCALP_LOG: short_scalp_dir_log.csv
           SCALP_UNIVERSE: "0"
+          SCALP_STOCKS: "0"
           SCALP_MAX_PER_SCAN: "0"    # no limit
           SCALP_RETENTION_DAYS: "90"
           LONG_LOG: long_log.csv          # long events, log only
