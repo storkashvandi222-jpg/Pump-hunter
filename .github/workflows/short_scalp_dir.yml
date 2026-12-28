@@ -43,6 +43,7 @@ jobs:
           SCALP_RETENTION_DAYS: "90"
           LONG_LOG: long_log.csv          # long events, log only
           LONG_RETENTION_DAYS: "21"
+          LONG_SEND: "0"             # long signals: log only
         run: python short_scalp_dir.py
 
       - name: Commit updated logs
