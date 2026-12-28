@@ -1,0 +1,37 @@
+BACKTEST 60 days | 4h result after 0.1% fee
+
+== SHORT all
+total                        n=  1730  win= 58.6%  mean= -0.05%  median=  0.48%
+2026-10                      n=    44  win= 63.6%  mean=  0.67%  median=  1.35%
+2026-11                      n=   814  win= 64.6%  mean=  0.20%  median=  0.76%
+2026-12                      n=   872  win= 52.8%  mean= -0.32%  median=  0.14%
+
+== LONG all
+total                        n= 24171  win= 45.4%  mean= -0.32%  median= -0.20%
+2026-10                      n=  1118  win= 39.4%  mean= -0.55%  median= -0.50%
+2026-11                      n= 12647  win= 49.2%  mean= -0.02%  median= -0.04%
+2026-12                      n= 10406  win= 41.4%  mean= -0.67%  median= -0.38%
+
+== LONG A ichi+big body+volume
+total                        n=  1060  win= 43.7%  mean= -0.02%  median= -0.30%
+2026-10                      n=    22  win= 27.3%  mean= -0.85%  median= -0.96%
+2026-11                      n=   560  win= 50.4%  mean=  0.14%  median=  0.01%
+2026-12                      n=   478  win= 36.6%  mean= -0.17%  median= -0.80%
+
+== LONG B arrow+higher low
+total                        n=  1221  win= 50.7%  mean= -0.13%  median=  0.07%
+2026-10                      n=    40  win= 45.0%  mean= -0.34%  median= -0.69%
+2026-11                      n=   473  win= 53.9%  mean= -0.05%  median=  0.34%
+2026-12                      n=   708  win= 48.9%  mean= -0.17%  median= -0.08%
+
+== LONG C good
+total                        n=  1738  win= 44.5%  mean= -0.12%  median= -0.27%
+2026-10                      n=    98  win= 50.0%  mean=  0.08%  median=  0.03%
+2026-11                      n=   889  win= 44.5%  mean= -0.11%  median= -0.27%
+2026-12                      n=   751  win= 43.7%  mean= -0.17%  median= -0.36%
+
+== LONG D arrow+close near low
+total                        n=  2590  win= 50.7%  mean= -0.38%  median=  0.05%
+2026-10                      n=   130  win= 43.8%  mean= -0.66%  median= -0.69%
+2026-11                      n=  1290  win= 61.6%  mean=  0.51%  median=  0.81%
+2026-12                      n=  1170  win= 39.4%  mean= -1.33%  median= -0.58%
