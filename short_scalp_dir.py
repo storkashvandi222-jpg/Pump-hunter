@@ -1,8 +1,7 @@
 """Standalone 1H SHORT_SCALP_DIR scanner (independent from scanner.py).
 Only Logic 2 is kept: red arrow + strong body + close in top 20% + calm previous body.
-Sends direction + nearest bearish order block (no entry/SL/TP).
-Everything else (momentum, BTC, funding, squeeze risk, results up to 24h) is information only:
-none of it filters a signal.
+Sends direction + risk level (size of a possible move against the short), no entry/SL/TP.
+Everything else is information or log only: none of it filters a signal.
 """
 import logging
 import os
@@ -24,14 +23,7 @@ STOCKS_ENABLED = os.getenv("SCALP_STOCKS", "1") == "1"      # OKX stock perpetua
 STOCKS = set()  # filled by universe()
 LIST_TIME = {}  # symbol -> listing time (ms), filled by universe()
 LOG_FILE = os.getenv("SCALP_LOG", "scalp_log.csv")
-LONG_ENABLED = os.getenv("LONG_ENABLED", "1") == "1"        # long events (all are logged)
-LONG_LOG = os.getenv("LONG_LOG", "long_log.csv")
-LONG_RETENTION_DAYS = int(os.getenv("LONG_RETENTION_DAYS", "21"))  # many rows per day
-LONG_WARN_HOURS = float(os.getenv("LONG_WARN_HOURS", "6"))  # warn on a short after a recent good long
-LONG_SEND = os.getenv("LONG_SEND", "1") == "1"               # "good" longs to the BOT only (test), never the channel
-LONG_EVENTS = []   # filled during the scan
-LONG_MARKET = {}   # BTC / breadth of the current scan
-
+BIG_VOLUME = float(os.getenv("SCALP_BIG_VOLUME", "10000000"))  # 24h turnover (USDT) for the 💎 label
 UNIVERSE = int(os.getenv("SCALP_UNIVERSE", "0"))          # 0 = all coins
 MAX_PER_SCAN = int(os.getenv("SCALP_MAX_PER_SCAN", "0"))  # 0 = no limit
 RETENTION_DAYS = int(os.getenv("SCALP_RETENTION_DAYS", "90"))
@@ -50,7 +42,7 @@ COLUMNS = ["time_utc", "candle_ts", "symbol", "signal_price", "price_at_send", "
            "r15m", "r4h", "r24h", "mfe_4h", "mae_4h", "mfe_24h", "mae_24h", "path_4h"]
 COLUMNS += ["oi_chg_4h", "ls_ratio", "breakout_24h", "vol_ratio_20", "squeeze_score", "squeeze_checks"]
 COLUMNS += ["res_price", "res_top", "res_dist_pct", "res_touches", "res_score", "res_strength", "res_source"]
-COLUMNS += ["asset"]
+COLUMNS += ["asset", "risk", "third_signal", "big_volume"]
 # extra analysis columns (log only)
 COLUMNS += ["sup_price", "sup_dist_pct", "sup_touches", "sup_score", "sup_source",
             "chg_3d", "chg_7d", "dist_high7d", "dist_low7d", "ema200_1h_pct", "ema200_4h_pct",
@@ -745,24 +737,27 @@ def send_to(chat_id, text):
     return False
 
 
-def long_warning(symbol, candle_ts, price):
-    """One warning line if this coin was logged as a "good" long in the last LONG_WARN_HOURS.
-    Information only: it never changes or blocks the short signal."""
-    try:
-        if not os.path.exists(LONG_LOG):
-            return ""
-        d = pd.read_csv(LONG_LOG, usecols=["candle_ts", "symbol", "signal_price", "good"])
-        d = d[(d["symbol"] == symbol) & (d["good"] == 1)]
-        d = d[(d["candle_ts"] < candle_ts) & (d["candle_ts"] >= candle_ts - LONG_WARN_HOURS * H1)]
-        if d.empty:
-            return ""
-        row = d.sort_values("candle_ts").iloc[0]  # the first one: where the move started
-        hours = round((candle_ts - row["candle_ts"]) / H1)
-        move = (price / float(row["signal_price"]) - 1) * 100
-        return f"⚠️ <b>Good LONG {hours}h ago</b> at <code>{fmt(float(row['signal_price']))}</code> ({move:+.1f}% since)\n"
-    except Exception as exc:  # a warning must never block a signal
-        log.warning("LONG WARNING %s: %s", symbol, exc)
-        return ""
+def risk_level(atr_pct, chg_24h):
+    """How big a move against the short can be (not its direction). Information only.
+    Share of backtest signals (60 days) that went more than 5% against within 4h: LOW 9, MED 24, HIGH 50."""
+    chg = None if chg_24h == "" or pd.isna(chg_24h) else float(chg_24h)
+    if atr_pct >= 3 or (chg is not None and chg >= 25):
+        return "HIGH"
+    if atr_pct >= 2 or (chg is not None and chg >= 10):
+        return "MED"
+    return "?" if chg is None else "LOW"
+
+
+RISK_TEXT = {"LOW": "🟢 <b>Risk: LOW</b>  (&gt;5% against in 4h: ~9%)",
+             "MED": "🟡 <b>Risk: MEDIUM</b>  (&gt;5% against in 4h: ~24%)",
+             "HIGH": "🔴 <b>Risk: HIGH</b>  (&gt;5% against in 4h: ~50%)",
+             "?": "⚪ <b>Risk: ?</b>"}
+
+
+def signals_last_24h(df, symbol, candle_ts):
+    """How many signals this coin already had in the 24 hours before this one."""
+    ts = pd.to_numeric(df.loc[df["symbol"] == symbol, "candle_ts"], errors="coerce")
+    return int(((ts < candle_ts) & (ts >= candle_ts - 24 * H1)).sum())
 
 
 def send(text):
@@ -814,7 +809,6 @@ def main():
                 return []
             if sym not in STOCKS:  # market breadth stays crypto only
                 moves.append(float(d["close"].iloc[-1]) > float(d["open"].iloc[-1]))
-            long_check(sym, d, turnover)  # log only, cannot affect the short signal
             sig = short_scalp_signal(d)
             if not sig:
                 return []
@@ -833,13 +827,11 @@ def main():
             log.warning("CHECK %s: %s", sym, exc)
             return []
 
-    LONG_MARKET.update(candle_ts=candle_ts, btc_state=state, btc_chg_4h=btc["chg4"], btc_chg_24h=btc["chg24"])
     with ThreadPoolExecutor(max_workers=5) as pool:
         found = [x for hits in pool.map(check, coins) for x in hits]
 
     found = sorted(found, key=lambda x: x["turnover_24h"], reverse=True)[:MAX_PER_SCAN or None]
     log.info("SHORT_SCALP_DIR | checked=%s (stocks=%s) | listed=%s", len(coins), len(STOCKS), len(found))
-    LONG_MARKET["market_up_pct"] = round(100 * sum(moves) / len(moves), 1) if moves else ""
     if not found:
         return
 
@@ -851,38 +843,33 @@ def main():
     utc = time.strftime("%Y-%m-%d %H:%M", time.gmtime(signal_time))
     tehran = time.gmtime(signal_time + 3.5 * 3600)
     market_up = round(100 * sum(moves) / len(moves), 1) if moves else ""
-    LONG_MARKET["market_up_pct"] = market_up
     rows = []
     for x in found:
         name = escape(x["symbol"].replace("-USDT-SWAP", ""))
         price = x["price_at_send"]
         d, sig = x.pop("_d"), x.pop("_sig")
         try:
-            details, stats = signal_details(x["symbol"], d, sig, btc)
+            details, _ = signal_details(x["symbol"], d, sig, btc)
         except Exception as exc:  # information must never block a signal
             log.warning("DETAILS %s: %s", x["symbol"], exc)
-            details, stats = {}, {}
-        low, high = details.get("ob_low", ""), details.get("ob_high", "")
-        if low == "":
-            ob_text = "none" if details else "?"
-        else:
-            where = "inside" if low <= price <= high else f"{(low / price - 1) * 100:+.1f}%"
-            ob_text = f"<code>{fmt(low)}</code> – <code>{fmt(high)}</code> ({where})"
+            details = {}
         chg = details.get("chg_24h", "")
         asset = "Stock" if x["symbol"] in STOCKS else "Crypto"
+        risk = risk_level(x["atr_pct"], chg)
+        third = signals_last_24h(df, x["symbol"], candle_ts) >= 2
+        big = x["turnover_24h"] > BIG_VOLUME
+        flags = ("🔁 <b>3rd+ signal in 24h</b>\n" if third else "") + ("💎 <b>High volume</b>\n" if big else "")
+        details.update(risk=risk, third_signal=int(third), big_volume=int(big))
         delivery = send(
             f"🔻 <b>SHORT</b>  |  <b>#{name}</b>{'  ·  📊 Stock' if asset == 'Stock' else ''}\n"
             f"━━━━━━━━━━━━━━\n"
-            f"{long_warning(x['symbol'], candle_ts, price)}"
+            f"{RISK_TEXT[risk]}\n"
+            f"{flags}"
             f"💰 Signal:  <code>{fmt(x['signal_price'])}</code>\n"
             f"💵 Now:     <code>{fmt(price)}</code> ({(price / x['signal_price'] - 1) * 100:+.1f}%)\n"
-            f"🧱 Bear OB: {ob_text}\n"
+            f"📊 ATR {x['atr_pct']:.1f}%  |  24h {'?' if chg == '' else f'{chg:+.1f}%'}  |  Vol ${x['turnover_24h'] / 1e6:.1f}M\n"
             f"🚧 Resist:  {zone_text(details, price)}\n"
-            f"🕐 Time:    {time.strftime('%H:%M', tehran)} (Tehran)\n\n"
-            f"₿ <b>BTC: {state}</b>\n{dots(btc['tf'])}\n\n"
-            f"⚡ <b>Coin momentum</b>\n{dots(stats)}\n"
-            f"📈 24h: {'?' if chg == '' else f'{chg:+.1f}%'}\n\n"
-            f"{squeeze_text(details)}")
+            f"🕐 Time:    {time.strftime('%H:%M', tehran)} (Tehran)")
         try:
             details.update(previous_signals(df, x["symbol"], candle_ts))
             details["send_delay_min"] = round((time.time() - signal_time) / 60, 1)
@@ -897,211 +884,5 @@ def main():
     save_log(new if df.empty else pd.concat([df, new], ignore_index=True))
 
 
-# ---------------- LONG events (log only) ----------------
-LONG_COLUMNS = ["time_utc", "candle_ts", "symbol", "asset", "signal_price", "good", "why_not",
-                "ichi_bull", "arrow_w3", "arrow_w4", "green_arrow_bars", "higher_low", "range48_pos",
-                "atr_pct", "body_atr", "close_pos", "rvol", "rsi", "chg_4h", "chg_24h", "chg_7d",
-                "ema50_1h_pct", "ema200_1h_pct", "trend4h_up", "turnover_24h", "listing_age_days",
-                "res_low", "res_high", "res_dist_pct", "sup_high", "sup_dist_pct", "zone_bars",
-                "btc_state", "btc_chg_4h", "btc_chg_24h", "market_up_pct", "n_events",
-                "status", "r1h", "r4h", "r24h", "mfe_4h", "mae_4h", "mfe_24h", "mae_24h",
-                "t_mfe_24h_min", "t_mae_24h_min"]
-
-
-def live_green_arrow(close, mult=3.0):
-    """ARROW_LONG for the last candle of `close`, using only what was known then."""
-    src = close[-500:][::-1]
-    if len(src) < 250:
-        return False
-    idx = np.arange(len(src), dtype=float)
-    k = np.exp(-((idx[:, None] - idx[None, :]) ** 2) / (2.0 * 8.0 * 8.0))
-    y = (k @ src) / k.sum(axis=1)
-    sae = float(np.abs(src - y).sum()) / (len(src) - 1) * mult
-    return bool(src[0] < y[0] - sae and src[1] > y[0] - sae)
-
-
-def long_check(sym, d, turnover):
-    """Remember a coin whose last closed 1H candle has an Ichi Bull (3/5) or a live green arrow."""
-    if not LONG_ENABLED or len(d) < 120:
-        return
-    try:
-        fast, slow = superichi_line(d, 3, 1.0), superichi_line(d, 5, 2.0)
-        bull = bool(fast[-2] <= slow[-2] and fast[-1] > slow[-1])
-        close = d["close"].to_numpy(dtype=float)
-        w3, w4 = live_green_arrow(close, 3.0), live_green_arrow(close, 4.0)
-        if bull or w3 or w4:
-            LONG_EVENTS.append({"symbol": sym, "d": d, "turnover": turnover,
-                                "ichi_bull": int(bull), "arrow_w3": int(w3), "arrow_w4": int(w4)})
-    except Exception as exc:
-        log.warning("LONG CHECK %s: %s", sym, exc)
-
-
-def long_features(ev):
-    """Features of one long event and the experimental "good" flag (see why_not)."""
-    d, sym = ev["d"], ev["symbol"]
-    o, h, l, c = (d[k].to_numpy(dtype=float) for k in ("open", "high", "low", "close"))
-    price, candle_ts = float(c[-1]), int(d["ts"].iloc[-1])
-    prev = d["close"].shift(1)
-    tr = pd.concat([d["high"] - d["low"], (d["high"] - prev).abs(), (d["low"] - prev).abs()], axis=1).max(axis=1)
-    atr = float(tr.ewm(alpha=1 / 14, adjust=False).mean().iloc[-1])
-    pct = lambda ref: round((price / float(ref) - 1) * 100, 3)
-    low48, high48 = l[-48:].min(), h[-48:].max()
-    stats = tf_stats(d)
-    h4 = d.groupby(d["ts"] // (4 * H1))["close"].last()
-    row = {k: ev[k] for k in ("symbol", "ichi_bull", "arrow_w3", "arrow_w4")}
-    row.update(
-        asset="Stock" if sym in STOCKS else "Crypto", signal_price=price, turnover_24h=round(ev["turnover"]),
-        higher_low=int(l[-6:].min() > l[-24:-6].min()),
-        range48_pos=round((price - low48) / (high48 - low48), 3) if high48 > low48 else "",
-        atr_pct=round(atr / price * 100, 3),
-        body_atr=round((c[-1] - o[-1]) / atr, 3) if atr > 0 else "",
-        close_pos=round((c[-1] - l[-1]) / (h[-1] - l[-1]), 3) if h[-1] > l[-1] else "",
-        rvol=stats.get("rvol", ""), rsi=stats.get("rsi", ""),
-        chg_4h=pct(c[-5]), chg_24h=pct(c[-25]), chg_7d=pct(c[-169]) if len(c) > 168 else "",
-        ema50_1h_pct=pct(d["close"].ewm(span=50, adjust=False).mean().iloc[-1]),
-        ema200_1h_pct=pct(d["close"].ewm(span=200, adjust=False).mean().iloc[-1]) if len(d) >= 200 else "",
-        trend4h_up=int(h4.iloc[-1] > h4.ewm(span=50, adjust=False).mean().iloc[-1]),
-    )
-    if LIST_TIME.get(sym):
-        row["listing_age_days"] = round((candle_ts - int(LIST_TIME[sym])) / 86_400_000, 1)
-    for back in range(24):
-        if live_green_arrow(c[:len(c) - back], 3.0):
-            row["green_arrow_bars"] = back
-            break
-
-    why = []
-    if not ev["ichi_bull"]:
-        why.append("no_ichi")
-    if not row["higher_low"]:
-        why.append("no_higher_low")
-    if row["range48_pos"] == "" or row["range48_pos"] > 0.5:
-        why.append("high_in_range")
-    if row["atr_pct"] < 0.7:
-        why.append("dead_candles")
-    hist = d
-    if not why:  # long history (old red boxes) only for coins that pass everything else
-        longer = long_history(sym)
-        if longer is not None:
-            hist = longer[longer["ts"] <= candle_ts].reset_index(drop=True)
-    bear, bull_boxes = structure_boxes(hist)
-    res, sup = nearest_zone(bear, price, True), nearest_zone(bull_boxes, price, False)
-    row["zone_bars"] = len(hist)
-    if res:
-        row.update(res_low=res[0], res_high=res[1], res_dist_pct=pct_to(res[0], price))
-        if pct_to(res[0], price) < 2:
-            why.append("no_room")
-    if sup:
-        row.update(sup_high=sup[1], sup_dist_pct=pct_to(sup[1], price))
-    row.update(good=int(not why), why_not="|".join(why))
-    return row
-
-
-def pct_to(level, price):
-    return round((level / price - 1) * 100, 3)
-
-
-def load_long():
-    if not os.path.exists(LONG_LOG):
-        return pd.DataFrame(columns=LONG_COLUMNS)
-    df = pd.read_csv(LONG_LOG)
-    return df.reindex(columns=list(dict.fromkeys(LONG_COLUMNS + list(df.columns)))).astype(object)
-
-
-def update_long_results(df, now_ms):
-    """1h / 4h / 24h results in percent of the signal price; a long wins when r > 0.
-    Candles are requested only when a new horizon is due."""
-    cache = {}
-    for idx, row in df[df["status"] == "pending"].iterrows():
-        entry = int(float(row["candle_ts"])) + H1
-        due = [(name, n) for name, n in (("1h", 4), ("4h", 16), ("24h", 96))
-               if now_ms >= entry + n * M15 and pd.isna(row["r" + name])]
-        if due:
-            sym = row["symbol"]
-            if sym not in cache:
-                cache[sym] = candles(sym, "15m", 300)
-                time.sleep(0.1)
-            data = cache[sym]
-            after = data[data["ts"] >= entry] if data is not None else None
-            if after is not None and len(after) and int(after["ts"].iloc[0]) == entry:
-                base = float(row["signal_price"])
-                for name, n in due:
-                    win = after[after["ts"] < entry + n * M15]
-                    if len(win) < n:
-                        continue
-                    df.at[idx, "r" + name] = pct_to(float(win["close"].iloc[-1]), base)
-                    if name != "1h":
-                        df.at[idx, "mfe_" + name] = max(0.0, pct_to(float(win["high"].max()), base))
-                        df.at[idx, "mae_" + name] = max(0.0, -pct_to(float(win["low"].min()), base))
-                    if name == "24h":
-                        df.at[idx, "t_mfe_24h_min"] = (int(np.argmax(win["high"].to_numpy())) + 1) * 15
-                        df.at[idx, "t_mae_24h_min"] = (int(np.argmin(win["low"].to_numpy())) + 1) * 15
-                        df.at[idx, "status"] = "done"
-        if df.at[idx, "status"] == "pending" and now_ms > entry + 72 * H1:
-            df.at[idx, "status"] = "expired"
-    return df
-
-
-def save_long(df):
-    if not df.empty:
-        cutoff = (time.time() - LONG_RETENTION_DAYS * 86400) * 1000
-        df = df[pd.to_numeric(df["candle_ts"], errors="coerce") >= cutoff]
-    os.makedirs(os.path.dirname(LONG_LOG) or ".", exist_ok=True)
-    df.to_csv(LONG_LOG + ".tmp", index=False)
-    os.replace(LONG_LOG + ".tmp", LONG_LOG)
-
-
-def send_long(rows, candle_ts):
-    """Test messages for the "good" longs of this candle. Bot only (TELEGRAM_CHAT_ID), never the channel."""
-    good = [r for r in rows if r["good"] == 1]
-    if not (LONG_SEND and good and TOKEN and CHAT_ID):
-        return
-    tehran = time.strftime("%H:%M", time.gmtime((candle_ts + H1) / 1000 + 3.5 * 3600))
-    last = {t.get("instId"): float(t.get("last") or 0) for t in get("/api/v5/market/tickers", {"instType": "SWAP"}) or []}
-    for r in sorted(good, key=lambda x: x["turnover_24h"], reverse=True):
-        signal = float(r["signal_price"])
-        price = last.get(r["symbol"]) or signal
-        resist = (f"<code>{fmt(r['res_low'])}</code> ({r['res_dist_pct']:+.1f}%)" if r.get("res_low") else "none")
-        chg = r.get("chg_24h", "")
-        sent = send_to(CHAT_ID,
-                       f"🟢 <b>LONG (test)</b>  |  <b>#{escape(r['symbol'].replace('-USDT-SWAP', ''))}</b>\n"
-                       f"━━━━━━━━━━━━━━\n"
-                       f"💰 Signal:  <code>{fmt(signal)}</code>\n"
-                       f"💵 Now:     <code>{fmt(price)}</code> ({(price / signal - 1) * 100:+.1f}%)\n"
-                       f"🚧 Resist:  {resist}\n"
-                       f"📈 24h: {'?' if chg == '' else f'{chg:+.1f}%'}\n"
-                       f"🕐 Time:    {tehran} (Tehran)")
-        if not sent:
-            log.warning("LONG SEND %s failed", r["symbol"])
-        time.sleep(1.1)
-
-
-def long_step():
-    """Runs after the short signals are sent and saved. Only "good" longs go to Telegram (bot only)."""
-    df = update_long_results(load_long(), int(time.time() * 1000))
-    rows = []
-    candle_ts = LONG_MARKET.get("candle_ts")
-    if candle_ts and LONG_EVENTS and not (pd.to_numeric(df["candle_ts"], errors="coerce") == candle_ts).any():
-        signal_time = (candle_ts + H1) / 1000
-        utc = time.strftime("%Y-%m-%d %H:%M", time.gmtime(signal_time))
-        market = {k: ("" if v is None else v) for k, v in LONG_MARKET.items() if k != "candle_ts"}
-        for ev in LONG_EVENTS:
-            try:
-                rows.append(dict(long_features(ev), **market, time_utc=utc, candle_ts=candle_ts,
-                                 n_events=len(LONG_EVENTS), status="pending"))
-            except Exception as exc:
-                log.warning("LONG %s: %s", ev["symbol"], exc)
-        if rows:
-            new = pd.DataFrame(rows).reindex(columns=list(df.columns)).astype(object)
-            df = new if df.empty else pd.concat([df, new], ignore_index=True)
-            log.info("LONG | events=%s | good=%s", len(rows), sum(r["good"] for r in rows))
-    save_long(df)  # the log is written first, so a send problem never loses data
-    send_long(rows, candle_ts)
-
-
 if __name__ == "__main__":
     main()
-    if LONG_ENABLED:
-        try:
-            long_step()
-        except Exception as exc:  # the long log must never fail the run (the short log still gets committed)
-            log.warning("LONG STEP: %s", exc)
