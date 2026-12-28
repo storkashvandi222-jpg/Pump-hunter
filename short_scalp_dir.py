@@ -24,9 +24,11 @@ STOCKS_ENABLED = os.getenv("SCALP_STOCKS", "1") == "1"      # OKX stock perpetua
 STOCKS = set()  # filled by universe()
 LIST_TIME = {}  # symbol -> listing time (ms), filled by universe()
 LOG_FILE = os.getenv("SCALP_LOG", "scalp_log.csv")
-LONG_ENABLED = os.getenv("LONG_ENABLED", "1") == "1"        # long events: LOG ONLY, never sent to Telegram
+LONG_ENABLED = os.getenv("LONG_ENABLED", "1") == "1"        # long events (all are logged)
 LONG_LOG = os.getenv("LONG_LOG", "long_log.csv")
 LONG_RETENTION_DAYS = int(os.getenv("LONG_RETENTION_DAYS", "21"))  # many rows per day
+LONG_WARN_HOURS = float(os.getenv("LONG_WARN_HOURS", "6"))  # warn on a short after a recent good long
+LONG_SEND = os.getenv("LONG_SEND", "1") == "1"               # "good" longs to the BOT only (test), never the channel
 LONG_EVENTS = []   # filled during the scan
 LONG_MARKET = {}   # BTC / breadth of the current scan
 
@@ -743,6 +745,26 @@ def send_to(chat_id, text):
     return False
 
 
+def long_warning(symbol, candle_ts, price):
+    """One warning line if this coin was logged as a "good" long in the last LONG_WARN_HOURS.
+    Information only: it never changes or blocks the short signal."""
+    try:
+        if not os.path.exists(LONG_LOG):
+            return ""
+        d = pd.read_csv(LONG_LOG, usecols=["candle_ts", "symbol", "signal_price", "good"])
+        d = d[(d["symbol"] == symbol) & (d["good"] == 1)]
+        d = d[(d["candle_ts"] < candle_ts) & (d["candle_ts"] >= candle_ts - LONG_WARN_HOURS * H1)]
+        if d.empty:
+            return ""
+        row = d.sort_values("candle_ts").iloc[0]  # the first one: where the move started
+        hours = round((candle_ts - row["candle_ts"]) / H1)
+        move = (price / float(row["signal_price"]) - 1) * 100
+        return f"⚠️ <b>Good LONG {hours}h ago</b> at <code>{fmt(float(row['signal_price']))}</code> ({move:+.1f}% since)\n"
+    except Exception as exc:  # a warning must never block a signal
+        log.warning("LONG WARNING %s: %s", symbol, exc)
+        return ""
+
+
 def send(text):
     """Send to the bot chat and the private channel. Returns "sent", "partial" or "failed"."""
     chats = [(name, chat) for name, chat in (("bot", CHAT_ID), ("channel", CHANNEL_ID)) if chat]
@@ -851,6 +873,7 @@ def main():
         delivery = send(
             f"🔻 <b>SHORT</b>  |  <b>#{name}</b>{'  ·  📊 Stock' if asset == 'Stock' else ''}\n"
             f"━━━━━━━━━━━━━━\n"
+            f"{long_warning(x['symbol'], candle_ts, price)}"
             f"💰 Signal:  <code>{fmt(x['signal_price'])}</code>\n"
             f"💵 Now:     <code>{fmt(price)}</code> ({(price / x['signal_price'] - 1) * 100:+.1f}%)\n"
             f"🧱 Bear OB: {ob_text}\n"
@@ -1027,15 +1050,40 @@ def save_long(df):
     os.replace(LONG_LOG + ".tmp", LONG_LOG)
 
 
+def send_long(rows, candle_ts):
+    """Test messages for the "good" longs of this candle. Bot only (TELEGRAM_CHAT_ID), never the channel."""
+    good = [r for r in rows if r["good"] == 1]
+    if not (LONG_SEND and good and TOKEN and CHAT_ID):
+        return
+    tehran = time.strftime("%H:%M", time.gmtime((candle_ts + H1) / 1000 + 3.5 * 3600))
+    last = {t.get("instId"): float(t.get("last") or 0) for t in get("/api/v5/market/tickers", {"instType": "SWAP"}) or []}
+    for r in sorted(good, key=lambda x: x["turnover_24h"], reverse=True):
+        signal = float(r["signal_price"])
+        price = last.get(r["symbol"]) or signal
+        resist = (f"<code>{fmt(r['res_low'])}</code> ({r['res_dist_pct']:+.1f}%)" if r.get("res_low") else "none")
+        chg = r.get("chg_24h", "")
+        sent = send_to(CHAT_ID,
+                       f"🟢 <b>LONG (test)</b>  |  <b>#{escape(r['symbol'].replace('-USDT-SWAP', ''))}</b>\n"
+                       f"━━━━━━━━━━━━━━\n"
+                       f"💰 Signal:  <code>{fmt(signal)}</code>\n"
+                       f"💵 Now:     <code>{fmt(price)}</code> ({(price / signal - 1) * 100:+.1f}%)\n"
+                       f"🚧 Resist:  {resist}\n"
+                       f"📈 24h: {'?' if chg == '' else f'{chg:+.1f}%'}\n"
+                       f"🕐 Time:    {tehran} (Tehran)")
+        if not sent:
+            log.warning("LONG SEND %s failed", r["symbol"])
+        time.sleep(1.1)
+
+
 def long_step():
-    """Runs after the short signals are sent and saved. Nothing here goes to Telegram."""
+    """Runs after the short signals are sent and saved. Only "good" longs go to Telegram (bot only)."""
     df = update_long_results(load_long(), int(time.time() * 1000))
+    rows = []
     candle_ts = LONG_MARKET.get("candle_ts")
     if candle_ts and LONG_EVENTS and not (pd.to_numeric(df["candle_ts"], errors="coerce") == candle_ts).any():
         signal_time = (candle_ts + H1) / 1000
         utc = time.strftime("%Y-%m-%d %H:%M", time.gmtime(signal_time))
         market = {k: ("" if v is None else v) for k, v in LONG_MARKET.items() if k != "candle_ts"}
-        rows = []
         for ev in LONG_EVENTS:
             try:
                 rows.append(dict(long_features(ev), **market, time_utc=utc, candle_ts=candle_ts,
@@ -1045,8 +1093,9 @@ def long_step():
         if rows:
             new = pd.DataFrame(rows).reindex(columns=list(df.columns)).astype(object)
             df = new if df.empty else pd.concat([df, new], ignore_index=True)
-            log.info("LONG (log only) | events=%s | good=%s", len(rows), sum(r["good"] for r in rows))
-    save_long(df)
+            log.info("LONG | events=%s | good=%s", len(rows), sum(r["good"] for r in rows))
+    save_long(df)  # the log is written first, so a send problem never loses data
+    send_long(rows, candle_ts)
 
 
 if __name__ == "__main__":
