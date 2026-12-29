@@ -1,7 +1,8 @@
-"""Standalone 1H SHORT_SCALP_DIR scanner — BOT-ONLY delivery with confidence scoring.
+"""Standalone 1H SHORT_SCALP_DIR scanner — CRYPTO ONLY, BOT-ONLY delivery with confidence scoring.
 
 Only direction is signaled (no entry, no SL, no TP).
 VETO signals are logged but not sent. MIN_CONFIDENCE controls the lowest score to send.
+Only crypto perpetuals (USDT-margined SWAPs) are scanned — stock perpetuals are excluded.
 Everything else is information or log only.
 """
 import logging
@@ -19,8 +20,6 @@ H1 = 3_600_000
 M15 = 900_000
 TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "").strip()
-STOCKS_ENABLED = os.getenv("SCALP_STOCKS", "1") == "1"
-STOCKS = set()
 LIST_TIME = {}
 LOG_FILE = os.getenv("SCALP_LOG", "scalp_log.csv")
 BIG_VOLUME = float(os.getenv("SCALP_BIG_VOLUME", "10000000"))
@@ -48,7 +47,7 @@ COLUMNS += [
     "res_last_reaction_atr", "res_avg_rejection_rvol", "res_freshness_bars",
     "res_independent_sources", "res_htf_confirm", "res_volume_confirm",
 ]
-COLUMNS += ["asset", "risk", "third_signal", "big_volume", "confidence", "confidence_label", "confidence_reasons"]
+COLUMNS += ["risk", "third_signal", "big_volume", "confidence", "confidence_label", "confidence_reasons"]
 COLUMNS += ["sup_price", "sup_dist_pct", "sup_touches", "sup_score", "sup_source",
             "chg_3d", "chg_7d", "dist_high7d", "dist_low7d", "ema200_1h_pct", "ema200_4h_pct",
             "oi_chg_1h", "taker_buy_sell", "listing_age_days", "prev_signals_7d", "hours_since_prev",
@@ -115,23 +114,23 @@ def candles(symbol, bar="1H", limit=100):
 
 
 def universe():
-    crypto, stocks = set(), set()
+    """Only crypto USDT-margined SWAPs. Stock perpetuals (category 3) and
+    indices/ETFs/metals (categories 4, 5, 6) are excluded."""
+    crypto = set()
     for i in get("/api/v5/public/instruments", {"instType": "SWAP"}):
         if i.get("settleCcy") != "USDT" or i.get("state") != "live":
             continue
         category = str(i.get("instCategory", "") or "")
-        if category == "3":
-            stocks.add(i["instId"])
-        elif category not in ("4", "5", "6") and i["instId"].split("-")[0] not in EXCLUDED:
-            crypto.add(i["instId"])
+        if category == "3" or category in ("4", "5", "6"):
+            continue
+        if i["instId"].split("-")[0] in EXCLUDED:
+            continue
+        crypto.add(i["instId"])
         LIST_TIME[i["instId"]] = i.get("listTime", "")
-    STOCKS.clear()
-    STOCKS.update(stocks if STOCKS_ENABLED else ())
-    live = crypto | STOCKS
     out = []
     for t in get("/api/v5/market/tickers", {"instType": "SWAP"}):
         sym = t.get("instId", "")
-        if sym not in live or not sym.endswith("-USDT-SWAP"):
+        if sym not in crypto or not sym.endswith("-USDT-SWAP"):
             continue
         price, vol = float(t.get("last") or 0), float(t.get("volCcy24h") or 0)
         if price > 0:
@@ -1035,8 +1034,7 @@ def main():
             d = candles(sym, "1H", 300)
             if d is None or len(d) < 30 or int(d["ts"].iloc[-1]) != candle_ts:
                 return []
-            if sym not in STOCKS:
-                moves.append(float(d["close"].iloc[-1]) > float(d["open"].iloc[-1]))
+            moves.append(float(d["close"].iloc[-1]) > float(d["open"].iloc[-1]))
             sig = short_scalp_signal(d)
             if not sig:
                 return []
@@ -1059,7 +1057,7 @@ def main():
         found = [x for hits in pool.map(check, coins) for x in hits]
 
     found = sorted(found, key=lambda x: x["turnover_24h"], reverse=True)[:MAX_PER_SCAN or None]
-    log.info("SHORT_SCALP_DIR | checked=%s (stocks=%s) | listed=%s", len(coins), len(STOCKS), len(found))
+    log.info("SHORT_SCALP_DIR | checked=%s | listed=%s", len(coins), len(found))
     if not found:
         return
 
@@ -1082,7 +1080,6 @@ def main():
             log.warning("DETAILS %s: %s", x["symbol"], exc)
             details = {}
         chg = details.get("chg_24h", "")
-        asset = "Stock" if x["symbol"] in STOCKS else "Crypto"
         risk = risk_level(x["atr_pct"], chg)
         third = signals_last_24h(df, x["symbol"], candle_ts) >= 2
         big = x["turnover_24h"] > BIG_VOLUME
@@ -1112,7 +1109,7 @@ def main():
             if conf_reasons and conf_reasons != "neutral":
                 conf_block += f"\n<i>{escape(conf_reasons)}</i>"
             delivery = send(
-                f"🔻 <b>SHORT</b>  |  <b>#{name}</b>{'  ·  📊 Stock' if asset == 'Stock' else ''}\n"
+                f"🔻 <b>SHORT</b>  |  <b>#{name}</b>\n"
                 f"━━━━━━━━━━━━━━\n"
                 f"{conf_block}\n"
                 f"{RISK_TEXT[risk]}\n"
@@ -1128,7 +1125,7 @@ def main():
             details["send_delay_min"] = round((time.time() - signal_time) / 60, 1)
         except Exception as exc:
             log.warning("CONTEXT history %s: %s", x["symbol"], exc)
-        rows.append(dict(x, **details, delivery=delivery, asset=asset, time_utc=utc, candle_ts=candle_ts,
+        rows.append(dict(x, **details, delivery=delivery, time_utc=utc, candle_ts=candle_ts,
                          btc_state=state, status="pending", hour_tehran=tehran.tm_hour,
                          weekday=time.strftime("%a", tehran), market_up_pct=market_up, n_signals=len(found)))
         time.sleep(1.1)
