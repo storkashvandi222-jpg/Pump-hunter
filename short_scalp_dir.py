@@ -55,6 +55,8 @@ COLUMNS += ["zone_res_low", "zone_res_high", "zone_res_dist_pct", "zone_sup_low"
 COLUMNS += ["ch_slope_atr", "ch_width_pct", "reg48_slope_atr", "reg48_pos", "reg168_slope_atr", "reg168_pos",
             "sq_hist_count", "sq_hist_max_pct", "sq_hist_hours_since", "sq_hist_bars"]
 SQUEEZE_RISE = 10.0  # percent within 4 candles = one past squeeze-like spike
+COLUMNS += ["res_flag", "entry_limit", "stop_price"]
+STOP_PCT = 5.0  # stop: this far above the higher of the signal price and the resistance (limit entry level)
 TFS = ("15m", "1H", "4H")
 TF_FIELDS = ("chg1", "chg4", "rsi", "rvol", "ema50_up")
 COLUMNS += [f"{who}_{tf.lower()}_{f}" for who in ("coin", "btc") for tf in TFS for f in TF_FIELDS]
@@ -392,6 +394,21 @@ def zone_text(details, price):
     else:
         where = "broken"
     return f"<code>{fmt(low)}</code> – <code>{fmt(high)}</code> ({where})"
+
+
+def trade_plan(details, price):
+    """Resistance label, limit entry and stop for the message. Uses the indicator box. Never filters a signal."""
+    flag, limit = "", ""
+    low = details.get("zone_res_low", "")
+    if details.get("zone_bars", "") != "":
+        if low == "":
+            flag = "none"
+        elif low <= price * 1.01:  # inside the box, or at most 1% under it
+            flag = "on"
+        if low != "" and price < low <= price * 1.03:
+            limit = low
+    stop = (price if limit == "" else limit) * (1 + STOP_PCT / 100)
+    return {"res_flag": flag, "entry_limit": limit, "stop_price": float(f"{stop:.8g}")}
 
 
 def swing_lows(df, side=3):
@@ -920,7 +937,10 @@ def main():
         third = signals_last_24h(df, x["symbol"], candle_ts) >= 2
         big = x["turnover_24h"] > BIG_VOLUME
         flags = ("🔁 <b>3rd+ signal in 24h</b>\n" if third else "") + ("💎 <b>High volume</b>\n" if big else "")
-        details.update(risk=risk, third_signal=int(third), big_volume=int(big))
+        plan = trade_plan(details, x["signal_price"])
+        flags = {"on": "🧱 <b>On resistance</b>\n", "none": "⚠️ <b>No resistance above</b>\n"}.get(plan["res_flag"], "") + flags
+        entry = "now" if plan["entry_limit"] == "" else f"now  or  limit <code>{fmt(plan['entry_limit'])}</code>"
+        details.update(risk=risk, third_signal=int(third), big_volume=int(big), **plan)
         delivery = send(
             f"🔻 <b>SHORT</b>  |  <b>#{name}</b>{'  ·  📊 Stock' if asset == 'Stock' else ''}\n"
             f"━━━━━━━━━━━━━━\n"
@@ -930,6 +950,8 @@ def main():
             f"💵 Now:     <code>{fmt(price)}</code> ({(price / x['signal_price'] - 1) * 100:+.1f}%)\n"
             f"📊 ATR {x['atr_pct']:.1f}%  |  24h {'?' if chg == '' else f'{chg:+.1f}%'}  |  Vol ${x['turnover_24h'] / 1e6:.1f}M\n"
             f"🚧 Resist:  {zone_text(details, price)}\n"
+            f"📍 Entry:   {entry}\n"
+            f"🛑 Stop:    <code>{fmt(plan['stop_price'])}</code>\n"
             f"🕐 Time:    {time.strftime('%H:%M', tehran)} (Tehran)")
         try:
             details.update(previous_signals(df, x["symbol"], candle_ts))
