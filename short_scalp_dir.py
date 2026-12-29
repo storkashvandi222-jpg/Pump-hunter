@@ -42,6 +42,18 @@ COLUMNS = ["time_utc", "candle_ts", "symbol", "signal_price", "price_at_send", "
            "r15m", "r4h", "r24h", "mfe_4h", "mae_4h", "mfe_24h", "mae_24h", "path_4h"]
 COLUMNS += ["oi_chg_4h", "ls_ratio", "breakout_24h", "vol_ratio_20", "squeeze_score", "squeeze_checks"]
 COLUMNS += ["res_price", "res_top", "res_dist_pct", "res_touches", "res_score", "res_strength", "res_source"]
+COLUMNS += [
+    "res_quality_score",
+    "res_status",
+    "res_rejections",
+    "res_avg_reaction_atr",
+    "res_last_reaction_atr",
+    "res_avg_rejection_rvol",
+    "res_freshness_bars",
+    "res_independent_sources",
+    "res_htf_confirm",
+    "res_volume_confirm",
+]
 COLUMNS += ["asset", "risk", "third_signal", "big_volume"]
 # extra analysis columns (log only)
 COLUMNS += ["sup_price", "sup_dist_pct", "sup_touches", "sup_score", "sup_source",
@@ -59,6 +71,9 @@ COLUMNS += ["res_flag", "entry_limit", "stop_price"]
 STOP_PCT = 5.0  # stop: this far above the higher of the signal price and the resistance (limit entry level)
 WIDE_ZONE_PCT = 10.0   # a box taller than this is not a clear resistance level
 BIG_SPIKE_PCT = 20.0   # warn when the coin already jumped this much within 4 candles
+COLUMNS += ["res_valid", "res_broken_low", "res_broken_top"]
+RES_REACTION_ATR = 1.0  # a rejection: price drops at least this far below the zone within 4 candles
+RES_MAX_DIST = 0.10     # resistance is searched up to this far above (and, when broken, below) the price
 TFS = ("15m", "1H", "4H")
 TF_FIELDS = ("chg1", "chg4", "rsi", "rvol", "ema50_up")
 COLUMNS += [f"{who}_{tf.lower()}_{f}" for who in ("coin", "btc") for tf in TFS for f in TF_FIELDS]
@@ -191,16 +206,117 @@ def swing_highs(df, side=3):
             if h[i] > h[i - side:i].max() and h[i] >= h[i + 1:i + side + 1].max() and not (c[i + 1:] > h[i]).any()]
 
 
-def important_resistance(d1, d4, daily):
-    """Nearest important resistance above the signal close. Information only.
+def resistance_quality(d1, low, top, source_names, levels=()):
+    """Reaction of price to a resistance zone on the 1H candles. Information only, not a win probability.
 
-    Sources within 0.5 ATR(1H) of each other form one zone. score = weight of the biggest source
-    + extra touches + 1 if different sources agree. A lone 1H swing high (score 1) is ignored.
+    Contacts are grouped into visits: a new visit starts only after price left the zone by 1 ATR.
+    The visit that built the level (the first candle whose high is one of `levels`) is not a rejection,
+    and a visit still within the last 4 candles is not judged yet.
     """
+    empty = {"res_quality_score": "", "res_status": "UNCONFIRMED", "res_rejections": 0,
+             "res_avg_reaction_atr": "", "res_last_reaction_atr": "", "res_avg_rejection_rvol": "",
+             "res_freshness_bars": "", "res_independent_sources": 0, "res_htf_confirm": 0, "res_volume_confirm": 0}
+    if d1 is None or len(d1) < 20:
+        return empty
+    h, l, c, v = (d1[k].to_numpy(dtype=float) for k in ("high", "low", "close", "vol"))
+    prev = np.r_[c[0], c[:-1]]
+    tr = np.maximum(h - l, np.maximum(np.abs(h - prev), np.abs(l - prev)))
+    atr = pd.Series(tr).ewm(alpha=1 / 14, adjust=False).mean().to_numpy()
+    if not np.isfinite(atr[-1]) or atr[-1] <= 0:
+        return empty
+
+    visits = []  # [first contact, last contact]
+    for i in range(3, len(d1)):
+        tolerance = max(atr[i] * 0.25, low * 0.001)
+        if not (h[i] >= low - tolerance and l[i] <= top + tolerance):
+            continue
+        between = l[visits[-1][1] + 1:i] if visits else None  # candles strictly between two contacts
+        if visits and (not between.size or between.min() > low - RES_REACTION_ATR * atr[i]):
+            visits[-1][1] = i
+        else:
+            visits.append([i, i])
+
+    built = [i for i in range(len(d1)) if any(abs(h[i] - x) <= x * 1e-9 for x in levels)]
+    if built:
+        visits = [x for x in visits if not x[0] <= built[0] <= x[1]]
+
+    events = []
+    for first, last in visits:
+        if last >= len(d1) - 4 or c[first:last + 1].max() > top:  # not judged yet, or price went through
+            continue
+        a = atr[last]
+        reaction = (low - l[last + 1:last + 5].min()) / a
+        if not (reaction >= RES_REACTION_ATR and c[last + 1:last + 5].min() < low):
+            continue
+        peak = first + int(np.argmax(h[first:last + 1]))
+        base_vol = float(np.mean(v[max(0, peak - 20):peak])) if peak else 0.0
+        events.append((last, float(reaction), float(v[peak] / base_vol) if base_vol > 0 else np.nan))
+
+    sources = list(dict.fromkeys(source_names))
+    htf = int(any(x in sources for x in ("4H high", "4H OB", "1D OB", "Prev day high", "7d high")))
+    out = dict(empty, res_rejections=len(events), res_independent_sources=len(sources), res_htf_confirm=htf)
+    score = min(15, max(0, (len(sources) - 1) * 7.5)) + 15 * htf + min(20, len(events) * 7)
+    status = "UNCONFIRMED"
+    if events:
+        reactions = [x[1] for x in events]
+        volumes = [x[2] for x in events if np.isfinite(x[2])]
+        avg = float(np.mean(reactions))
+        freshness = len(d1) - 5 - events[-1][0]
+        score += min(25, avg * 10) + max(0, 10 - freshness / 6)
+        out.update(res_avg_reaction_atr=round(avg, 3), res_last_reaction_atr=round(reactions[-1], 3),
+                   res_freshness_bars=freshness)
+        if volumes:
+            rvol = float(np.mean(volumes))
+            score += min(15, max(0, (rvol - 0.8) * 10))
+            out.update(res_avg_rejection_rvol=round(rvol, 2), res_volume_confirm=int(rvol >= 1.2))
+        status = "WEAKENING" if len(events) >= 2 and reactions[-1] < avg * 0.60 else "ACTIVE"
+    out.update(res_status=status, res_quality_score=max(0, min(100, int(round(score)))))
+    return out
+
+def pivot_highs(df, side=3):
+    """All swing highs, broken ones included."""
+    if df is None or len(df) < 2 * side + 1:
+        return []
+    h = df["high"].to_numpy(dtype=float)
+    return [float(h[i]) for i in range(side, len(df) - side)
+            if h[i] > h[i - side:i].max() and h[i] >= h[i + 1:i + side + 1].max()]
+
+
+def cluster(items, atr):
+    """(low, high, weight, name) items closer than 0.5 ATR form one zone."""
+    zones = []
+    for item in sorted(items):
+        if zones and item[0] - zones[-1][0][0] <= 0.5 * atr:
+            zones[-1].append(item)
+        else:
+            zones.append([item])
+    return zones
+
+
+def judge_zone(d1, zone):
+    """Validity and reaction of one zone. Valid: 2+ separate rejections, or a daily / weekly level."""
+    names = [x[3] for x in zone]
+    sources = list(dict.fromkeys(x[3] for x in sorted(zone, key=lambda x: -x[2])))
+    low, top = min(x[0] for x in zone), max(x[1] for x in zone)
+    touches = max(1, names.count("1H high"), names.count("4H high"))
+    score = max(x[2] for x in zone) + touches - 1 + int(len(sources) > 1)
+    quality = resistance_quality(d1, low, top, sources, [x[1] for x in zone])
+    major = any(x in sources for x in ("Prev day high", "7d high", "1D OB"))
+    valid = int(quality["res_rejections"] >= 2 or major)
+    return {"low": low, "top": top, "touches": touches, "score": int(score),
+            "strength": "Strong" if score >= 4 else "Medium", "source": " + ".join(sources[:3]),
+            "valid": valid, **quality}
+
+
+def important_resistance(d1, d4, daily):
+    """Most credible resistance above the signal close, up to RES_MAX_DIST. Information only.
+    If no zone is valid, the best unconfirmed one is returned with valid = 0 (for the log)."""
     price = float(d1["close"].iloc[-1])
     prev = d1["close"].shift(1)
     tr = pd.concat([d1["high"] - d1["low"], (d1["high"] - prev).abs(), (d1["low"] - prev).abs()], axis=1).max(axis=1)
     atr = float(tr.ewm(alpha=1 / 14, adjust=False).mean().iloc[-1])
+    if atr <= 0:
+        return None
     items = [(v, v, 1, "1H high") for v in swing_highs(d1)] + [(v, v, 2, "4H high") for v in swing_highs(d4)]
     if daily is not None and len(daily):
         items.append((float(daily["high"].iloc[-1]),) * 2 + (2, "Prev day high"))
@@ -210,37 +326,87 @@ def important_resistance(d1, d4, daily):
         ob = bearish_order_block(df) if df is not None and len(df) > 12 else None
         if ob:
             items.append((ob[0], ob[1], weight, name))
-    items = sorted(x for x in items if x[1] > price)  # (low, high, weight, name)
-    zones = []
-    for item in items:
-        if zones and item[0] - zones[-1][0][0] <= 0.5 * atr:
-            zones[-1].append(item)
-        else:
-            zones.append([item])
-    for zone in zones:
-        names = [x[3] for x in zone]
-        touches = max(1, names.count("1H high"), names.count("4H high"))  # same peak is not counted twice
-        score = max(x[2] for x in zone) + touches - 1 + (len(set(names)) > 1)
-        if score >= 2:
-            sources = [x[3] for x in sorted(zone, key=lambda x: -x[2])]
-            return {"low": zone[0][0], "top": max(x[1] for x in zone), "touches": touches, "score": int(score),
-                    "strength": "Strong" if score >= 4 else "Medium",
-                    "source": " + ".join(list(dict.fromkeys(sources))[:2])}
-    return None
+    items = [x for x in items if x[1] > price and x[0] <= price * (1 + RES_MAX_DIST)]
+    zones = [judge_zone(d1, z) for z in cluster(items, atr)]
+    if not zones:
+        return None
+    return max(zones, key=lambda z: (z["valid"], z["res_quality_score"] or 0, z["score"], -z["low"]))
 
+
+def broken_resistance(d1, d4, daily):
+    """A valid zone just below the price that the last two 1H closes broke (within 24 candles). Information only."""
+    c = d1["close"].to_numpy(dtype=float)
+    if len(c) < 30:
+        return None
+    price = float(c[-1])
+    prev = d1["close"].shift(1)
+    tr = pd.concat([d1["high"] - d1["low"], (d1["high"] - prev).abs(), (d1["low"] - prev).abs()], axis=1).max(axis=1)
+    atr = float(tr.ewm(alpha=1 / 14, adjust=False).mean().iloc[-1])
+    if atr <= 0:
+        return None
+    items = [(v, v, 1, "1H high") for v in pivot_highs(d1)] + [(v, v, 2, "4H high") for v in pivot_highs(d4)]
+    if daily is not None and len(daily):
+        items.append((float(daily["high"].iloc[-1]),) * 2 + (2, "Prev day high"))
+        if len(daily) >= 7:
+            items.append((float(daily["high"].iloc[-7:].max()),) * 2 + (3, "7d high"))
+    items = [x for x in items if price * (1 - RES_MAX_DIST) <= x[1] < price]
+    found = []
+    for zone in cluster(items, atr):
+        top = max(x[1] for x in zone)
+        if c[-1] > top and c[-2] > top and c[-26:-2].min() <= top:
+            z = judge_zone(d1, zone)
+            if z["valid"]:
+                found.append(z)
+    return max(found, key=lambda z: z["top"]) if found else None
 
 def resistance_info(symbol, d, d4):
     daily = candles(symbol, "1Dutc", 100)
-    if daily is not None:  # a day that contains the signal candle would report its own wick as resistance
-        daily = daily[daily["ts"] + 24 * H1 <= int(d["ts"].iloc[-1])].reset_index(drop=True)
-    res = important_resistance(d, d4, daily)
-    if not res:
-        return {"res_strength": "none"}
-    return {"res_price": res["low"], "res_top": res["top"],
-            "res_dist_pct": round((res["low"] / float(d["close"].iloc[-1]) - 1) * 100, 3),
-            "res_touches": res["touches"], "res_score": res["score"],
-            "res_strength": res["strength"], "res_source": res["source"]}
 
+    if daily is not None:
+        daily = daily[
+            daily["ts"] + 24 * H1 <= int(d["ts"].iloc[-1])
+        ].reset_index(drop=True)
+
+    res = important_resistance(d, d4, daily)
+    broken = broken_resistance(d, d4, daily)
+    gone = {"res_broken_low": broken["low"], "res_broken_top": broken["top"]} if broken else {}
+
+    if not res:
+        return {
+            "res_strength": "none",
+            "res_status": "BROKEN" if broken else "NONE",
+            "res_quality_score": "",
+            "res_rejections": 0,
+            "res_valid": 0,
+            **gone,
+        }
+
+    price = float(d["close"].iloc[-1])
+
+    return {
+        **gone,
+        "res_valid": res["valid"],
+        "res_price": res["low"],
+        "res_top": res["top"],
+        "res_dist_pct": round(
+            (res["low"] / price - 1) * 100, 3
+        ),
+        "res_touches": res["touches"],
+        "res_score": res["score"],
+        "res_strength": res["strength"],
+        "res_source": res["source"],
+
+        "res_quality_score": res["res_quality_score"],
+        "res_status": res["res_status"],
+        "res_rejections": res["res_rejections"],
+        "res_avg_reaction_atr": res["res_avg_reaction_atr"],
+        "res_last_reaction_atr": res["res_last_reaction_atr"],
+        "res_avg_rejection_rvol": res["res_avg_rejection_rvol"],
+        "res_freshness_bars": res["res_freshness_bars"],
+        "res_independent_sources": res["res_independent_sources"],
+        "res_htf_confirm": res["res_htf_confirm"],
+        "res_volume_confirm": res["res_volume_confirm"],
+    }
 
 def long_history(symbol, pages=5):
     """Up to 1500 closed 1H candles (OKX keeps 1440 on this endpoint)."""
@@ -384,19 +550,24 @@ def zone_info(symbol, d):
 
 
 def zone_text(details, price):
-    if details.get("zone_bars", "") == "":
+    """Resistance and status lines of the message."""
+    if "res_status" not in details:
         return "?"
-    low, high = details.get("zone_res_low", ""), details.get("zone_res_high", "")
-    if low == "":
-        return "none"
-    if price < low:
-        where = f"{(low / price - 1) * 100:+.1f}%"
-    elif price <= high:
-        where = f"inside, top {(high / price - 1) * 100:+.1f}%"
-    else:
-        where = "broken"
-    return f"<code>{fmt(low)}</code> – <code>{fmt(high)}</code> ({where})"
-
+    if details.get("res_valid"):
+        low, high = float(details["res_price"]), float(details["res_top"])
+        if price < low:
+            where = f"{(low / price - 1) * 100:+.1f}%"
+        elif price <= high:
+            where = "inside"
+        else:
+            where = "price above it"
+        n = details.get("res_rejections", 0)
+        return (f"<code>{fmt(low)}</code> – <code>{fmt(high)}</code> ({where})\n"
+                f"Status:   <b>{details['res_status']}</b>  |  {n} rejection{'' if n == 1 else 's'}")
+    if details.get("res_broken_low", "") != "":
+        return (f"<code>{fmt(float(details['res_broken_low']))}</code> – "
+                f"<code>{fmt(float(details['res_broken_top']))}</code>\nStatus:   <b>BROKEN</b>")
+    return "no valid level"
 
 def trade_plan(details, price):
     """Resistance label, limit entry and stop for the message. Uses the indicator box. Never filters a signal."""
@@ -942,8 +1113,6 @@ def main():
         big = x["turnover_24h"] > BIG_VOLUME
         flags = ("🔁 <b>3rd+ signal in 24h</b>\n" if third else "") + ("💎 <b>High volume</b>\n" if big else "")
         plan = trade_plan(details, x["signal_price"])
-        flags = {"on": "🧱 <b>On resistance</b>\n", "none": "⚠️ <b>No resistance above</b>\n",
-                 "wide": "〰️ <b>Wide resistance zone</b> (not a clear level)\n"}.get(plan["res_flag"], "") + flags
         spike = details.get("sq_hist_max_pct", "")
         if spike != "" and spike >= BIG_SPIKE_PCT:
             flags += f"⚡ <b>Past spike: +{spike:.0f}% in 4h</b>\n"
@@ -960,6 +1129,7 @@ def main():
             f"🚧 Resist:  {zone_text(details, price)}\n"
             f"📍 Entry:   {entry}\n"
             f"🛑 Stop:    <code>{fmt(plan['stop_price'])}</code>\n"
+            f"<i>Entry/Stop: indicator zones</i>\n"
             f"🕐 Time:    {time.strftime('%H:%M', tehran)} (Tehran)")
         try:
             details.update(previous_signals(df, x["symbol"], candle_ts))
