@@ -36,6 +36,8 @@ MAX_ZONE_WIDTH_PCT = float(os.getenv("SCALP_MAX_ZONE_WIDTH", "10.0"))
 MIN_STOP_PCT = float(os.getenv("SCALP_STOP_PCT", "3.5"))
 STOP_ATR_BUF = float(os.getenv("SCALP_STOP_ATR_BUF", "0.5"))
 ALLOW_ABOVE_BOX = os.getenv("SCALP_ALLOW_ABOVE_BOX", "0") == "1"
+MAX_CHG4_PCT = float(os.getenv("SCALP_MAX_CHG4_PCT", "25.0"))
+MIN_RES_REJECTIONS = int(os.getenv("SCALP_MIN_RES_REJECTIONS", "1"))
 
 EXCLUDED = set("""WTI BRENT OIL CRUDE USOIL UKOIL XTI XBR NATGAS NG GAS LNG AAPL TSLA NVDA MSFT AMZN META
 GOOGL GOOG NFLX COIN MSTR AMD INTC ORCL IBM CRM AVGO QCOM MU ADBE CSCO PYPL SHOP UBER ABNB DIS NKE BA JPM
@@ -525,7 +527,6 @@ def trade_plan(details, price, atr=0.0):
 
     entry_ref = price if limit == "" else limit
     min_stop = entry_ref * (1 + MIN_STOP_PCT / 100)
-    # Structural stop above box top + ATR buffer when box exists
     res_top = details.get("res_top", high if high != "" else "")
     if res_top != "" and float(res_top) > entry_ref:
         box_stop = float(res_top) + (atr * STOP_ATR_BUF if atr > 0 else 0.0)
@@ -551,20 +552,27 @@ def allow_short_signal(x, details, price):
     if turnover < MIN_TURNOVER:
         return False, f"low_vol(${turnover / 1e6:.2f}M<${MIN_TURNOVER / 1e6:.2f}M)"
 
-    res_low = details.get("zone_res_low", "")
-    res_high = details.get("zone_res_high", "")
-    if res_low == "" or res_high == "":
-        return False, "no_resistance_zone"
-
-    width_pct = (float(res_high) / float(res_low) - 1) * 100
-    if width_pct > MAX_ZONE_WIDTH_PCT:
-        return False, f"wide_zone({width_pct:.1f}%>{MAX_ZONE_WIDTH_PCT}%)"
-
-    if not ALLOW_ABOVE_BOX and price > float(res_high):
-        return False, "price_above_box_top"
+    chg4 = details.get("coin_1h_chg4", "")
+    if chg4 != "" and not pd.isna(chg4) and float(chg4) > MAX_CHG4_PCT:
+        return False, f"parabolic_4h({float(chg4):.1f}%>{MAX_CHG4_PCT}%)"
 
     if details.get("res_status") == "BROKEN":
         return False, "resistance_broken"
+
+    rejections = int(details.get("res_rejections", 0) or 0)
+    if rejections < MIN_RES_REJECTIONS:
+        return False, f"weak_resistance_rejections({rejections}<{MIN_RES_REJECTIONS})"
+
+    res_low = details.get("zone_res_low", "")
+    res_high = details.get("zone_res_high", "")
+    if res_low != "" and res_high != "":
+        low_f, high_f = float(res_low), float(res_high)
+        if low_f > 0:
+            width_pct = (high_f / low_f - 1) * 100
+            if width_pct > MAX_ZONE_WIDTH_PCT:
+                return False, f"wide_zone({width_pct:.1f}%>{MAX_ZONE_WIDTH_PCT}%)"
+        if not ALLOW_ABOVE_BOX and price > high_f:
+            return False, "price_above_box_top"
 
     return True, "ok"
 
@@ -1001,8 +1009,8 @@ def main():
 
     btc = btc_info()
     state = btc["state"]
-    log.info("BTC state: %s | strict_filter=%s | max_atr=%.2f%% | min_vol=$%.2fM",
-             state, STRICT_FILTER, MAX_ATR_PCT, MIN_TURNOVER / 1e6)
+    log.info("BTC state: %s | strict_filter=%s | max_atr=%.2f%% | min_vol=$%.2fM | min_rej=%d | max_chg4=%.1f%%",
+             state, STRICT_FILTER, MAX_ATR_PCT, MIN_TURNOVER / 1e6, MIN_RES_REJECTIONS, MAX_CHG4_PCT)
 
     if not CHANNEL_ID:
         log.warning("TELEGRAM_CHANNEL_ID is not set: sending to the bot only")
@@ -1052,6 +1060,8 @@ def main():
     tehran = time.gmtime(signal_time + 3.5 * 3600)
     market_up = round(100 * sum(moves) / len(moves), 1) if moves else ""
     rows = []
+    passed_count = 0
+    filtered_reasons = {}
 
     for x in found:
         name = escape(x["symbol"].replace("-USDT-SWAP", ""))
@@ -1079,14 +1089,17 @@ def main():
                        filter_pass=int(passed), filter_reason=reason, **plan)
 
         if not passed:
+            key = reason.split("(")[0]
+            filtered_reasons[key] = filtered_reasons.get(key, 0) + 1
             log.info("FILTERED %s | reason=%s | atr=%.2f%% | vol=$%.2fM",
                      x["symbol"], reason, x["atr_pct"], x["turnover_24h"] / 1e6)
             if LOG_FILTERED:
                 rows.append(dict(x, **details, delivery="filtered", asset=asset, time_utc=utc, candle_ts=candle_ts,
                                  btc_state=state, status="pending", hour_tehran=tehran.tm_hour,
-                                 weekday=time.strftime("%a", tehran), market_up_pct=market_up, n_signals=len(found)))
+                                 weekday=time.strftime("%a", tehran), market_up_pct=market_up, n_signals=0))
             continue
 
+        passed_count += 1
         delivery = send(
             f"🔻 <b>SHORT</b>  |  <b>#{name}</b>{'  ·  📊 Stock' if asset == 'Stock' else ''}\n"
             f"━━━━━━━━━━━━━━\n"
@@ -1108,8 +1121,15 @@ def main():
             log.warning("CONTEXT history %s: %s", x["symbol"], exc)
         rows.append(dict(x, **details, delivery=delivery, asset=asset, time_utc=utc, candle_ts=candle_ts,
                          btc_state=state, status="pending", hour_tehran=tehran.tm_hour,
-                         weekday=time.strftime("%a", tehran), market_up_pct=market_up, n_signals=len(found)))
+                         weekday=time.strftime("%a", tehran), market_up_pct=market_up, n_signals=passed_count))
         time.sleep(1.1)
+
+    for r in rows:
+        if r.get("delivery") != "filtered":
+            r["n_signals"] = passed_count
+
+    log.info("SCAN SUMMARY | raw=%s | passed=%s | filtered=%s | reasons=%s",
+             len(found), passed_count, sum(filtered_reasons.values()), filtered_reasons)
 
     if rows:
         new = pd.DataFrame(rows).reindex(columns=list(dict.fromkeys(list(df.columns) + COLUMNS))).astype(object)
