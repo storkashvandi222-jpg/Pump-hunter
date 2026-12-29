@@ -40,6 +40,10 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           TELEGRAM_CHANNEL_ID: ${{ secrets.TELEGRAM_CHANNEL_ID }}
+          EXCHANGE: "okx"
+          OKX_INST_TYPE: "SWAP"
+          SCALP_TIMEFRAME: "1H"
+          TZ: "Asia/Tehran"
           SCALP_LOG: "scalp_log.csv"
           SCALP_STOCKS: "1"
           SCALP_STRICT_FILTER: "1"
@@ -51,7 +55,9 @@ jobs:
           SCALP_STOP_ATR_BUF: "0.5"
           SCALP_ALLOW_ABOVE_BOX: "0"
         run: |
-          python short_scalp_scanner.py
+          SCRIPT="short_scalp_scanner222.py"
+          test -f "$SCRIPT" || { echo "Missing $SCRIPT"; ls -la; exit 1; }
+          python "$SCRIPT"
 
       - name: Commit updated log CSV
         run: |
@@ -61,6 +67,12 @@ jobs:
             git add scalp_log.csv
             if ! git diff --cached --quiet; then
               git commit -m "chore: update scalp_log.csv [skip ci]"
-              git push
+              for attempt in 1 2 3; do
+                if git pull --rebase --autostash origin "${GITHUB_REF_NAME}" && git push origin "HEAD:${GITHUB_REF_NAME}"; then
+                  exit 0
+                fi
+                sleep $((attempt * 3))
+              done
+              exit 1
             fi
           fi
