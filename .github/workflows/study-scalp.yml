@@ -1,0 +1,52 @@
+name: study-scalp
+
+on:
+  workflow_dispatch:
+    inputs:
+      days:
+        description: "Lookback in days"
+        required: true
+        default: "60"
+      top_n:
+        description: "Top coins by turnover (0 = all)"
+        required: true
+        default: "0"
+
+permissions:
+  contents: write
+
+jobs:
+  study:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          pip install --upgrade pip
+          pip install "requests>=2.31.0" "pandas>=2.1.0" "numpy>=1.26.0"
+
+      - name: Run study
+        env:
+          BT_DAYS: ${{ inputs.days }}
+          BT_TOP_N: ${{ inputs.top_n }}
+        run: python study_scalp.py
+
+      - name: Commit results
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add study_signals.csv.gz study_summary.txt
+          git diff --cached --quiet || {
+            git commit -m "Study results"
+            git pull --rebase --autostash
+            git push
+          }
