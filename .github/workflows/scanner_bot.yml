@@ -1,0 +1,46 @@
+name: SHORT Scalp Bot
+
+on:
+  schedule:
+    - cron: '1 * * * *'      # هر ساعت در دقیقهٔ ۱ UTC (بعد از بسته‌شدن کندل ۱ ساعته)
+  workflow_dispatch:         # اجرای دستی از تب Actions
+
+permissions:
+  contents: write            # برای کامیت کردن scalp_log.csv
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: pip install --no-cache-dir numpy pandas requests
+
+      - name: Run scanner
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          SCALP_MIN_CONFIDENCE: ${{ vars.SCALP_MIN_CONFIDENCE || '0' }}
+          SCALP_LOG: scalp_log.csv
+        run: python scanner_bot.py
+
+      - name: Commit log
+        if: always()
+        run: |
+          git config user.email "action@github.com"
+          git config user.name "GitHub Action"
+          git add scalp_log.csv 2>/dev/null || true
+          if ! git diff --staged --quiet; then
+            git commit -m "scalp log $(date -u +%Y%m%d%H%M)" || true
+            git push || true
+          fi
