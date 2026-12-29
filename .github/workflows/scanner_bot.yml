@@ -1,21 +1,27 @@
-name: SHORT Scalp Bot
+name: SHORT Scalp Bot (Crypto)
 
 on:
   schedule:
-    - cron: '5 * * * *'      # هر ساعت در دقیقهٔ ۱ UTC (بعد از بسته‌شدن کندل ۱ ساعته)
-  workflow_dispatch:         # اجرای دستی از تب Actions
+    - cron: '5 * * * *'      # هر ساعت دقیقهٔ ۱ UTC — بعد از بسته‌شدن کندل ۱ ساعته OKX
+  workflow_dispatch:
+
+concurrency:
+  group: short-scalp-bot
+  cancel-in-progress: false
 
 permissions:
-  contents: write            # برای کامیت کردن scalp_log.csv
+  contents: write
 
 jobs:
   scan:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
 
     steps:
-      - name: Checkout
+      - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: true
 
       - name: Setup Python
         uses: actions/setup-python@v5
@@ -27,20 +33,36 @@ jobs:
         run: pip install --no-cache-dir numpy pandas requests
 
       - name: Run scanner
+        id: scan
         env:
+          # Secrets
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          # Variables (اختیاری — تب Variables)
           SCALP_MIN_CONFIDENCE: ${{ vars.SCALP_MIN_CONFIDENCE || '0' }}
+          SCALP_MAX_PER_SCAN: ${{ vars.SCALP_MAX_PER_SCAN || '0' }}
+          SCALP_UNIVERSE: ${{ vars.SCALP_UNIVERSE || '0' }}
+          SCALP_BIG_VOLUME: ${{ vars.SCALP_BIG_VOLUME || '10000000' }}
+          # Log path
           SCALP_LOG: scalp_log.csv
         run: python scanner_bot.py
 
       - name: Commit log
         if: always()
         run: |
-          git config user.email "action@github.com"
-          git config user.name "GitHub Action"
-          git add scalp_log.csv 2>/dev/null || true
-          if ! git diff --staged --quiet; then
-            git commit -m "scalp log $(date -u +%Y%m%d%H%M)" || true
-            git push || true
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config user.name "github-actions[bot]"
+
+          if [ ! -f scalp_log.csv ]; then
+            echo "scalp_log.csv not found — skipping commit"
+            exit 0
           fi
+
+          git add scalp_log.csv
+          if git diff --staged --quiet; then
+            echo "no changes in scalp_log.csv — skipping commit"
+            exit 0
+          fi
+
+          git commit -m "scalp log $(date -u +%Y%m%d-%H%M) UTC"
+          git push || (git pull --rebase && git push) || true
