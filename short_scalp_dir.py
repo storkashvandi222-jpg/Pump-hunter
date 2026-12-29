@@ -57,6 +57,8 @@ COLUMNS += ["ch_slope_atr", "ch_width_pct", "reg48_slope_atr", "reg48_pos", "reg
 SQUEEZE_RISE = 10.0  # percent within 4 candles = one past squeeze-like spike
 COLUMNS += ["res_flag", "entry_limit", "stop_price"]
 STOP_PCT = 5.0  # stop: this far above the higher of the signal price and the resistance (limit entry level)
+WIDE_ZONE_PCT = 10.0   # a box taller than this is not a clear resistance level
+BIG_SPIKE_PCT = 20.0   # warn when the coin already jumped this much within 4 candles
 TFS = ("15m", "1H", "4H")
 TF_FIELDS = ("chg1", "chg4", "rsi", "rvol", "ema50_up")
 COLUMNS += [f"{who}_{tf.lower()}_{f}" for who in ("coin", "btc") for tf in TFS for f in TF_FIELDS]
@@ -403,6 +405,8 @@ def trade_plan(details, price):
     if details.get("zone_bars", "") != "":
         if low == "":
             flag = "none"
+        elif low <= price * 1.01 and details.get("zone_res_high", low) > low * (1 + WIDE_ZONE_PCT / 100):
+            flag = "wide"
         elif low <= price * 1.01:  # inside the box, or at most 1% under it
             flag = "on"
         if low != "" and price < low <= price * 1.03:
@@ -938,7 +942,11 @@ def main():
         big = x["turnover_24h"] > BIG_VOLUME
         flags = ("🔁 <b>3rd+ signal in 24h</b>\n" if third else "") + ("💎 <b>High volume</b>\n" if big else "")
         plan = trade_plan(details, x["signal_price"])
-        flags = {"on": "🧱 <b>On resistance</b>\n", "none": "⚠️ <b>No resistance above</b>\n"}.get(plan["res_flag"], "") + flags
+        flags = {"on": "🧱 <b>On resistance</b>\n", "none": "⚠️ <b>No resistance above</b>\n",
+                 "wide": "〰️ <b>Wide resistance zone</b> (not a clear level)\n"}.get(plan["res_flag"], "") + flags
+        spike = details.get("sq_hist_max_pct", "")
+        if spike != "" and spike >= BIG_SPIKE_PCT:
+            flags += f"⚡ <b>Past spike: +{spike:.0f}% in 4h</b>\n"
         entry = "now" if plan["entry_limit"] == "" else f"now  or  limit <code>{fmt(plan['entry_limit'])}</code>"
         details.update(risk=risk, third_signal=int(third), big_volume=int(big), **plan)
         delivery = send(
