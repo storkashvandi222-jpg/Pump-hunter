@@ -51,6 +51,10 @@ COLUMNS += ["sup_price", "sup_dist_pct", "sup_touches", "sup_score", "sup_source
             "t_mfe_4h_min", "t_mae_4h_min", "t_mfe_24h_min", "t_mae_24h_min"]
 COLUMNS += ["zone_res_low", "zone_res_high", "zone_res_dist_pct", "zone_sup_low", "zone_sup_high",
             "zone_sup_dist_pct", "zone_bars", "arrow_w4"]
+# trend channel and past squeeze-like spikes of the coin (log only)
+COLUMNS += ["ch_slope_atr", "ch_width_pct", "reg48_slope_atr", "reg48_pos", "reg168_slope_atr", "reg168_pos",
+            "sq_hist_count", "sq_hist_max_pct", "sq_hist_hours_since", "sq_hist_bars"]
+SQUEEZE_RISE = 10.0  # percent within 4 candles = one past squeeze-like spike
 TFS = ("15m", "1H", "4H")
 TF_FIELDS = ("chg1", "chg4", "rsi", "rvol", "ema50_up")
 COLUMNS += [f"{who}_{tf.lower()}_{f}" for who in ("coin", "btc") for tf in TFS for f in TF_FIELDS]
@@ -301,6 +305,58 @@ def nearest_zone(boxes, price, above):
     return low, high
 
 
+def channel_info(d):
+    """Trend and channel BEFORE the signal candle, so the signal spike does not bend them. Log only.
+
+    ch_*: the indicator channel (same kernel as the arrow): midline change over 12 candles in ATR, half width in %.
+    regN_*: straight regression channel of N candles: slope in ATR per 24 candles (+ rising, - falling),
+    and where the signal close is, in standard deviations from the line.
+    """
+    h, l, c = (d[k].to_numpy(dtype=float) for k in ("high", "low", "close"))
+    if len(c) < 62:
+        return {}
+    pc = np.r_[c[0], c[:-1]]
+    tr = np.maximum(h - l, np.maximum(np.abs(h - pc), np.abs(l - pc)))
+    atr = float(pd.Series(tr[:-1]).ewm(alpha=1 / 14, adjust=False).mean().iloc[-1])
+    if not atr > 0:
+        return {}
+    src = c[:-1][-500:][::-1]
+    idx = np.arange(len(src), dtype=float)
+    k = np.exp(-((idx[:, None] - idx[None, :]) ** 2) / (2.0 * 8.0 * 8.0))
+    y = (k @ src) / k.sum(axis=1)
+    out = {"ch_slope_atr": round(float((y[0] - y[12]) / atr), 3),
+           "ch_width_pct": round(float(np.abs(src - y).sum() / (len(src) - 1) * 3.0 / src[0] * 100), 3)}
+    for n in (48, 168):
+        if len(c) <= n:
+            continue
+        x, past = np.arange(n, dtype=float), c[-n - 1:-1]
+        slope, start = np.polyfit(x, past, 1)
+        dev = float(np.std(past - (slope * x + start)))
+        out[f"reg{n}_slope_atr"] = round(float(slope * 24 / atr), 3)
+        if dev > 0:
+            out[f"reg{n}_pos"] = round(float((c[-1] - (slope * n + start)) / dev), 3)
+    return out
+
+
+def squeeze_history(hist, rise=SQUEEZE_RISE):
+    """Past squeeze-like spikes of the coin: a high at least `rise` % above a close of the previous 4 candles.
+    The last 4 candles (the move that made this signal) are not counted. Price only, log only."""
+    h, c = (hist[k].to_numpy(dtype=float)[:-4] for k in ("high", "close"))
+    out = {"sq_hist_bars": len(c)}
+    if len(c) < 24:
+        return out
+    up = np.array([(h[i] / c[max(0, i - 4):i].min() - 1) * 100 for i in range(1, len(c))])
+    count, last = 0, None
+    for i in np.flatnonzero(up >= rise):
+        if last is None or i - last > 24:  # spikes within a day of each other are one event
+            count += 1
+        last = i
+    out.update(sq_hist_count=count, sq_hist_max_pct=round(float(up.max()), 3))
+    if last is not None:
+        out["sq_hist_hours_since"] = int(len(up) - 1 - last) + 4
+    return out
+
+
 def zone_info(symbol, d):
     """Indicator zones and the width-4 arrow. Information only."""
     out = {"arrow_w4": int(red_arrow(d, mult=4.0))}  # the chart uses channel width 4, the signal uses 3
@@ -309,6 +365,10 @@ def zone_info(symbol, d):
         return out
     hist = hist[hist["ts"] <= int(d["ts"].iloc[-1])].reset_index(drop=True)
     price = float(d["close"].iloc[-1])
+    try:
+        out.update(squeeze_history(hist))
+    except Exception as exc:
+        log.warning("SQUEEZE HISTORY %s: %s", symbol, exc)
     bear, bull = structure_boxes(hist)
     out["zone_bars"] = len(hist)
     for key, zone in (("res", nearest_zone(bear, price, True)), ("sup", nearest_zone(bull, price, False))):
@@ -486,6 +546,7 @@ def context_info(symbol, d, d4):
     out = {}
     for name, part in (("support", closed_days), ("history", lambda: history_info(d, d4)),
                        ("indicators", lambda: indicator_info(d)), ("age", age),
+                       ("channel", lambda: channel_info(d)),
                        ("taker", lambda: {"taker_buy_sell": taker_ratio(symbol, candle_ts)})):
         try:
             out.update(part())
