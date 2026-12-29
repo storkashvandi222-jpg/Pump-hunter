@@ -77,6 +77,8 @@ RES_MAX_DIST = 0.10     # resistance is searched up to this far above (and, when
 COLUMNS += ["ceil_pos", "ceil_touches", "ceil_age_h", "ceil_width_atr", "ceil_dist_pct",
             "run4_atr", "green_before", "body3_atr", "close_pos3", "base_range_atr", "out_of_base"]
 STRONG_BODY_ATR = 0.8  # average body of the 3 candles before the signal
+COLUMNS += ["star"]
+STAR_CLOSE_POS = 0.484  # ⭐ label: the 3 candles before the signal closed low in their range on average
 TFS = ("15m", "1H", "4H")
 TF_FIELDS = ("chg1", "chg4", "rsi", "rvol", "ema50_up")
 COLUMNS += [f"{who}_{tf.lower()}_{f}" for who in ("coin", "btc") for tf in TFS for f in TF_FIELDS]
@@ -1212,6 +1214,10 @@ def main():
         third = signals_last_24h(df, x["symbol"], candle_ts) >= 2
         big = x["turnover_24h"] > BIG_VOLUME
         plan = trade_plan(details, x["signal_price"])
+        weak = details.get("close_pos3", "")
+        star = "" if weak == "" else int(weak <= STAR_CLOSE_POS)
+        details.update(star=star)
+        star_line = "⭐ <b>سیگنال ممتاز</b> (آزمایشی)\nسه کندل قبل ضعیف بسته شده‌اند\n" if star == 1 else ""
         entry = "همین قیمت"
         if plan["entry_limit"] != "":
             entry += f"\nیا سفارش فروش روی <code>{fmt(plan['entry_limit'])}</code>"
@@ -1220,8 +1226,9 @@ def main():
         change = "" if chg == "" else f"تغییر ۲۴ ساعت: {abs(chg):.1f}% {'رشد' if chg >= 0 else 'افت'}\n"
         details.update(risk=risk, third_signal=int(third), big_volume=int(big), **plan)
         delivery = send(
-            f"🔻 <b>SHORT</b>  |  <b>#{name}</b>{'  ·  📊 Stock' if asset == 'Stock' else ''}\n"
+            f"🔻 <b>SHORT</b>  |  <b>#{name}</b>{'  ·  📊 Stock' if asset == 'Stock' else ''}{'  ⭐' if star == 1 else ''}\n"
             f"━━━━━━━━━━━━━━\n"
+            f"{star_line}"
             f"{RISK_TEXT[risk]}\n"
             f"━━━━━━━━━━━━━━\n"
             f"💰 قیمت سیگنال: <code>{fmt(x['signal_price'])}</code>\n"
