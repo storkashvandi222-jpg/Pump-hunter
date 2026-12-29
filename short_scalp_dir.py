@@ -74,6 +74,9 @@ BIG_SPIKE_PCT = 20.0   # warn when the coin already jumped this much within 4 ca
 COLUMNS += ["res_valid", "res_broken_low", "res_broken_top"]
 RES_REACTION_ATR = 1.0  # a rejection: price drops at least this far below the zone within 4 candles
 RES_MAX_DIST = 0.10     # resistance is searched up to this far above (and, when broken, below) the price
+COLUMNS += ["ceil_pos", "ceil_touches", "ceil_age_h", "ceil_width_atr", "ceil_dist_pct",
+            "run4_atr", "green_before", "body3_atr", "close_pos3", "base_range_atr", "out_of_base"]
+STRONG_BODY_ATR = 0.8  # average body of the 3 candles before the signal
 TFS = ("15m", "1H", "4H")
 TF_FIELDS = ("chg1", "chg4", "rsi", "rvol", "ema50_up")
 COLUMNS += [f"{who}_{tf.lower()}_{f}" for who in ("coin", "btc") for tf in TFS for f in TF_FIELDS]
@@ -527,6 +530,76 @@ def squeeze_history(hist, rise=SQUEEZE_RISE):
     return out
 
 
+def atr_of(h, l, c):
+    pc = np.r_[c[0], c[:-1]]
+    tr = np.maximum(h - l, np.maximum(np.abs(h - pc), np.abs(l - pc)))
+    return float(pd.Series(tr).ewm(alpha=1 / 14, adjust=False).mean().iloc[-1])
+
+
+def ceiling_features(window):
+    """The prior ceiling closest to the signal close (1H swing highs of the last 240 candles before the signal)."""
+    h, l, c, o = (window[k].to_numpy(dtype=float) for k in ("high", "low", "close", "open"))
+    price, open_ = c[-1], o[-1]
+    h, l, c = h[:-1][-240:], l[:-1][-240:], c[:-1][-240:]  # everything before the signal candle
+    if len(c) < 48:
+        return {}
+    atr = atr_of(h, l, c)
+    if not atr > 0:
+        return {}
+    pivots = [(float(h[i]), i) for i in range(3, len(h) - 3)
+              if h[i] > h[i - 3:i].max() and h[i] >= h[i + 1:i + 4].max()]
+    zones = []
+    for p in sorted(pivots):
+        if zones and p[0] - zones[-1][0][0] <= 0.5 * atr:
+            zones[-1].append(p)
+        else:
+            zones.append([p])
+    near = [(max(0.0, z[0][0] - price, price - z[-1][0]), z) for z in zones]
+    near = [x for x in near if x[0] <= price * 0.10]
+    if not near:
+        return {"ceil_pos": "none"}
+    zone = min(near, key=lambda x: x[0])[1]
+    low, top, built = zone[0][0], zone[-1][0], min(i for _, i in zone)
+    if price > top + 0.25 * atr:
+        pos = "broke" if open_ <= top else "above"
+    elif price >= low - 0.25 * atr:
+        pos = "reached"
+    else:
+        pos = "below"
+    visits = []
+    for i in range(built, len(h)):
+        if h[i] < low - 0.25 * atr or l[i] > top + 0.25 * atr:
+            continue
+        between = l[visits[-1][1] + 1:i] if visits else None
+        if visits and (not between.size or between.min() > low - atr):
+            visits[-1][1] = i
+        else:
+            visits.append([i, i])
+    return {"ceil_pos": pos, "ceil_touches": max(0, len(visits) - 1), "ceil_age_h": len(h) - max(i for _, i in zone),
+            "ceil_width_atr": round((top - low) / atr, 3), "ceil_dist_pct": round((low / price - 1) * 100, 3)}
+
+
+def candle_features(window):
+    """Strength of the candles before the signal candle."""
+    h, l, c, o = (window[k].to_numpy(dtype=float) for k in ("high", "low", "close", "open"))
+    if len(c) < 60:
+        return {}
+    atr = atr_of(h[:-1], l[:-1], c[:-1])
+    if not atr > 0:
+        return {}
+    green = 0
+    for i in range(len(c) - 2, 0, -1):
+        if c[i] <= o[i]:
+            break
+        green += 1
+    pos = [(c[i] - l[i]) / (h[i] - l[i]) if h[i] > l[i] else 0.5 for i in (-4, -3, -2)]
+    base_high, base_low = h[-29:-5].max(), l[-29:-5].min()  # 24 candles before the last 4
+    return {"run4_atr": round((c[-2] - c[-6]) / atr, 3), "green_before": green,
+            "body3_atr": round(float(np.mean(np.abs(c[-4:-1] - o[-4:-1]))) / atr, 3),
+            "close_pos3": round(float(np.mean(pos)), 3),
+            "base_range_atr": round((base_high - base_low) / atr, 3), "out_of_base": int(c[-1] > base_high)}
+
+
 def zone_info(symbol, d):
     """Indicator zones and the width-4 arrow. Information only."""
     out = {"arrow_w4": int(red_arrow(d, mult=4.0))}  # the chart uses channel width 4, the signal uses 3
@@ -549,25 +622,51 @@ def zone_info(symbol, d):
     return out
 
 
+STATUS_FA = {"ACTIVE": "فعال (قبلاً قیمت را برگردانده)", "WEAKENING": "ضعیف‌شده",
+             "UNCONFIRMED": "هنوز واکنشی از آن دیده نشده", "BROKEN": "شکسته شده"}
+
+
 def zone_text(details, price):
-    """Resistance and status lines of the message."""
+    """Resistance lines of the message (Persian). "از ... تا" keeps the order clear in right-to-left text."""
     if "res_status" not in details:
-        return "?"
+        return "🚧 مقاومت: نامشخص"
     if details.get("res_valid"):
         low, high = float(details["res_price"]), float(details["res_top"])
         if price < low:
-            where = f"{(low / price - 1) * 100:+.1f}%"
+            where = f"{(low / price - 1) * 100:.1f}% بالاتر"
         elif price <= high:
-            where = "inside"
+            where = "قیمت داخل آن است"
         else:
-            where = "price above it"
-        n = details.get("res_rejections", 0)
-        return (f"<code>{fmt(low)}</code> – <code>{fmt(high)}</code> ({where})\n"
-                f"Status:   <b>{details['res_status']}</b>  |  {n} rejection{'' if n == 1 else 's'}")
+            where = "قیمت از آن رد شده"
+        return (f"🚧 مقاومت: از <code>{fmt(low)}</code> تا <code>{fmt(high)}</code>\n"
+                f"فاصله: {where}\n"
+                f"وضعیت: {STATUS_FA.get(details['res_status'], '؟')}")
     if details.get("res_broken_low", "") != "":
-        return (f"<code>{fmt(float(details['res_broken_low']))}</code> – "
-                f"<code>{fmt(float(details['res_broken_top']))}</code>\nStatus:   <b>BROKEN</b>")
-    return "no valid level"
+        return (f"🚧 مقاومت شکسته‌شده: از <code>{fmt(float(details['res_broken_low']))}</code> "
+                f"تا <code>{fmt(float(details['res_broken_top']))}</code>")
+    return "🚧 مقاومت: سطح معتبری پیدا نشد"
+
+
+def note_lines(details, third, big):
+    """Warnings and positive notes of the message (Persian). Information only."""
+    warn, good = [], []
+    if "res_status" in details and not details.get("res_valid"):
+        warn.append("مقاومت معتبری بالای قیمت نیست؛ احتمال خوردن حد ضرر حدود دو برابر")
+    spike = details.get("sq_hist_max_pct", "")
+    if spike != "" and spike >= BIG_SPIKE_PCT:
+        warn.append(f"این ارز سابقهٔ جهش {spike:.0f}% در ۴ ساعت دارد")
+    body = details.get("body3_atr", "")
+    if body != "" and body >= STRONG_BODY_ATR:
+        good.append("💪 کندل‌های قبل قوی بوده‌اند (آزمایشی)")
+    if details.get("ceil_pos") == "reached" and details.get("ceil_touches") == 0:
+        good.append("🎯 رسیده به سقف دست‌نخورده (آزمایشی)")
+    if third:
+        good.append("🔁 سیگنال سوم یا بیشتر در ۲۴ ساعت")
+    if big:
+        good.append("💎 حجم معاملات بالا")
+    text = "".join(f"⚠️ {x}\n" for x in warn) + "".join(f"{x}\n" for x in good)
+    return f"━━━━━━━━━━━━━━\n{text}" if text else ""
+
 
 def trade_plan(details, price):
     """Resistance label, limit entry and stop for the message. Uses the indicator box. Never filters a signal."""
@@ -739,6 +838,7 @@ def context_info(symbol, d, d4):
     for name, part in (("support", closed_days), ("history", lambda: history_info(d, d4)),
                        ("indicators", lambda: indicator_info(d)), ("age", age),
                        ("channel", lambda: channel_info(d)),
+                       ("ceiling", lambda: ceiling_features(d)), ("candles", lambda: candle_features(d)),
                        ("taker", lambda: {"taker_buy_sell": taker_ratio(symbol, candle_ts)})):
         try:
             out.update(part())
@@ -1001,10 +1101,10 @@ def risk_level(atr_pct, chg_24h):
     return "?" if chg is None else "LOW"
 
 
-RISK_TEXT = {"LOW": "🟢 <b>Risk: LOW</b>  (&gt;5% against in 4h: ~9%)",
-             "MED": "🟡 <b>Risk: MEDIUM</b>  (&gt;5% against in 4h: ~24%)",
-             "HIGH": "🔴 <b>Risk: HIGH</b>  (&gt;5% against in 4h: ~50%)",
-             "?": "⚪ <b>Risk: ?</b>"}
+RISK_TEXT = {"LOW": "🟢 <b>ریسک: کم</b>\nاحتمال رشد بیش از 5% در ۴ ساعت: حدود 9%",
+             "MED": "🟡 <b>ریسک: متوسط</b>\nاحتمال رشد بیش از 5% در ۴ ساعت: حدود 24%",
+             "HIGH": "🔴 <b>ریسک: زیاد</b>\nاحتمال رشد بیش از 5% در ۴ ساعت: حدود 50%",
+             "?": "⚪ <b>ریسک: نامشخص</b>"}
 
 
 def signals_last_24h(df, symbol, candle_ts):
@@ -1111,26 +1211,32 @@ def main():
         risk = risk_level(x["atr_pct"], chg)
         third = signals_last_24h(df, x["symbol"], candle_ts) >= 2
         big = x["turnover_24h"] > BIG_VOLUME
-        flags = ("🔁 <b>3rd+ signal in 24h</b>\n" if third else "") + ("💎 <b>High volume</b>\n" if big else "")
         plan = trade_plan(details, x["signal_price"])
-        spike = details.get("sq_hist_max_pct", "")
-        if spike != "" and spike >= BIG_SPIKE_PCT:
-            flags += f"⚡ <b>Past spike: +{spike:.0f}% in 4h</b>\n"
-        entry = "now" if plan["entry_limit"] == "" else f"now  or  limit <code>{fmt(plan['entry_limit'])}</code>"
+        entry = "همین قیمت"
+        if plan["entry_limit"] != "":
+            entry += f"\nیا سفارش فروش روی <code>{fmt(plan['entry_limit'])}</code>"
+        above = (plan["stop_price"] / x["signal_price"] - 1) * 100
+        moved = (price / x["signal_price"] - 1) * 100
+        change = "" if chg == "" else f"تغییر ۲۴ ساعت: {abs(chg):.1f}% {'رشد' if chg >= 0 else 'افت'}\n"
         details.update(risk=risk, third_signal=int(third), big_volume=int(big), **plan)
         delivery = send(
             f"🔻 <b>SHORT</b>  |  <b>#{name}</b>{'  ·  📊 Stock' if asset == 'Stock' else ''}\n"
             f"━━━━━━━━━━━━━━\n"
             f"{RISK_TEXT[risk]}\n"
-            f"{flags}"
-            f"💰 Signal:  <code>{fmt(x['signal_price'])}</code>\n"
-            f"💵 Now:     <code>{fmt(price)}</code> ({(price / x['signal_price'] - 1) * 100:+.1f}%)\n"
-            f"📊 ATR {x['atr_pct']:.1f}%  |  24h {'?' if chg == '' else f'{chg:+.1f}%'}  |  Vol ${x['turnover_24h'] / 1e6:.1f}M\n"
-            f"🚧 Resist:  {zone_text(details, price)}\n"
-            f"📍 Entry:   {entry}\n"
-            f"🛑 Stop:    <code>{fmt(plan['stop_price'])}</code>\n"
-            f"<i>Entry/Stop: indicator zones</i>\n"
-            f"🕐 Time:    {time.strftime('%H:%M', tehran)} (Tehran)")
+            f"━━━━━━━━━━━━━━\n"
+            f"💰 قیمت سیگنال: <code>{fmt(x['signal_price'])}</code>\n"
+            f"💵 قیمت الان: <code>{fmt(price)}</code>"
+            f" ({abs(moved):.1f}% {'بالاتر' if moved >= 0 else 'پایین‌تر'})\n"
+            f"📍 ورود: {entry}\n"
+            f"🛑 حد ضرر: <code>{fmt(plan['stop_price'])}</code> ({above:.1f}% بالای سیگنال)\n"
+            f"━━━━━━━━━━━━━━\n"
+            f"{zone_text(details, price)}\n"
+            f"{note_lines(details, third, big)}"
+            f"━━━━━━━━━━━━━━\n"
+            f"📊 نوسان: {x['atr_pct']:.1f}%\n"
+            f"{change}"
+            f"حجم ۲۴ ساعت: {x['turnover_24h'] / 1e6:.1f} میلیون دلار\n"
+            f"🕐 {time.strftime('%H:%M', tehran)} تهران")
         try:
             details.update(previous_signals(df, x["symbol"], candle_ts))
             details["send_delay_min"] = round((time.time() - signal_time) / 60, 1)
