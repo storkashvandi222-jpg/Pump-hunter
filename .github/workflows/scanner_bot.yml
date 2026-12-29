@@ -2,7 +2,7 @@ name: SHORT Scalp Bot
 
 on:
   schedule:
-    - cron: '1 * * * *'      # هر ساعت در دقیقهٔ ۱ UTC (بعد از بسته‌شدن کندل ۱ ساعته)
+    - cron: '5 * * * *'      # هر ساعت در دقیقهٔ ۱ UTC (بعد از بسته‌شدن کندل ۱ ساعته)
   workflow_dispatch:         # اجرای دستی از تب Actions
 
 permissions:
