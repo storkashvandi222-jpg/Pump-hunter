@@ -2,7 +2,7 @@ name: Long Pullback Scanner (1H)
 
 on:
   schedule:
-    - cron: "2 * * * *"   # 2 minutes past every UTC hour, matching closed 1H candle
+    - cron: "5 * * * *"   # 2 minutes past every UTC hour, matching closed 1H candle
   workflow_dispatch:
     inputs:
       watchlist:
