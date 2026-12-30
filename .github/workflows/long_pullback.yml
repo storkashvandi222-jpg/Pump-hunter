@@ -13,6 +13,10 @@ on:
         description: "Max alerts to send per run"
         required: false
         default: "5"
+      mode:
+        description: "Scanner mode: both | pullback | sweep"
+        required: false
+        default: "both"
 
 permissions:
   contents: write
@@ -39,6 +43,7 @@ jobs:
           TELEGRAM_CHANNEL_ID: ${{ secrets.TELEGRAM_CHANNEL_ID }}
           SCALP_WATCHLIST: ${{ inputs.watchlist }}
           LONG_MAX_PER_SCAN: ${{ inputs.max_per_scan || '5' }}
+          LONG_MODE: ${{ inputs.mode || 'both' }}
           LONG_MIN_TURNOVER: "500000"
           LONG_MAX_ATR_PCT: "5.0"
           LONG_ZONE_TOL_PCT: "2.5"
@@ -47,7 +52,18 @@ jobs:
           LONG_REQUIRE_TREND_12H: "0"
           LONG_REQUIRE_RED_PREV: "1"
           LONG_SUPPORT_LOOKBACK: "48"
-          LONG_MIN_SL_PCT: "3.0"
+          LONG_SL_ATR_BUF: "0.6"
+          LONG_MIN_SL_PCT: "2.0"
+          LONG_MAX_SL_PCT: "6.0"
+          LONG_RR_T1: "1.5"
+          LONG_RR_T2: "3.0"
+          LONG_MIN_RR_T1: "1.2"
+          LONG_SWEEP_LOOKBACK: "36"
+          LONG_SWEEP_DROP_PCT: "4.0"
+          LONG_SWEEP_WICK_ATR: "0.9"
+          LONG_SWEEP_CLOSE_POS: "0.62"
+          LONG_SWEEP_RR_T1: "1.8"
+          LONG_SWEEP_RR_T2: "3.2"
           LONG_LOG_FILE: "long_pullback_log.csv"
         run: python long_pullback_scanner.py
 
