@@ -1,6 +1,7 @@
 """Standalone 1H LONG_PULLBACK scanner for OKX SWAP (independent from short scanner)."""
 import logging
 import os
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from html import escape
@@ -25,6 +26,11 @@ LOG_FILE = os.getenv("LONG_LOG_FILE", "long_pullback_log.csv")
 RETENTION_DAYS = int(os.getenv("LONG_RETENTION_DAYS", "90"))
 MAX_PER_SCAN = int(os.getenv("LONG_MAX_PER_SCAN", "0"))
 
+REQUIRE_EMA50 = os.getenv("LONG_REQUIRE_EMA50", "1") == "1"
+REQUIRE_TREND_12H = os.getenv("LONG_REQUIRE_TREND_12H", "1") == "1"
+REQUIRE_RED_PREV = os.getenv("LONG_REQUIRE_RED_PREV", "1") == "1"
+SUPPORT_LOOKBACK = int(os.getenv("LONG_SUPPORT_LOOKBACK", "72"))
+
 WATCHLIST = [
     s.strip().upper()
     for s in os.getenv("SCALP_WATCHLIST", "").split(",")
@@ -41,6 +47,7 @@ COLUMNS = [
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
 log = logging.getLogger("long_scanner")
 session = requests.Session()
+diag_lock = threading.Lock()
 
 
 def normalize_swap_symbol(sym: str) -> str:
@@ -102,8 +109,15 @@ def universe():
     return sorted(filtered, key=lambda x: x[2], reverse=True)
 
 
-def detect_long_pullback(df: pd.DataFrame):
-    if df is None or len(df) < 85:
+def detect_long_pullback(df: pd.DataFrame, diag: dict | None = None):
+    def bump(key: str):
+        if diag is not None:
+            with diag_lock:
+                diag[key] = diag.get(key, 0) + 1
+
+    min_len = max(85, SUPPORT_LOOKBACK + 10)
+    if df is None or len(df) < min_len:
+        bump("short_df")
         return None
 
     o = df["open"].to_numpy(dtype=float)
@@ -118,27 +132,39 @@ def detect_long_pullback(df: pd.DataFrame):
 
     i = len(df) - 1
     if atr[i] <= 0 or c[i] <= 0:
+        bump("bad_atr")
         return None
 
     atr_pct = atr[i] / c[i] * 100
     if atr_pct > MAX_ATR_PCT:
+        bump("atr")
         return None
 
     trend_12h_pct = (c[i] / c[i - 12] - 1) * 100
-    trend_up = (c[i] > ema50[i]) and (trend_12h_pct >= MIN_TREND_PCT)
+    ema_ok = (c[i] > ema50[i]) if REQUIRE_EMA50 else True
+    trend_12h_ok = (trend_12h_pct >= MIN_TREND_PCT) if REQUIRE_TREND_12H else True
+    if not (ema_ok and trend_12h_ok):
+        bump("trend")
+        return None
 
     rng = h[i] - l[i]
     close_pos = (c[i] - l[i]) / rng if rng > 0 else 0.0
     lower_wick_atr = (min(o[i], c[i]) - l[i]) / atr[i]
-    bounce_candle = (c[i - 1] < o[i - 1]) and (c[i] > o[i]) and (close_pos >= 0.60 or lower_wick_atr >= 0.75)
-
-    support_ref = float(np.min(l[i - 72:i - 4]))
-    dist_sup_pct = (l[i] / support_ref - 1) * 100
-    near_support = (-ZONE_TOL_PCT <= dist_sup_pct <= ZONE_TOL_PCT) and (c[i] >= support_ref * 0.995)
-
-    if not (trend_up and bounce_candle and near_support):
+    prev_red_ok = (c[i - 1] < o[i - 1]) if REQUIRE_RED_PREV else True
+    bounce_candle = prev_red_ok and (c[i] > o[i]) and (close_pos >= 0.60 or lower_wick_atr >= 0.75)
+    if not bounce_candle:
+        bump("candle")
         return None
 
+    lb_start = max(1, i - SUPPORT_LOOKBACK)
+    support_ref = float(np.min(l[lb_start:i - 4]))
+    dist_sup_pct = (l[i] / support_ref - 1) * 100
+    near_support = (-ZONE_TOL_PCT <= dist_sup_pct <= ZONE_TOL_PCT) and (c[i] >= support_ref * 0.995)
+    if not near_support:
+        bump("support")
+        return None
+
+    bump("hit")
     raw_stop = min(l[i], support_ref) - SL_ATR_BUF * atr[i]
     min_stop = c[i] * (1 - MIN_SL_PCT / 100.0)
     stop_price = min(raw_stop, min_stop)
@@ -230,13 +256,20 @@ def main():
         return
 
     hits = []
+    diag = {"ts_mismatch": 0, "short_df": 0, "atr": 0, "trend": 0, "candle": 0, "support": 0, "hit": 0}
 
     def check(item):
         sym, price, turnover = item
         d = candles(sym, "1H", 200)
-        if d is None or len(d) < 85 or int(d["ts"].iloc[-1]) != candle_ts:
+        if d is None or len(d) < 85:
+            with diag_lock:
+                diag["short_df"] += 1
             return None
-        sig = detect_long_pullback(d)
+        if int(d["ts"].iloc[-1]) != candle_ts:
+            with diag_lock:
+                diag["ts_mismatch"] += 1
+            return None
+        sig = detect_long_pullback(d, diag)
         if not sig:
             return None
         return {
@@ -256,7 +289,7 @@ def main():
         hits = hits[:MAX_PER_SCAN]
 
     if not hits:
-        log.info("LONG_PULLBACK | no signals")
+        log.info("LONG_PULLBACK | no signals | diag=%s", diag)
         return
 
     signal_time = (candle_ts + H1) / 1000
