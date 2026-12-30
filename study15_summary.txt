@@ -1,0 +1,81 @@
+15-MINUTE SHAPE OF THE SIGNAL HOUR | SHORT | stop 5.0% | fee 0.1%
+
+######## ALL SIGNALS
+all                                n= 1754 win4= 60.7% p4=+0.04 p24=+0.62 stop4h=17.4% | p4 half1=+0.36 half2=-0.29
+
+== share of the rise made in the last 15m
+last 15m fell (< 0)                n=  124 win4= 56.5% p4=+0.13 p24=+0.47 stop4h=13.7% | p4 half1=-0.11 half2=+0.34
+0 - 25%                            n=  633 win4= 57.5% p4=-0.01 p24=+0.10 stop4h=13.7% | p4 half1=+0.25 half2=-0.26
+25 - 50%                           n=  519 win4= 61.7% p4=+0.07 p24=+0.49 stop4h=19.5% | p4 half1=+0.44 half2=-0.29
+over 50%                           n=  478 win4= 64.9% p4=+0.04 p24=+1.46 stop4h=20.9% | p4 half1=+0.55 half2=-0.51
+
+== quarter with the biggest rise
+quarter 1                          n=  297 win4= 66.7% p4=+0.27 p24=+0.48 stop4h=13.5% | p4 half1=+0.05 half2=+0.49
+quarter 2                          n=  366 win4= 54.4% p4=-0.17 p24=+0.07 stop4h=18.9% | p4 half1=+0.13 half2=-0.41
+quarter 3                          n=  477 win4= 57.4% p4=-0.09 p24=+0.21 stop4h=14.9% | p4 half1=+0.27 half2=-0.51
+quarter 4                          n=  614 win4= 64.0% p4=+0.15 p24=+1.30 stop4h=20.4% | p4 half1=+0.71 half2=-0.44
+
+== green 15m candles
+1 or less                          n=   14 win4=100.0% p4=+1.34 p24=+3.19 stop4h= 7.1% | p4 half1=+1.19 half2=+1.72
+2                                  n=  223 win4= 61.4% p4=-0.29 p24=+0.86 stop4h=20.2% | p4 half1=+0.42 half2=-1.15
+3                                  n=  741 win4= 62.8% p4=+0.19 p24=+1.05 stop4h=15.4% | p4 half1=+0.45 half2=-0.07
+4                                  n=  776 win4= 57.7% p4=-0.03 p24=+0.08 stop4h=18.7% | p4 half1=+0.24 half2=-0.29
+
+== upper wick of the last 15m
+small < 10%                        n=  576 win4= 64.4% p4=+0.02 p24=+0.78 stop4h=16.7% | p4 half1=+0.47 half2=-0.46
+10 - 35%                           n=  868 win4= 58.5% p4=+0.04 p24=+0.41 stop4h=18.9% | p4 half1=+0.39 half2=-0.28
+large >= 35%                       n=  310 win4= 59.7% p4=+0.07 p24=+0.89 stop4h=14.5% | p4 half1=+0.11 half2=+0.03
+
+== close of the last 15m in its range
+low half                           n=  142 win4= 63.4% p4=+0.39 p24=+1.29 stop4h=11.3% | p4 half1=+0.22 half2=+0.61
+0.5 - 0.8                          n=  629 win4= 58.7% p4=+0.06 p24=+0.54 stop4h=17.5% | p4 half1=+0.10 half2=+0.01
+top >= 0.8                         n=  983 win4= 61.5% p4=-0.03 p24=+0.57 stop4h=18.2% | p4 half1=+0.56 half2=-0.59
+
+== when the high of the hour was made
+before the last 15m                n=  266 win4= 55.3% p4=-0.06 p24=-0.47 stop4h=13.2% | p4 half1=+0.18 half2=-0.24
+in the last 15m                    n= 1488 win4= 61.6% p4=+0.05 p24=+0.81 stop4h=18.1% | p4 half1=+0.39 half2=-0.30
+
+== volume share of the last 15m
+under 20%                          n=  384 win4= 62.8% p4=+0.16 p24=+0.32 stop4h=10.2% | p4 half1=+0.29 half2=+0.07
+20 - 40%                           n=  770 win4= 57.9% p4=-0.00 p24=+0.18 stop4h=17.1% | p4 half1=+0.28 half2=-0.28
+40% or more                        n=  600 win4= 62.8% p4=+0.01 p24=+1.36 stop4h=22.3% | p4 half1=+0.50 half2=-0.58
+
+######## ONLY STAR SIGNALS
+all                                n=  569 win4= 68.2% p4=+0.35 p24=+1.72 stop4h=16.5% | p4 half1=+0.54 half2=+0.14
+
+== share of the rise made in the last 15m
+last 15m fell (< 0)                n=   30 win4= 73.3% p4=+2.11 p24=+3.97 stop4h=10.0% | p4 half1=+1.07 half2=+2.48
+0 - 25%                            n=  201 win4= 64.7% p4=+0.19 p24=+1.09 stop4h=11.9% | p4 half1=+0.41 half2=-0.09
+25 - 50%                           n=  144 win4= 68.1% p4=+0.38 p24=+1.22 stop4h=20.8% | p4 half1=+0.47 half2=+0.29
+over 50%                           n=  194 win4= 71.1% p4=+0.23 p24=+2.40 stop4h=19.1% | p4 half1=+0.65 half2=-0.42
+
+== quarter with the biggest rise
+quarter 1                          n=   86 win4= 68.6% p4=+0.29 p24=+1.59 stop4h=14.0% | p4 half1=-0.18 half2=+0.65
+quarter 2                          n=   73 win4= 69.9% p4=+1.33 p24=+2.74 stop4h=16.4% | p4 half1=+1.13 half2=+1.50
+quarter 3                          n=  178 win4= 65.7% p4=+0.31 p24=+0.95 stop4h=12.9% | p4 half1=+0.51 half2=+0.02
+quarter 4                          n=  232 win4= 69.4% p4=+0.10 p24=+2.04 stop4h=20.3% | p4 half1=+0.61 half2=-0.57
+
+== green 15m candles
+1 or less                          n=   12 win4=100.0% p4=+1.26 p24=+3.23 stop4h= 8.3% | p4 half1=+1.04 half2=+1.72
+2                                  n=   86 win4= 72.1% p4=+0.20 p24=+2.68 stop4h=17.4% | p4 half1=+0.71 half2=-1.05
+3                                  n=  238 win4= 72.3% p4=+0.68 p24=+2.22 stop4h=15.1% | p4 half1=+0.62 half2=+0.73
+4                                  n=  233 win4= 60.9% p4=+0.03 p24=+0.76 stop4h=18.0% | p4 half1=+0.34 half2=-0.31
+
+== upper wick of the last 15m
+small < 10%                        n=  189 win4= 78.3% p4=+0.58 p24=+2.21 stop4h=14.3% | p4 half1=+0.80 half2=+0.11
+10 - 35%                           n=  279 win4= 61.6% p4=+0.14 p24=+1.11 stop4h=18.6% | p4 half1=+0.40 half2=-0.09
+large >= 35%                       n=  101 win4= 67.3% p4=+0.53 p24=+2.48 stop4h=14.9% | p4 half1=+0.21 half2=+0.82
+
+== close of the last 15m in its range
+low half                           n=   42 win4= 81.0% p4=+1.81 p24=+4.35 stop4h= 4.8% | p4 half1=+1.39 half2=+2.10
+0.5 - 0.8                          n=  208 win4= 62.0% p4=+0.34 p24=+1.28 stop4h=17.8% | p4 half1=+0.19 half2=+0.48
+top >= 0.8                         n=  319 win4= 70.5% p4=+0.17 p24=+1.66 stop4h=17.2% | p4 half1=+0.65 half2=-0.51
+
+== when the high of the hour was made
+before the last 15m                n=   86 win4= 69.8% p4=+0.59 p24=+0.58 stop4h= 8.1% | p4 half1=+0.37 half2=+0.97
+in the last 15m                    n=  483 win4= 67.9% p4=+0.31 p24=+1.92 stop4h=18.0% | p4 half1=+0.57 half2=+0.02
+
+== volume share of the last 15m
+under 20%                          n=  102 win4= 69.6% p4=+0.60 p24=+0.97 stop4h= 8.8% | p4 half1=+0.35 half2=+0.85
+20 - 40%                           n=  206 win4= 66.0% p4=+0.51 p24=+1.42 stop4h=15.5% | p4 half1=+0.46 half2=+0.56
+40% or more                        n=  261 win4= 69.3% p4=+0.13 p24=+2.25 stop4h=20.3% | p4 half1=+0.65 half2=-0.65
