@@ -40,9 +40,9 @@ jobs:
           SCALP_WATCHLIST: ${{ inputs.watchlist }}
           LONG_MAX_PER_SCAN: ${{ inputs.max_per_scan || '5' }}
           LONG_MIN_TURNOVER: "500000"
-          LONG_MAX_ATR_PCT: "3.5"
-          LONG_ZONE_TOL_PCT: "2.2"
-          LONG_MIN_TREND_PCT: "2.0"
+          LONG_MAX_ATR_PCT: "5"
+          LONG_ZONE_TOL_PCT: "2.5"
+          LONG_MIN_TREND_PCT: "1.5"
           LONG_MIN_SL_PCT: "3.0"
           LONG_LOG_FILE: "long_pullback_log.csv"
         run: python long_pullback_scanner.py
