@@ -1,4 +1,4 @@
-"""Standalone 1H LONG_PULLBACK scanner for OKX SWAP (independent from short scanner)."""
+"""Standalone 1H LONG scanner for OKX SWAP (pullback + sweep reversal + OKB-style filter)."""
 import logging
 import os
 import threading
@@ -16,6 +16,7 @@ TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "").strip()
 CHANNEL_ID = os.getenv("TELEGRAM_CHANNEL_ID", "").strip()
 
+SCAN_MODE = os.getenv("LONG_MODE", "both").strip().lower()  # pullback | sweep | both
 MIN_TURNOVER = float(os.getenv("LONG_MIN_TURNOVER", "500000"))
 MAX_ATR_PCT = float(os.getenv("LONG_MAX_ATR_PCT", "5.0"))
 ZONE_TOL_PCT = float(os.getenv("LONG_ZONE_TOL_PCT", "2.5"))
@@ -25,6 +26,7 @@ MIN_SL_PCT = float(os.getenv("LONG_MIN_SL_PCT", "2.0"))
 MAX_SL_PCT = float(os.getenv("LONG_MAX_SL_PCT", "6.0"))
 RR_T1 = float(os.getenv("LONG_RR_T1", "1.5"))
 RR_T2 = float(os.getenv("LONG_RR_T2", "3.0"))
+MIN_RR_T1 = float(os.getenv("LONG_MIN_RR_T1", "1.2"))
 LOG_FILE = os.getenv("LONG_LOG_FILE", "long_pullback_log.csv")
 RETENTION_DAYS = int(os.getenv("LONG_RETENTION_DAYS", "90"))
 MAX_PER_SCAN = int(os.getenv("LONG_MAX_PER_SCAN", "5"))
@@ -34,6 +36,14 @@ REQUIRE_TREND_12H = os.getenv("LONG_REQUIRE_TREND_12H", "0") == "1"
 REQUIRE_RED_PREV = os.getenv("LONG_REQUIRE_RED_PREV", "1") == "1"
 SUPPORT_LOOKBACK = int(os.getenv("LONG_SUPPORT_LOOKBACK", "48"))
 
+# تنظیمات شکار کف (Sweep Reversal)
+SWEEP_LOOKBACK = int(os.getenv("LONG_SWEEP_LOOKBACK", "36"))
+SWEEP_DROP_MIN_PCT = float(os.getenv("LONG_SWEEP_DROP_PCT", "4.0"))
+SWEEP_MIN_WICK_ATR = float(os.getenv("LONG_SWEEP_WICK_ATR", "0.9"))
+SWEEP_MIN_CLOSE_POS = float(os.getenv("LONG_SWEEP_CLOSE_POS", "0.62"))
+SWEEP_RR_T1 = float(os.getenv("LONG_SWEEP_RR_T1", "1.8"))
+SWEEP_RR_T2 = float(os.getenv("LONG_SWEEP_RR_T2", "3.2"))
+
 WATCHLIST = [
     s.strip().upper()
     for s in os.getenv("SCALP_WATCHLIST", "").split(",")
@@ -41,10 +51,11 @@ WATCHLIST = [
 ]
 
 COLUMNS = [
-    "time_utc", "candle_ts", "hour_tehran", "symbol", "signal_price", "entry_low",
-    "entry_high", "price_at_send", "atr_pct", "turnover_24h", "support_ref",
-    "stop_price", "sl_pct", "target_1", "target_2", "rr_t1", "rr_t2",
-    "close_pos", "lower_wick_atr", "trend_12h_pct", "delivery", "status",
+    "time_utc", "candle_ts", "hour_tehran", "symbol", "setup_type", "quality_tag",
+    "signal_price", "entry_low", "entry_high", "price_at_send", "atr_pct",
+    "turnover_24h", "support_ref", "stop_price", "sl_pct", "target_1", "target_2",
+    "rr_t1", "rr_t2", "close_pos", "lower_wick_atr", "trend_12h_pct",
+    "delivery", "status",
 ]
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
@@ -112,6 +123,17 @@ def universe():
     return sorted(filtered, key=lambda x: x[2], reverse=True)
 
 
+def build_targets(entry_ref: float, stop_price: float, res_24: float, rr1: float, rr2: float):
+    risk_abs = max(entry_ref - stop_price, entry_ref * 0.005)
+    t1_rr = entry_ref + rr1 * risk_abs
+    if t1_rr * 0.85 <= res_24 <= entry_ref + (rr2 * 0.85) * risk_abs:
+        t1 = res_24
+    else:
+        t1 = t1_rr
+    t2 = entry_ref + rr2 * risk_abs
+    return t1, t2, (t1 - entry_ref) / risk_abs, (t2 - entry_ref) / risk_abs
+
+
 def detect_long_pullback(df: pd.DataFrame, diag: dict | None = None):
     def bump(key: str):
         if diag is not None:
@@ -167,39 +189,29 @@ def detect_long_pullback(df: pd.DataFrame, diag: dict | None = None):
         bump("support")
         return None
 
-    bump("hit")
     signal_price = float(c[i])
-    # محدوده ورود: بین کف حمایت/میانه کندل تا کلوز کندل برای جلوگیری از ورود در نوک پرشدو
     entry_low = max(support_ref * 0.998, min(signal_price, (o[i] + c[i]) * 0.5))
     entry_high = signal_price
     entry_ref = (entry_low + entry_high) * 0.5
 
-    # حد ضرر ساختاری زیر کف کندل و حمایت مرجع با بافر ATR
     struct_stop = min(l[i], support_ref) - SL_ATR_BUF * atr[i]
     sl_pct = (1.0 - struct_stop / entry_ref) * 100.0
-    if sl_pct < MIN_SL_PCT:
-        stop_price = entry_ref * (1.0 - MIN_SL_PCT / 100.0)
-        sl_pct = MIN_SL_PCT
-    elif sl_pct > MAX_SL_PCT:
-        stop_price = entry_ref * (1.0 - MAX_SL_PCT / 100.0)
-        sl_pct = MAX_SL_PCT
-    else:
-        stop_price = struct_stop
+    stop_price = entry_ref * (1.0 - np.clip(sl_pct, MIN_SL_PCT, MAX_SL_PCT) / 100.0)
+    sl_pct = (1.0 - stop_price / entry_ref) * 100.0
 
-    risk_abs = max(entry_ref - stop_price, entry_ref * 0.005)
     res_24 = float(np.max(h[i - 24:i]))
-    target_1_rr = entry_ref + RR_T1 * risk_abs
-    # اگر مقاومت 24 کندلی بالاتر از 1.2R باشد و از 2.2R کمتر باشد، از آن به‌عنوان هدف ۱ استفاده کن
-    if target_1_rr * 0.85 <= res_24 <= entry_ref + (RR_T2 * 0.85) * risk_abs:
-        target_1 = res_24
-    else:
-        target_1 = target_1_rr
+    t1, t2, rr_t1, rr_t2 = build_targets(entry_ref, stop_price, res_24, RR_T1, RR_T2)
+    if rr_t1 < MIN_RR_T1:
+        bump("low_rr")
+        return None
 
-    target_2 = entry_ref + RR_T2 * risk_abs
-    rr_t1 = (target_1 - entry_ref) / risk_abs
-    rr_t2 = (target_2 - entry_ref) / risk_abs
+    # الگوی شبیه OKB: برگشت تمیز روی حمایت با شدوی پایینی قابل‌توجه و کلوز در نیمه بالایی
+    okb_like = (close_pos >= 0.62) and (lower_wick_atr >= 0.70) and (dist_sup_pct <= 1.2)
+    bump("hit")
 
     return {
+        "setup_type": "LONG_PULLBACK",
+        "okb_like": okb_like,
         "signal_price": round(signal_price, 8),
         "entry_low": round(entry_low, 8),
         "entry_high": round(entry_high, 8),
@@ -207,14 +219,117 @@ def detect_long_pullback(df: pd.DataFrame, diag: dict | None = None):
         "support_ref": round(support_ref, 8),
         "stop_price": round(stop_price, 8),
         "sl_pct": round(sl_pct, 2),
-        "target_1": round(target_1, 8),
-        "target_2": round(target_2, 8),
+        "target_1": round(t1, 8),
+        "target_2": round(t2, 8),
         "rr_t1": round(rr_t1, 2),
         "rr_t2": round(rr_t2, 2),
         "close_pos": round(close_pos, 3),
         "lower_wick_atr": round(lower_wick_atr, 3),
         "trend_12h_pct": round(trend_12h_pct, 2),
     }
+
+
+def detect_sweep_reversal(df: pd.DataFrame, diag: dict | None = None):
+    def bump(key: str):
+        if diag is not None:
+            with diag_lock:
+                diag[key] = diag.get(key, 0) + 1
+
+    min_len = max(85, SWEEP_LOOKBACK + 10)
+    if df is None or len(df) < min_len:
+        return None
+
+    o = df["open"].to_numpy(dtype=float)
+    h = df["high"].to_numpy(dtype=float)
+    l = df["low"].to_numpy(dtype=float)
+    c = df["close"].to_numpy(dtype=float)
+
+    prev_c = np.r_[c[0], c[:-1]]
+    tr = np.maximum(h - l, np.maximum(np.abs(h - prev_c), np.abs(l - prev_c)))
+    atr = pd.Series(tr).ewm(alpha=1 / 14, adjust=False).mean().to_numpy()
+
+    i = len(df) - 1
+    if atr[i] <= 0 or c[i] <= 0:
+        return None
+
+    atr_pct = atr[i] / c[i] * 100
+    if atr_pct > MAX_ATR_PCT * 1.4:
+        return None
+
+    # فشار فروش/ریزش قبلی (شبیه فلش آبی در WET)
+    drop_8h_pct = (c[i - 1] / np.max(h[max(0, i - 8):i]) - 1) * 100
+    trend_12h_pct = (c[i] / c[i - 12] - 1) * 100
+    if drop_8h_pct > -SWEEP_DROP_MIN_PCT:
+        bump("sweep_no_drop")
+        return None
+
+    # جارو کردن کف قبلی و پس گرفتن سریع
+    prev_low = float(np.min(l[max(1, i - SWEEP_LOOKBACK):i - 1]))
+    swept = l[i] < prev_low * 0.998
+    reclaimed = c[i] > prev_low
+
+    rng = h[i] - l[i]
+    close_pos = (c[i] - l[i]) / rng if rng > 0 else 0.0
+    lower_wick_atr = (min(o[i], c[i]) - l[i]) / atr[i]
+    bull_reclaim = (c[i] > o[i]) and (close_pos >= SWEEP_MIN_CLOSE_POS) and (lower_wick_atr >= SWEEP_MIN_WICK_ATR)
+
+    if not (swept and reclaimed and bull_reclaim):
+        bump("sweep_fail")
+        return None
+
+    signal_price = float(c[i])
+    entry_low = max(prev_low * 0.999, min(signal_price, (l[i] + c[i]) * 0.5))
+    entry_high = signal_price
+    entry_ref = (entry_low + entry_high) * 0.5
+
+    struct_stop = l[i] - 0.35 * atr[i]
+    sl_pct = (1.0 - struct_stop / entry_ref) * 100.0
+    stop_price = entry_ref * (1.0 - np.clip(sl_pct, MIN_SL_PCT * 0.85, MAX_SL_PCT * 1.15) / 100.0)
+    sl_pct = (1.0 - stop_price / entry_ref) * 100.0
+
+    res_24 = float(np.max(h[i - 24:i]))
+    t1, t2, rr_t1, rr_t2 = build_targets(entry_ref, stop_price, res_24, SWEEP_RR_T1, SWEEP_RR_T2)
+    if rr_t1 < max(MIN_RR_T1, 1.5):
+        bump("low_rr")
+        return None
+
+    okb_like = (close_pos >= 0.70) and (lower_wick_atr >= 1.2)
+    bump("sweep_hit")
+
+    return {
+        "setup_type": "LONG_SWEEP_REVERSAL",
+        "okb_like": okb_like,
+        "signal_price": round(signal_price, 8),
+        "entry_low": round(entry_low, 8),
+        "entry_high": round(entry_high, 8),
+        "atr_pct": round(atr_pct, 3),
+        "support_ref": round(prev_low, 8),
+        "stop_price": round(stop_price, 8),
+        "sl_pct": round(sl_pct, 2),
+        "target_1": round(t1, 8),
+        "target_2": round(t2, 8),
+        "rr_t1": round(rr_t1, 2),
+        "rr_t2": round(rr_t2, 2),
+        "close_pos": round(close_pos, 3),
+        "lower_wick_atr": round(lower_wick_atr, 3),
+        "trend_12h_pct": round(trend_12h_pct, 2),
+    }
+
+
+def detect_signal(df: pd.DataFrame, diag: dict | None = None):
+    candidates = []
+    if SCAN_MODE in ("pullback", "both"):
+        s = detect_long_pullback(df, diag)
+        if s:
+            candidates.append(s)
+    if SCAN_MODE in ("sweep", "both"):
+        s = detect_sweep_reversal(df, diag)
+        if s:
+            candidates.append(s)
+    if not candidates:
+        return None
+    # ترجیح با ستاپی که R:R هدف اول بالاتری دارد
+    return max(candidates, key=lambda x: (x["okb_like"], x["rr_t1"]))
 
 
 def load_log() -> pd.DataFrame:
@@ -276,21 +391,25 @@ def main():
 
     df = load_log()
     if not df.empty and (pd.to_numeric(df["candle_ts"], errors="coerce") == candle_ts).any() and not WATCHLIST:
-        log.info("LONG_PULLBACK | this candle was already reported")
+        log.info("LONG_SCANNER | this candle was already reported")
         return
 
     coins = universe()
-    log.info("LONG_PULLBACK | watchlist=%s | checked=%s", WATCHLIST or "ALL", len(coins))
+    log.info("LONG_SCANNER | mode=%s | watchlist=%s | checked=%s", SCAN_MODE, WATCHLIST or "ALL", len(coins))
     if not coins:
         return
 
     hits = []
-    diag = {"ts_mismatch": 0, "short_df": 0, "atr": 0, "trend": 0, "candle": 0, "support": 0, "hit": 0}
+    diag = {
+        "ts_mismatch": 0, "short_df": 0, "atr": 0, "trend": 0, "candle": 0,
+        "support": 0, "low_rr": 0, "hit": 0, "sweep_no_drop": 0, "sweep_fail": 0, "sweep_hit": 0,
+    }
+    min_req_len = max(85, SUPPORT_LOOKBACK + 10, SWEEP_LOOKBACK + 10)
 
     def check(item):
         sym, price, turnover = item
         d = candles(sym, "1H", 200)
-        if d is None or len(d) < max(85, SUPPORT_LOOKBACK + 10):
+        if d is None or len(d) < min_req_len:
             with diag_lock:
                 diag["short_df"] += 1
             return None
@@ -298,11 +417,13 @@ def main():
             with diag_lock:
                 diag["ts_mismatch"] += 1
             return None
-        sig = detect_long_pullback(d, diag)
+        sig = detect_signal(d, diag)
         if not sig:
             return None
+        liq_tag = "OKB_GRADE" if (turnover >= 5_000_000 and sig["okb_like"]) else ("LOW_LIQ" if turnover < 1_000_000 else "STD")
         return {
             "symbol": sym,
+            "quality_tag": liq_tag,
             "price_at_send": price,
             "turnover_24h": round(turnover),
             **sig,
@@ -313,12 +434,12 @@ def main():
             if res:
                 hits.append(res)
 
-    hits.sort(key=lambda x: x["turnover_24h"], reverse=True)
+    hits.sort(key=lambda x: (x["quality_tag"] == "OKB_GRADE", x["rr_t1"], x["turnover_24h"]), reverse=True)
     if MAX_PER_SCAN > 0:
         hits = hits[:MAX_PER_SCAN]
 
     if not hits:
-        log.info("LONG_PULLBACK | no signals | diag=%s", diag)
+        log.info("LONG_SCANNER | no signals | diag=%s", diag)
         return
 
     signal_time = (candle_ts + H1) / 1000
@@ -328,11 +449,13 @@ def main():
 
     for x in hits:
         name = escape(x["symbol"].replace("-USDT-SWAP", ""))
+        badge = "⚡ SWEEP REVERSAL" if x["setup_type"] == "LONG_SWEEP_REVERSAL" else "🟢 LONG PULLBACK"
+        tag_txt = f" [{x['quality_tag']}]" if x["quality_tag"] != "STD" else ""
         msg = (
-            f"🟢 <b>LONG PULLBACK</b>  |  <b>#{name}</b>\n"
+            f"{badge}  |  <b>#{name}</b>{tag_txt}\n"
             f"━━━━━━━━━━━━━━\n"
             f"📥 محدوده ورود: <code>{fmt(x['entry_low'])}</code> – <code>{fmt(x['entry_high'])}</code> (بسته: <code>{fmt(x['signal_price'])}</code>)\n"
-            f"🛡️ حمایت مرجع: <code>{fmt(x['support_ref'])}</code>\n"
+            f"🛡️ حمایت/کف جارو: <code>{fmt(x['support_ref'])}</code>\n"
             f"🛑 حد ضرر: <code>{fmt(x['stop_price'])}</code> ({x['sl_pct']:.1f}%)\n"
             f"🎯 هدف ۱: <code>{fmt(x['target_1'])}</code> ({x['rr_t1']:.1f}R)  |  هدف ۲: <code>{fmt(x['target_2'])}</code> ({x['rr_t2']:.1f}R)\n"
             f"📊 ATR: {x['atr_pct']:.2f}%  |  روند ۱۲ساعته: {x['trend_12h_pct']:+.1f}%\n"
