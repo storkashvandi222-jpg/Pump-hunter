@@ -20,8 +20,11 @@ MIN_TURNOVER = float(os.getenv("LONG_MIN_TURNOVER", "500000"))
 MAX_ATR_PCT = float(os.getenv("LONG_MAX_ATR_PCT", "5.0"))
 ZONE_TOL_PCT = float(os.getenv("LONG_ZONE_TOL_PCT", "2.5"))
 MIN_TREND_PCT = float(os.getenv("LONG_MIN_TREND_PCT", "1.5"))
-SL_ATR_BUF = float(os.getenv("LONG_SL_ATR_BUF", "0.5"))
-MIN_SL_PCT = float(os.getenv("LONG_MIN_SL_PCT", "3.0"))
+SL_ATR_BUF = float(os.getenv("LONG_SL_ATR_BUF", "0.6"))
+MIN_SL_PCT = float(os.getenv("LONG_MIN_SL_PCT", "2.0"))
+MAX_SL_PCT = float(os.getenv("LONG_MAX_SL_PCT", "6.0"))
+RR_T1 = float(os.getenv("LONG_RR_T1", "1.5"))
+RR_T2 = float(os.getenv("LONG_RR_T2", "3.0"))
 LOG_FILE = os.getenv("LONG_LOG_FILE", "long_pullback_log.csv")
 RETENTION_DAYS = int(os.getenv("LONG_RETENTION_DAYS", "90"))
 MAX_PER_SCAN = int(os.getenv("LONG_MAX_PER_SCAN", "5"))
@@ -38,10 +41,10 @@ WATCHLIST = [
 ]
 
 COLUMNS = [
-    "time_utc", "candle_ts", "hour_tehran", "symbol", "signal_price", "price_at_send",
-    "atr_pct", "turnover_24h", "support_ref", "stop_price", "sl_pct",
-    "target_1", "target_2", "close_pos", "lower_wick_atr", "trend_12h_pct",
-    "delivery", "status",
+    "time_utc", "candle_ts", "hour_tehran", "symbol", "signal_price", "entry_low",
+    "entry_high", "price_at_send", "atr_pct", "turnover_24h", "support_ref",
+    "stop_price", "sl_pct", "target_1", "target_2", "rr_t1", "rr_t2",
+    "close_pos", "lower_wick_atr", "trend_12h_pct", "delivery", "status",
 ]
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
@@ -165,23 +168,49 @@ def detect_long_pullback(df: pd.DataFrame, diag: dict | None = None):
         return None
 
     bump("hit")
-    raw_stop = min(l[i], support_ref) - SL_ATR_BUF * atr[i]
-    min_stop = c[i] * (1 - MIN_SL_PCT / 100.0)
-    stop_price = min(raw_stop, min_stop)
-    sl_pct = (1 - stop_price / c[i]) * 100
+    signal_price = float(c[i])
+    # محدوده ورود: بین کف حمایت/میانه کندل تا کلوز کندل برای جلوگیری از ورود در نوک پرشدو
+    entry_low = max(support_ref * 0.998, min(signal_price, (o[i] + c[i]) * 0.5))
+    entry_high = signal_price
+    entry_ref = (entry_low + entry_high) * 0.5
 
+    # حد ضرر ساختاری زیر کف کندل و حمایت مرجع با بافر ATR
+    struct_stop = min(l[i], support_ref) - SL_ATR_BUF * atr[i]
+    sl_pct = (1.0 - struct_stop / entry_ref) * 100.0
+    if sl_pct < MIN_SL_PCT:
+        stop_price = entry_ref * (1.0 - MIN_SL_PCT / 100.0)
+        sl_pct = MIN_SL_PCT
+    elif sl_pct > MAX_SL_PCT:
+        stop_price = entry_ref * (1.0 - MAX_SL_PCT / 100.0)
+        sl_pct = MAX_SL_PCT
+    else:
+        stop_price = struct_stop
+
+    risk_abs = max(entry_ref - stop_price, entry_ref * 0.005)
     res_24 = float(np.max(h[i - 24:i]))
-    target_1 = res_24 if res_24 > c[i] * 1.015 else c[i] * 1.04
-    target_2 = c[i] * 1.08
+    target_1_rr = entry_ref + RR_T1 * risk_abs
+    # اگر مقاومت 24 کندلی بالاتر از 1.2R باشد و از 2.2R کمتر باشد، از آن به‌عنوان هدف ۱ استفاده کن
+    if target_1_rr * 0.85 <= res_24 <= entry_ref + (RR_T2 * 0.85) * risk_abs:
+        target_1 = res_24
+    else:
+        target_1 = target_1_rr
+
+    target_2 = entry_ref + RR_T2 * risk_abs
+    rr_t1 = (target_1 - entry_ref) / risk_abs
+    rr_t2 = (target_2 - entry_ref) / risk_abs
 
     return {
-        "signal_price": c[i],
+        "signal_price": round(signal_price, 8),
+        "entry_low": round(entry_low, 8),
+        "entry_high": round(entry_high, 8),
         "atr_pct": round(atr_pct, 3),
         "support_ref": round(support_ref, 8),
         "stop_price": round(stop_price, 8),
         "sl_pct": round(sl_pct, 2),
         "target_1": round(target_1, 8),
         "target_2": round(target_2, 8),
+        "rr_t1": round(rr_t1, 2),
+        "rr_t2": round(rr_t2, 2),
         "close_pos": round(close_pos, 3),
         "lower_wick_atr": round(lower_wick_atr, 3),
         "trend_12h_pct": round(trend_12h_pct, 2),
@@ -302,10 +331,10 @@ def main():
         msg = (
             f"🟢 <b>LONG PULLBACK</b>  |  <b>#{name}</b>\n"
             f"━━━━━━━━━━━━━━\n"
-            f"💰 قیمت سیگنال: <code>{fmt(x['signal_price'])}</code>\n"
+            f"📥 محدوده ورود: <code>{fmt(x['entry_low'])}</code> – <code>{fmt(x['entry_high'])}</code> (بسته: <code>{fmt(x['signal_price'])}</code>)\n"
             f"🛡️ حمایت مرجع: <code>{fmt(x['support_ref'])}</code>\n"
-            f"🛑 حد ضرر ساختاری: <code>{fmt(x['stop_price'])}</code> ({x['sl_pct']:.1f}%)\n"
-            f"🎯 هدف ۱: <code>{fmt(x['target_1'])}</code>  |  هدف ۲: <code>{fmt(x['target_2'])}</code>\n"
+            f"🛑 حد ضرر: <code>{fmt(x['stop_price'])}</code> ({x['sl_pct']:.1f}%)\n"
+            f"🎯 هدف ۱: <code>{fmt(x['target_1'])}</code> ({x['rr_t1']:.1f}R)  |  هدف ۲: <code>{fmt(x['target_2'])}</code> ({x['rr_t2']:.1f}R)\n"
             f"📊 ATR: {x['atr_pct']:.2f}%  |  روند ۱۲ساعته: {x['trend_12h_pct']:+.1f}%\n"
             f"حجم ۲۴ ساعت: {x['turnover_24h'] / 1e6:.1f}M دلار\n"
             f"🕐 {time.strftime('%H:%M', tehran)} تهران"
