@@ -1,18 +1,76 @@
 """Shape of the four 15-minute candles inside the 1H signal candle, against the result of the short.
 
-Reads study_signals.csv.gz (made by study_scalp.py) and public OKX 15m candles. Sends nothing.
+Self-contained: reads the signal list of the last study from study_signals.csv.gz (the local file, or the copy
+kept in the repository history) and public OKX 15m candles. Uses no other file of the project. Sends nothing.
 Every feature uses only the signal hour. Output: study15_signals.csv.gz, study15_summary.txt
 """
 import logging
+import os
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import pandas as pd
+import requests
 
-import study_scalp as s
-
-M15, H1 = s.M15, s.H1
+OKX = "https://www.okx.com"
+H1, M15 = 3_600_000, 900_000
+STOP = 5.0  # percent
+FEE = 0.1   # percent, round trip
+SIGNALS = "study_signals.csv.gz"
+SIGNALS_URL = ("https://raw.githubusercontent.com/storkashvandi222-jpg/Pump-hunter/"
+               "34bbdbc72998dcb24b950d53eb20ac9595e940df/study_signals.csv.gz")
 log = logging.getLogger("bt15")
+_lock, _next = threading.Lock(), [0.0]
+
+
+def get(path, params):
+    for attempt in range(4):
+        try:
+            r = requests.get(OKX + path, params=params, timeout=15)
+            if r.status_code != 429:
+                r.raise_for_status()
+                body = r.json()
+                if body.get("code") == "0":
+                    return body.get("data", [])
+        except Exception as exc:
+            log.warning("GET %s failed: %s", path, exc)
+        time.sleep(1.5 * (attempt + 1))
+    return []
+
+
+def throttled_get(path, params):
+    """Stay under the OKX public limit of the history endpoint (20 requests / 2 s)."""
+    with _lock:
+        wait = _next[0] - time.time()
+        if wait > 0:
+            time.sleep(wait)
+        _next[0] = time.time() + 0.12
+    return get(path, params)
+
+
+def to_frame(rows):
+    rows = [r for r in rows if len(r) >= 9 and r[8] == "1"]
+    if not rows:
+        return None
+    df = pd.DataFrame([[int(r[0]), *map(float, r[1:6])] for r in rows],
+                      columns=["ts", "open", "high", "low", "close", "vol"])
+    return df.sort_values("ts").drop_duplicates("ts").reset_index(drop=True)
+
+
+def line(x, name):
+    if len(x) == 0:
+        return f"{name:34s} n=0"
+    p4 = np.where(x["mae_4h"] >= STOP, -STOP, -x["r4h"]) - FEE
+    a = x.dropna(subset=["r24h"])
+    p24 = np.where(a["mae_24h"] >= STOP, -STOP, -a["r24h"]) - FEE
+    half = (x["candle_ts"] < x.attrs["mid"]).to_numpy()
+    first = p4[half].mean() if half.any() else float("nan")
+    second = p4[~half].mean() if (~half).any() else float("nan")
+    return (f"{name:34s} n={len(x):5d} win4={(x['r4h'] < 0).mean() * 100:5.1f}% p4={p4.mean():+.2f} "
+            f"p24={p24.mean() if len(a) else float('nan'):+.2f} stop4h={(x['mae_4h'] >= STOP).mean() * 100:4.1f}% "
+            f"| p4 half1={first:+.2f} half2={second:+.2f}")
 
 
 def shape(q):
@@ -35,16 +93,16 @@ def shape(q):
 
 def one(row):
     start = int(row["candle_ts"])
-    page = s.throttled_get("/api/v5/market/history-candles",
+    page = throttled_get("/api/v5/market/history-candles",
                            {"instId": row["symbol"], "bar": "15m", "after": str(start + H1), "limit": "4"})
-    d = s.to_frame(page)
+    d = to_frame(page)
     if d is None or len(d) != 4 or int(d["ts"].iat[0]) != start or int(d["ts"].iat[-1]) != start + 3 * M15:
         return {}
     return shape(d)
 
 
 def summary(df):
-    lines = [f"15-MINUTE SHAPE OF THE SIGNAL HOUR | SHORT | stop {s.STOP}% | fee {s.FEE}%"]
+    lines = [f"15-MINUTE SHAPE OF THE SIGNAL HOUR | SHORT | stop {STOP}% | fee {FEE}%"]
     df = df.dropna(subset=["r4h", "last_share"]).copy() if "last_share" in df else df.iloc[0:0]
     if df.empty:
         return lines[0] + "\nnothing found"
@@ -53,7 +111,7 @@ def summary(df):
     def add(x, name):
         x = x.copy()
         x.attrs["mid"] = mid
-        lines.append(s.line(x, name))
+        lines.append(line(x, name))
 
     star = df["close_pos3"] <= 0.484
     for label, base in (("ALL SIGNALS", df), ("ONLY STAR SIGNALS", df[star])):
@@ -83,7 +141,7 @@ def summary(df):
 
 
 def main():
-    df = pd.read_csv("study_signals.csv.gz")
+    df = pd.read_csv(SIGNALS if os.path.exists(SIGNALS) else SIGNALS_URL, compression="gzip")
     rows = df.to_dict("records")
     log.warning("signals=%s", len(rows))
     with ThreadPoolExecutor(max_workers=5) as pool:
