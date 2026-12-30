@@ -79,6 +79,7 @@ COLUMNS += ["ceil_pos", "ceil_touches", "ceil_age_h", "ceil_width_atr", "ceil_di
 STRONG_BODY_ATR = 0.8  # average body of the 3 candles before the signal
 COLUMNS += ["star"]
 STAR_CLOSE_POS = 0.484  # ⭐ label: the 3 candles before the signal closed low in their range on average
+COLUMNS += ["res_retests"]  # later contacts of the level (0 = fresh)
 COLUMNS += ["m15_close_pos"]
 M15_CLOSE_POS = 0.5  # the last 15m candle of the signal hour closed in the lower half of its range; with ⭐ = ⭐⭐
 TFS = ("15m", "1H", "4H")
@@ -222,7 +223,7 @@ def resistance_quality(d1, low, top, source_names, levels=()):
     """
     empty = {"res_quality_score": "", "res_status": "UNCONFIRMED", "res_rejections": 0,
              "res_avg_reaction_atr": "", "res_last_reaction_atr": "", "res_avg_rejection_rvol": "",
-             "res_freshness_bars": "", "res_independent_sources": 0, "res_htf_confirm": 0, "res_volume_confirm": 0}
+             "res_freshness_bars": "", "res_retests": "", "res_independent_sources": 0, "res_htf_confirm": 0, "res_volume_confirm": 0}
     if d1 is None or len(d1) < 20:
         return empty
     h, l, c, v = (d1[k].to_numpy(dtype=float) for k in ("high", "low", "close", "vol"))
@@ -247,6 +248,8 @@ def resistance_quality(d1, low, top, source_names, levels=()):
     if built:
         visits = [x for x in visits if not x[0] <= built[0] <= x[1]]
 
+    retests = sum(1 for x in visits if x[1] < len(d1) - 4)  # later contacts; the current move is not counted
+
     events = []
     for first, last in visits:
         if last >= len(d1) - 4 or c[first:last + 1].max() > top:  # not judged yet, or price went through
@@ -261,7 +264,7 @@ def resistance_quality(d1, low, top, source_names, levels=()):
 
     sources = list(dict.fromkeys(source_names))
     htf = int(any(x in sources for x in ("4H high", "4H OB", "1D OB", "Prev day high", "7d high")))
-    out = dict(empty, res_rejections=len(events), res_independent_sources=len(sources), res_htf_confirm=htf)
+    out = dict(empty, res_retests=retests, res_rejections=len(events), res_independent_sources=len(sources), res_htf_confirm=htf)
     score = min(15, max(0, (len(sources) - 1) * 7.5)) + 15 * htf + min(20, len(events) * 7)
     status = "UNCONFIRMED"
     if events:
@@ -413,6 +416,7 @@ def resistance_info(symbol, d, d4):
         "res_independent_sources": res["res_independent_sources"],
         "res_htf_confirm": res["res_htf_confirm"],
         "res_volume_confirm": res["res_volume_confirm"],
+        "res_retests": res["res_retests"],
     }
 
 def long_history(symbol, pages=5):
@@ -630,6 +634,25 @@ STATUS_FA = {"ACTIVE": "فعال (قبلاً قیمت را برگردانده)",
              "UNCONFIRMED": "هنوز واکنشی از آن دیده نشده", "BROKEN": "شکسته شده"}
 
 
+def ceiling_text(details, price):
+    """The nearest prior ceiling that is not a valid resistance: its level and whether it was tested again."""
+    if details.get("res_price", "") == "":
+        return ""
+    low, high = float(details["res_price"]), float(details["res_top"])
+    level = f"<code>{fmt(low)}</code>" if fmt(low) == fmt(high) else f"از <code>{fmt(low)}</code> تا <code>{fmt(high)}</code>"
+    if price < low:
+        where = f"{(low / price - 1) * 100:.1f}% بالاتر"
+    elif price <= high:
+        where = "قیمت داخل آن است"
+    else:
+        where = "قیمت از آن رد شده"
+    retests = details.get("res_retests", "")
+    state = ""
+    if retests != "":
+        state = "\nسقف تازه (دوباره لمس نشده)" if retests == 0 else f"\nسقف تست‌شده ({retests} بار دوباره لمس شده)"
+    return f"\n📌 سقف قبلی (تأییدنشده): {level}\nفاصله: {where}{state}"
+
+
 def zone_text(details, price):
     """Resistance lines of the message (Persian). "از ... تا" keeps the order clear in right-to-left text."""
     if "res_status" not in details:
@@ -647,8 +670,8 @@ def zone_text(details, price):
                 f"وضعیت: {STATUS_FA.get(details['res_status'], '؟')}")
     if details.get("res_broken_low", "") != "":
         return (f"🚧 مقاومت شکسته‌شده: از <code>{fmt(float(details['res_broken_low']))}</code> "
-                f"تا <code>{fmt(float(details['res_broken_top']))}</code>")
-    return "🚧 مقاومت: سطح معتبری پیدا نشد"
+                f"تا <code>{fmt(float(details['res_broken_top']))}</code>" + ceiling_text(details, price))
+    return "🚧 مقاومت: سطح معتبری پیدا نشد" + ceiling_text(details, price)
 
 
 def note_lines(details, third, big):
