@@ -79,6 +79,8 @@ COLUMNS += ["ceil_pos", "ceil_touches", "ceil_age_h", "ceil_width_atr", "ceil_di
 STRONG_BODY_ATR = 0.8  # average body of the 3 candles before the signal
 COLUMNS += ["star"]
 STAR_CLOSE_POS = 0.484  # ⭐ label: the 3 candles before the signal closed low in their range on average
+COLUMNS += ["m15_close_pos"]
+M15_CLOSE_POS = 0.5  # the last 15m candle of the signal hour closed in the lower half of its range; with ⭐ = ⭐⭐
 TFS = ("15m", "1H", "4H")
 TF_FIELDS = ("chg1", "chg4", "rsi", "rvol", "ema50_up")
 COLUMNS += [f"{who}_{tf.lower()}_{f}" for who in ("coin", "btc") for tf in TFS for f in TF_FIELDS]
@@ -938,12 +940,24 @@ def squeeze_text(details):
             f"Vol {show('vol_ratio_20', lambda v: f'{v:.1f}x')}")
 
 
+def last_15m_close_pos(m15, candle_ts):
+    """Close position (0 low .. 1 high) of the last 15m candle of the signal hour, "" if it is not available."""
+    if m15 is None:
+        return ""
+    row = m15[m15["ts"] == candle_ts + 45 * 60_000]
+    if row.empty:
+        return ""
+    high, low, close = (float(row[k].iloc[0]) for k in ("high", "low", "close"))
+    return round((close - low) / (high - low), 3) if high > low else 0.5
+
+
 def signal_details(symbol, d, sig, btc):
     """Extra columns for one signal. Information only, never a filter."""
     c = float(d["close"].iloc[-1])
     last = d.iloc[-1]
     d4 = candles(symbol, "4H", 300)  # long history for resistance levels
-    stats = {"15m": tf_stats(candles(symbol, "15m", 100)), "1H": tf_stats(d),
+    m15 = candles(symbol, "15m", 100)
+    stats = {"15m": tf_stats(m15), "1H": tf_stats(d),
              "4H": tf_stats(None if d4 is None else d4.tail(100).reset_index(drop=True))}
     chg4 = (c / d["close"].iloc[-5] - 1) * 100
     chg24 = (c / d["close"].iloc[-25] - 1) * 100
@@ -962,6 +976,7 @@ def signal_details(symbol, d, sig, btc):
            "ob_low": ob[0] if ob else "", "ob_high": ob[1] if ob else "",
            "ob_dist_pct": round((ob[0] / c - 1) * 100, 3) if ob else "",
            "ob_inside": int(ob[0] <= c <= ob[1]) if ob else ""}
+    out["m15_close_pos"] = last_15m_close_pos(m15, int(d["ts"].iloc[-1]))
     out.update(flat_stats("coin", stats))
     out.update(flat_stats("btc", btc["tf"]))
     try:
@@ -1217,7 +1232,17 @@ def main():
         weak = details.get("close_pos3", "")
         star = "" if weak == "" else int(weak <= STAR_CLOSE_POS)
         details.update(star=star)
-        star_line = "⭐ <b>سیگنال ممتاز</b> (آزمایشی)\nسه کندل قبل ضعیف بسته شده‌اند\n" if star == 1 else ""
+        pos15 = details.get("m15_close_pos", "")
+        back = pos15 != "" and pos15 < M15_CLOSE_POS  # the last 15m gave some of the rise back
+        stars = 0 if star != 1 else 2 if back else 1
+        star_line = ""
+        if stars == 2:
+            star_line = ("⭐⭐ <b>سیگنال دو ستاره</b> (آزمایشی)\n"
+                         "سه کندل قبل ضعیف بسته شده‌اند\nو ۱۵ دقیقه آخر کمی برگشته\n")
+        elif stars == 1:
+            star_line = "⭐ <b>سیگنال ممتاز</b> (آزمایشی)\nسه کندل قبل ضعیف بسته شده‌اند\n"
+        elif back:
+            star_line = "🕒 ۱۵ دقیقه آخر کمی برگشته (آزمایشی)\n"
         entry = "همین قیمت"
         if plan["entry_limit"] != "":
             entry += f"\nیا سفارش فروش روی <code>{fmt(plan['entry_limit'])}</code>"
@@ -1226,7 +1251,7 @@ def main():
         change = "" if chg == "" else f"تغییر ۲۴ ساعت: {abs(chg):.1f}% {'رشد' if chg >= 0 else 'افت'}\n"
         details.update(risk=risk, third_signal=int(third), big_volume=int(big), **plan)
         delivery = send(
-            f"🔻 <b>SHORT</b>  |  <b>#{name}</b>{'  ·  📊 Stock' if asset == 'Stock' else ''}{'  ⭐' if star == 1 else ''}\n"
+            f"🔻 <b>SHORT</b>  |  <b>#{name}</b>{'  ·  📊 Stock' if asset == 'Stock' else ''}{'  ' + '⭐' * stars if stars else ''}\n"
             f"━━━━━━━━━━━━━━\n"
             f"{star_line}"
             f"{RISK_TEXT[risk]}\n"
