@@ -2,7 +2,7 @@ name: Long Pullback Scanner (1H)
 
 on:
   schedule:
-    - cron: "5 * * * *"   # 5 minutes after every 1H candle close (UTC)
+    - cron: "5 * * * *"
   workflow_dispatch:
     inputs:
       watchlist:
@@ -40,9 +40,13 @@ jobs:
           SCALP_WATCHLIST: ${{ inputs.watchlist }}
           LONG_MAX_PER_SCAN: ${{ inputs.max_per_scan || '5' }}
           LONG_MIN_TURNOVER: "500000"
-          LONG_MAX_ATR_PCT: "5"
+          LONG_MAX_ATR_PCT: "5.0"
           LONG_ZONE_TOL_PCT: "2.5"
           LONG_MIN_TREND_PCT: "1.5"
+          LONG_REQUIRE_EMA50: "1"
+          LONG_REQUIRE_TREND_12H: "0"
+          LONG_REQUIRE_RED_PREV: "1"
+          LONG_SUPPORT_LOOKBACK: "48"
           LONG_MIN_SL_PCT: "3.0"
           LONG_LOG_FILE: "long_pullback_log.csv"
         run: python long_pullback_scanner.py
