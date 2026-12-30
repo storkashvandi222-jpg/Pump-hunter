@@ -17,19 +17,19 @@ CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "").strip()
 CHANNEL_ID = os.getenv("TELEGRAM_CHANNEL_ID", "").strip()
 
 MIN_TURNOVER = float(os.getenv("LONG_MIN_TURNOVER", "500000"))
-MAX_ATR_PCT = float(os.getenv("LONG_MAX_ATR_PCT", "3.5"))
-ZONE_TOL_PCT = float(os.getenv("LONG_ZONE_TOL_PCT", "1.5"))
-MIN_TREND_PCT = float(os.getenv("LONG_MIN_TREND_PCT", "3.0"))
+MAX_ATR_PCT = float(os.getenv("LONG_MAX_ATR_PCT", "5.0"))
+ZONE_TOL_PCT = float(os.getenv("LONG_ZONE_TOL_PCT", "2.5"))
+MIN_TREND_PCT = float(os.getenv("LONG_MIN_TREND_PCT", "1.5"))
 SL_ATR_BUF = float(os.getenv("LONG_SL_ATR_BUF", "0.5"))
 MIN_SL_PCT = float(os.getenv("LONG_MIN_SL_PCT", "3.0"))
 LOG_FILE = os.getenv("LONG_LOG_FILE", "long_pullback_log.csv")
 RETENTION_DAYS = int(os.getenv("LONG_RETENTION_DAYS", "90"))
-MAX_PER_SCAN = int(os.getenv("LONG_MAX_PER_SCAN", "0"))
+MAX_PER_SCAN = int(os.getenv("LONG_MAX_PER_SCAN", "5"))
 
 REQUIRE_EMA50 = os.getenv("LONG_REQUIRE_EMA50", "1") == "1"
-REQUIRE_TREND_12H = os.getenv("LONG_REQUIRE_TREND_12H", "1") == "1"
+REQUIRE_TREND_12H = os.getenv("LONG_REQUIRE_TREND_12H", "0") == "1"
 REQUIRE_RED_PREV = os.getenv("LONG_REQUIRE_RED_PREV", "1") == "1"
-SUPPORT_LOOKBACK = int(os.getenv("LONG_SUPPORT_LOOKBACK", "72"))
+SUPPORT_LOOKBACK = int(os.getenv("LONG_SUPPORT_LOOKBACK", "48"))
 
 WATCHLIST = [
     s.strip().upper()
@@ -151,7 +151,7 @@ def detect_long_pullback(df: pd.DataFrame, diag: dict | None = None):
     close_pos = (c[i] - l[i]) / rng if rng > 0 else 0.0
     lower_wick_atr = (min(o[i], c[i]) - l[i]) / atr[i]
     prev_red_ok = (c[i - 1] < o[i - 1]) if REQUIRE_RED_PREV else True
-    bounce_candle = prev_red_ok and (c[i] > o[i]) and (close_pos >= 0.60 or lower_wick_atr >= 0.75)
+    bounce_candle = prev_red_ok and (c[i] > o[i]) and (close_pos >= 0.55 or lower_wick_atr >= 0.65)
     if not bounce_candle:
         bump("candle")
         return None
@@ -261,7 +261,7 @@ def main():
     def check(item):
         sym, price, turnover = item
         d = candles(sym, "1H", 200)
-        if d is None or len(d) < 85:
+        if d is None or len(d) < max(85, SUPPORT_LOOKBACK + 10):
             with diag_lock:
                 diag["short_df"] += 1
             return None
