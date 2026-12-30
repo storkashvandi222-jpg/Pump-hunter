@@ -1,0 +1,53 @@
+name: Long Pullback Scanner (1H)
+
+on:
+  schedule:
+    - cron: "2 * * * *"   # 2 minutes past every UTC hour, matching closed 1H candle
+  workflow_dispatch:
+    inputs:
+      watchlist:
+        description: "Optional comma-separated symbols (empty = all coins)"
+        required: false
+        default: "PUMP,LIT,LINK,HOME"
+
+permissions:
+  contents: write
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install numpy pandas requests
+
+      - name: Run Long Pullback Scanner
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TELEGRAM_CHANNEL_ID: ${{ secrets.TELEGRAM_CHANNEL_ID }}
+          SCALP_WATCHLIST: ${{ inputs.watchlist }}
+          LONG_MIN_TURNOVER: "500000"
+          LONG_MAX_ATR_PCT: "3.5"
+          LONG_ZONE_TOL_PCT: "1.5"
+          LONG_MIN_TREND_PCT: "3.0"
+          LONG_MIN_SL_PCT: "3.0"
+          LONG_LOG_FILE: "long_pullback_log.csv"
+        run: python long_pullback_scanner.py
+
+      - name: Commit updated log
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if ! git diff --staged --quiet; then
+            git commit -m "Update long pullback log"
+            git push
+          fi
