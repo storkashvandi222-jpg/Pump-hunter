@@ -1,0 +1,296 @@
+"""Standalone 1H LONG_PULLBACK scanner for OKX SWAP (independent from short scanner)."""
+import logging
+import os
+import time
+from concurrent.futures import ThreadPoolExecutor
+from html import escape
+
+import numpy as np
+import pandas as pd
+import requests
+
+OKX = "https://www.okx.com"
+H1 = 3_600_000
+TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+CHANNEL_ID = os.getenv("TELEGRAM_CHANNEL_ID", "").strip()
+
+MIN_TURNOVER = float(os.getenv("LONG_MIN_TURNOVER", "500000"))
+MAX_ATR_PCT = float(os.getenv("LONG_MAX_ATR_PCT", "3.5"))
+ZONE_TOL_PCT = float(os.getenv("LONG_ZONE_TOL_PCT", "1.5"))
+MIN_TREND_PCT = float(os.getenv("LONG_MIN_TREND_PCT", "3.0"))
+SL_ATR_BUF = float(os.getenv("LONG_SL_ATR_BUF", "0.5"))
+MIN_SL_PCT = float(os.getenv("LONG_MIN_SL_PCT", "3.0"))
+LOG_FILE = os.getenv("LONG_LOG_FILE", "long_pullback_log.csv")
+RETENTION_DAYS = int(os.getenv("LONG_RETENTION_DAYS", "90"))
+MAX_PER_SCAN = int(os.getenv("LONG_MAX_PER_SCAN", "0"))
+
+WATCHLIST = [
+    s.strip().upper()
+    for s in os.getenv("SCALP_WATCHLIST", "").split(",")
+    if s.strip() and s.strip().upper() != "ALL"
+]
+
+COLUMNS = [
+    "time_utc", "candle_ts", "hour_tehran", "symbol", "signal_price", "price_at_send",
+    "atr_pct", "turnover_24h", "support_ref", "stop_price", "sl_pct",
+    "target_1", "target_2", "close_pos", "lower_wick_atr", "trend_12h_pct",
+    "delivery", "status",
+]
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
+log = logging.getLogger("long_scanner")
+session = requests.Session()
+
+
+def normalize_swap_symbol(sym: str) -> str:
+    s = sym.strip().upper().replace(".P", "").replace("PERP", "")
+    if s.endswith("-USDT-SWAP"):
+        return s
+    if s.endswith("USDT"):
+        s = s[:-4]
+    return f"{s}-USDT-SWAP"
+
+
+def get(path: str, params: dict):
+    for attempt in range(4):
+        try:
+            r = session.get(OKX + path, params=params, timeout=15)
+            if r.status_code != 429:
+                r.raise_for_status()
+                body = r.json()
+                if body.get("code") == "0":
+                    return body.get("data", [])
+        except Exception as exc:
+            log.warning("GET %s failed: %s", path, exc)
+        time.sleep(1.5 * (attempt + 1))
+    return []
+
+
+def candles(symbol: str, bar: str = "1H", limit: int = 200):
+    rows = [
+        r for r in get("/api/v5/market/candles", {"instId": symbol, "bar": bar, "limit": str(limit)})
+        if len(r) >= 9 and r[8] == "1"
+    ]
+    if not rows:
+        return None
+    df = pd.DataFrame(
+        [[int(r[0]), *map(float, r[1:6])] for r in rows],
+        columns=["ts", "open", "high", "low", "close", "vol"],
+    )
+    return df.sort_values("ts").drop_duplicates("ts").reset_index(drop=True)
+
+
+def universe():
+    out = []
+    for t in get("/api/v5/market/tickers", {"instType": "SWAP"}):
+        sym = t.get("instId", "")
+        if not sym.endswith("-USDT-SWAP"):
+            continue
+        price = float(t.get("last") or 0)
+        vol_ccy = float(t.get("volCcy24h") or 0)
+        turnover = price * vol_ccy
+        if price > 0:
+            out.append((sym, price, turnover))
+
+    if WATCHLIST:
+        wanted = {normalize_swap_symbol(s) for s in WATCHLIST}
+        by_sym = {sym: (sym, price, turnover) for sym, price, turnover in out}
+        return [by_sym[s] for s in wanted if s in by_sym]
+
+    filtered = [x for x in out if x[2] >= MIN_TURNOVER]
+    return sorted(filtered, key=lambda x: x[2], reverse=True)
+
+
+def detect_long_pullback(df: pd.DataFrame):
+    if df is None or len(df) < 85:
+        return None
+
+    o = df["open"].to_numpy(dtype=float)
+    h = df["high"].to_numpy(dtype=float)
+    l = df["low"].to_numpy(dtype=float)
+    c = df["close"].to_numpy(dtype=float)
+
+    prev_c = np.r_[c[0], c[:-1]]
+    tr = np.maximum(h - l, np.maximum(np.abs(h - prev_c), np.abs(l - prev_c)))
+    atr = pd.Series(tr).ewm(alpha=1 / 14, adjust=False).mean().to_numpy()
+    ema50 = pd.Series(c).ewm(span=50, adjust=False).mean().to_numpy()
+
+    i = len(df) - 1
+    if atr[i] <= 0 or c[i] <= 0:
+        return None
+
+    atr_pct = atr[i] / c[i] * 100
+    if atr_pct > MAX_ATR_PCT:
+        return None
+
+    trend_12h_pct = (c[i] / c[i - 12] - 1) * 100
+    trend_up = (c[i] > ema50[i]) and (trend_12h_pct >= MIN_TREND_PCT)
+
+    rng = h[i] - l[i]
+    close_pos = (c[i] - l[i]) / rng if rng > 0 else 0.0
+    lower_wick_atr = (min(o[i], c[i]) - l[i]) / atr[i]
+    bounce_candle = (c[i - 1] < o[i - 1]) and (c[i] > o[i]) and (close_pos >= 0.60 or lower_wick_atr >= 0.75)
+
+    support_ref = float(np.min(l[i - 72:i - 4]))
+    dist_sup_pct = (l[i] / support_ref - 1) * 100
+    near_support = (-ZONE_TOL_PCT <= dist_sup_pct <= ZONE_TOL_PCT) and (c[i] >= support_ref * 0.995)
+
+    if not (trend_up and bounce_candle and near_support):
+        return None
+
+    raw_stop = min(l[i], support_ref) - SL_ATR_BUF * atr[i]
+    min_stop = c[i] * (1 - MIN_SL_PCT / 100.0)
+    stop_price = min(raw_stop, min_stop)
+    sl_pct = (1 - stop_price / c[i]) * 100
+
+    res_24 = float(np.max(h[i - 24:i]))
+    target_1 = res_24 if res_24 > c[i] * 1.015 else c[i] * 1.04
+    target_2 = c[i] * 1.08
+
+    return {
+        "signal_price": c[i],
+        "atr_pct": round(atr_pct, 3),
+        "support_ref": round(support_ref, 8),
+        "stop_price": round(stop_price, 8),
+        "sl_pct": round(sl_pct, 2),
+        "target_1": round(target_1, 8),
+        "target_2": round(target_2, 8),
+        "close_pos": round(close_pos, 3),
+        "lower_wick_atr": round(lower_wick_atr, 3),
+        "trend_12h_pct": round(trend_12h_pct, 2),
+    }
+
+
+def load_log() -> pd.DataFrame:
+    if not os.path.exists(LOG_FILE):
+        return pd.DataFrame(columns=COLUMNS).astype(object)
+    df = pd.read_csv(LOG_FILE)
+    missing = [c for c in COLUMNS if c not in df.columns]
+    if missing:
+        pad = pd.DataFrame(np.nan, index=df.index, columns=missing)
+        df = pd.concat([df, pad], axis=1)
+    return df[COLUMNS + [c for c in df.columns if c not in COLUMNS]].copy().astype(object)
+
+
+def save_log(df: pd.DataFrame):
+    if not df.empty:
+        cutoff = (time.time() - RETENTION_DAYS * 86400) * 1000
+        df = df[pd.to_numeric(df["candle_ts"], errors="coerce") >= cutoff]
+    os.makedirs(os.path.dirname(LOG_FILE) or ".", exist_ok=True)
+    df.to_csv(LOG_FILE + ".tmp", index=False)
+    os.replace(LOG_FILE + ".tmp", LOG_FILE)
+
+
+def send_to(chat_id: str, text: str) -> bool:
+    for attempt in range(3):
+        try:
+            r = session.post(
+                f"https://api.telegram.org/bot{TOKEN}/sendMessage",
+                json={"chat_id": chat_id, "text": text, "parse_mode": "HTML"},
+                timeout=15,
+            )
+            if r.ok and r.json().get("ok"):
+                return True
+            if r.status_code == 429:
+                time.sleep(float(r.json().get("parameters", {}).get("retry_after", 5)))
+        except Exception as exc:
+            log.warning("TELEGRAM FAILED: %s", type(exc).__name__)
+        time.sleep(2 * (attempt + 1))
+    return False
+
+
+def send_alert(text: str) -> str:
+    chats = [(name, cid) for name, cid in (("bot", CHAT_ID), ("channel", CHANNEL_ID)) if cid]
+    if not TOKEN or not chats:
+        return "skipped_no_telegram"
+    results = [send_to(cid, text) for _, cid in chats]
+    return "sent" if all(results) else "partial" if any(results) else "failed"
+
+
+def fmt(price: float) -> str:
+    return np.format_float_positional(float(f"{price:.6g}"), trim="-")
+
+
+def main():
+    now_ms = int(time.time() * 1000)
+    if now_ms % H1 < 40_000:
+        time.sleep((40_000 - now_ms % H1) / 1000)
+        now_ms = int(time.time() * 1000)
+    candle_ts = now_ms // H1 * H1 - H1
+
+    df = load_log()
+    if not df.empty and (pd.to_numeric(df["candle_ts"], errors="coerce") == candle_ts).any() and not WATCHLIST:
+        log.info("LONG_PULLBACK | this candle was already reported")
+        return
+
+    coins = universe()
+    log.info("LONG_PULLBACK | watchlist=%s | checked=%s", WATCHLIST or "ALL", len(coins))
+    if not coins:
+        return
+
+    hits = []
+
+    def check(item):
+        sym, price, turnover = item
+        d = candles(sym, "1H", 200)
+        if d is None or len(d) < 85 or int(d["ts"].iloc[-1]) != candle_ts:
+            return None
+        sig = detect_long_pullback(d)
+        if not sig:
+            return None
+        return {
+            "symbol": sym,
+            "price_at_send": price,
+            "turnover_24h": round(turnover),
+            **sig,
+        }
+
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        for res in pool.map(check, coins):
+            if res:
+                hits.append(res)
+
+    hits.sort(key=lambda x: x["turnover_24h"], reverse=True)
+    if MAX_PER_SCAN > 0:
+        hits = hits[:MAX_PER_SCAN]
+
+    if not hits:
+        log.info("LONG_PULLBACK | no signals")
+        return
+
+    signal_time = (candle_ts + H1) / 1000
+    utc_str = time.strftime("%Y-%m-%d %H:%M", time.gmtime(signal_time))
+    tehran = time.gmtime(signal_time + 3.5 * 3600)
+    rows = []
+
+    for x in hits:
+        name = escape(x["symbol"].replace("-USDT-SWAP", ""))
+        msg = (
+            f"🟢 <b>LONG PULLBACK</b>  |  <b>#{name}</b>\n"
+            f"━━━━━━━━━━━━━━\n"
+            f"💰 قیمت سیگنال: <code>{fmt(x['signal_price'])}</code>\n"
+            f"🛡️ حمایت مرجع: <code>{fmt(x['support_ref'])}</code>\n"
+            f"🛑 حد ضرر ساختاری: <code>{fmt(x['stop_price'])}</code> ({x['sl_pct']:.1f}%)\n"
+            f"🎯 هدف ۱: <code>{fmt(x['target_1'])}</code>  |  هدف ۲: <code>{fmt(x['target_2'])}</code>\n"
+            f"📊 ATR: {x['atr_pct']:.2f}%  |  روند ۱۲ساعته: {x['trend_12h_pct']:+.1f}%\n"
+            f"حجم ۲۴ ساعت: {x['turnover_24h'] / 1e6:.1f}M دلار\n"
+            f"🕐 {time.strftime('%H:%M', tehran)} تهران"
+        )
+        delivery = send_alert(msg)
+        rows.append({
+            **x,
+            "time_utc": utc_str,
+            "candle_ts": candle_ts,
+            "hour_tehran": tehran.tm_hour,
+            "delivery": delivery,
+            "status": "pending",
+        })
+        time.sleep(1.0)
+
+    new_df = pd.DataFrame(rows).reindex(columns=COLUMNS).astype(object)
+    save_log(new_df if df.empty else pd.concat([df, new_df], ignore_index=True))
+
+
+if __name__ == "__main__":
+    main()
