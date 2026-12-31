@@ -1151,6 +1151,20 @@ RISK_TEXT = {"LOW": "🟢 <b>ریسک: کم</b>\nاحتمال رشد بیش از
              "?": "⚪ <b>ریسک: نامشخص</b>"}
 
 
+RISK_SHORT = {"LOW": "🟢 ریسک کم", "MED": "🟡 ریسک متوسط", "HIGH": "🔴 ریسک زیاد", "?": "⚪ ریسک نامشخص"}
+ENTRY_ABOVE_PCT = 2  # "better entry" line: a sell order this far above the signal price
+
+
+def resistance_line(details):
+    if "res_status" not in details:
+        return "🚧 مقاومت: نامشخص"
+    if details.get("res_valid"):
+        return (f"🚧 مقاومت: از <code>{fmt(float(details['res_price']))}</code> "
+                f"تا <code>{fmt(float(details['res_top']))}</code>")
+    broken = details.get("res_broken_low", "") != ""
+    return "🚧 مقاومت: شکسته شده" if broken else "🚧 مقاومت: معتبر ندارد"
+
+
 def signals_last_24h(df, symbol, candle_ts):
     """How many signals this coin already had in the 24 hours before this one."""
     ts = pd.to_numeric(df.loc[df["symbol"] == symbol, "candle_ts"], errors="coerce")
@@ -1224,19 +1238,10 @@ def confirm_signals(df, candle_ts):
         return df
     for idx, symbol, price, close, high, n, signs in hits:
         name = escape(symbol.replace("-USDT-SWAP", ""))
-        why = "".join(f"{text}\n" for key, text in (
-            ("confirm_break", "🔻 کندل قرمز زیر کف کندل قبلی بسته شد"),
-            ("confirm_engulf", "🕯 الگوی پوشای نزولی"),
-            ("confirm_sweep", "↩️ بالاتر از سیگنال رفت و برگشت")) if signs[key])
         df.at[idx, "confirm_delivery"] = send(
-            f"✅ <b>تأیید ریزش</b>  |  <b>#{name}</b>\n"
-            f"━━━━━━━━━━━━━━\n"
-            f"کندل {n} بعد از سیگنال (آزمایشی)\n{why}"
-            f"💰 قیمت سیگنال: <code>{fmt(price)}</code>\n"
-            f"🔺 سقف بعد از سیگنال: <code>{fmt(high)}</code>\n"
-            f"📍 قیمت تأیید: <code>{fmt(close)}</code>\n"
-            f"🛑 حد ضرر: <code>{fmt(close * (1 + STOP_PCT / 100))}</code> ({STOP_PCT:g}% بالای قیمت تأیید)\n"
-            f"🕐 {clock} تهران")
+            f"✅ <b>تأیید ریزش  |  #{name}</b>\n"
+            f"📍 قیمت: <code>{fmt(close)}</code>\n"
+            f"🛑 حد ضرر: <code>{fmt(close * (1 + STOP_PCT / 100))}</code>")
         time.sleep(1.1)
     return df
 
@@ -1315,7 +1320,6 @@ def main():
     rows = []
     for x in found:
         name = escape(x["symbol"].replace("-USDT-SWAP", ""))
-        price = x["price_at_send"]
         d, sig = x.pop("_d"), x.pop("_sig")
         try:
             details, _ = signal_details(x["symbol"], d, sig, btc)
@@ -1334,40 +1338,17 @@ def main():
         pos15 = details.get("m15_close_pos", "")
         back = pos15 != "" and pos15 < M15_CLOSE_POS  # the last 15m gave some of the rise back
         stars = 0 if star != 1 else 2 if back else 1
-        star_line = ""
-        if stars == 2:
-            star_line = ("⭐⭐ <b>سیگنال دو ستاره</b> (آزمایشی)\n"
-                         "سه کندل قبل ضعیف بسته شده‌اند\nو ۱۵ دقیقه آخر کمی برگشته\n")
-        elif stars == 1:
-            star_line = "⭐ <b>سیگنال ممتاز</b> (آزمایشی)\nسه کندل قبل ضعیف بسته شده‌اند\n"
-        elif back:
-            star_line = "🕒 ۱۵ دقیقه آخر کمی برگشته (آزمایشی)\n"
-        entry = "همین قیمت"
-        if plan["entry_limit"] != "":
-            entry += f"\nیا سفارش فروش روی <code>{fmt(plan['entry_limit'])}</code>"
-        above = (plan["stop_price"] / x["signal_price"] - 1) * 100
-        moved = (price / x["signal_price"] - 1) * 100
-        change = "" if chg == "" else f"تغییر ۲۴ ساعت: {abs(chg):.1f}% {'رشد' if chg >= 0 else 'افت'}\n"
         details.update(risk=risk, third_signal=int(third), big_volume=int(big), **plan)
+        entry = x["signal_price"] * (1 + ENTRY_ABOVE_PCT / 100)
         delivery = "held" if held else send(
-            f"🔻 <b>SHORT</b>  |  <b>#{name}</b>{'  ·  📊 Stock' if asset == 'Stock' else ''}{'  ' + '⭐' * stars if stars else ''}\n"
-            f"━━━━━━━━━━━━━━\n"
-            f"{star_line}"
-            f"{RISK_TEXT[risk]}\n"
-            f"━━━━━━━━━━━━━━\n"
-            f"💰 قیمت سیگنال: <code>{fmt(x['signal_price'])}</code>\n"
-            f"💵 قیمت الان: <code>{fmt(price)}</code>"
-            f" ({abs(moved):.1f}% {'بالاتر' if moved >= 0 else 'پایین‌تر'})\n"
-            f"📍 ورود: {entry}\n"
-            f"🛑 حد ضرر: <code>{fmt(plan['stop_price'])}</code> ({above:.1f}% بالای سیگنال)\n"
-            f"━━━━━━━━━━━━━━\n"
-            f"{zone_text(details, price)}\n"
-            f"{note_lines(details, third, big)}"
-            f"━━━━━━━━━━━━━━\n"
-            f"📊 نوسان: {x['atr_pct']:.1f}%\n"
-            f"{change}"
-            f"حجم ۲۴ ساعت: {x['turnover_24h'] / 1e6:.1f} میلیون دلار\n"
-            f"🕐 {time.strftime('%H:%M', tehran)} تهران")
+            f"🔻 <b>SHORT  |  #{name}</b>{'  ·  📊 Stock' if asset == 'Stock' else ''}{'  ' + '⭐' * stars if stars else ''}\n"
+            f"{RISK_SHORT[risk]}\n"
+            f"💰 قیمت: <code>{fmt(x['signal_price'])}</code>\n"
+            f"🛑 حد ضرر: <code>{fmt(x['signal_price'] * (1 + STOP_PCT / 100))}</code>\n"
+            f"🎯 ورود بهتر: <code>{fmt(entry)}</code> ({ENTRY_ABOVE_PCT}% بالاتر)\n"
+            f"🛑 حد ضرر ورود بهتر: <code>{fmt(entry * (1 + STOP_PCT / 100))}</code>\n"
+            f"{resistance_line(details)}\n"
+            f"🕐 {time.strftime('%H:%M', tehran)}")
         try:
             details.update(previous_signals(df, x["symbol"], candle_ts))
             details["send_delay_min"] = round((time.time() - signal_time) / 60, 1)
