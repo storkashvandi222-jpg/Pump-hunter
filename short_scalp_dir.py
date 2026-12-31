@@ -1181,11 +1181,12 @@ def confirm_signals(df, candle_ts):
     break: a red candle closing below the previous candle's low;
     engulf: a red candle closing at or below the open of the green candle before it;
     sweep: price went CONFIRM_RISE_PCT above the signal price and closed back below it.
-    Information only; signals are not changed."""
+    Only signals that were sent are watched. Information only; signals are not changed."""
     if df.empty:
         return df
     age = (candle_ts - pd.to_numeric(df["candle_ts"], errors="coerce")) / H1  # candles closed after the signal
-    due = df[(age >= 2) & (age <= CONFIRM_CANDLES) & (pd.to_numeric(df["confirm"], errors="coerce") != 1)]
+    due = df[(age >= 2) & (age <= CONFIRM_CANDLES) & (pd.to_numeric(df["confirm"], errors="coerce") != 1)
+             & ~df["delivery"].isin(["held", "failed"])]  # only signals whose first message reached Telegram
     hits = []
     for idx, row in due.iterrows():
         try:
