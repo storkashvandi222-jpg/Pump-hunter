@@ -1,4 +1,8 @@
-"""Standalone 1H LONG scanner for OKX SWAP (pullback + sweep reversal + OKB-style filter)."""
+"""Standalone 1H DUAL scanner for OKX SWAP:
+1) Exact existing LONG signals (pullback + sweep reversal, untouched logic).
+2) Strict quality SHORT_SCALP_DIR signals (Logic 2 + log-backed quality gate).
+Sends both with explicit LONG / SHORT labels to Telegram and logs them.
+"""
 import logging
 import os
 import threading
@@ -16,6 +20,7 @@ TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "").strip()
 CHANNEL_ID = os.getenv("TELEGRAM_CHANNEL_ID", "").strip()
 
+# --- تنظیمات لانگ (منطق تشخیص تغییر نمی‌کند) ---
 SCAN_MODE = os.getenv("LONG_MODE", "both").strip().lower()  # pullback | sweep | both
 MIN_TURNOVER = float(os.getenv("LONG_MIN_TURNOVER", "500000"))
 MAX_ATR_PCT = float(os.getenv("LONG_MAX_ATR_PCT", "5.0"))
@@ -27,22 +32,35 @@ MAX_SL_PCT = float(os.getenv("LONG_MAX_SL_PCT", "6.0"))
 RR_T1 = float(os.getenv("LONG_RR_T1", "1.5"))
 RR_T2 = float(os.getenv("LONG_RR_T2", "3.0"))
 MIN_RR_T1 = float(os.getenv("LONG_MIN_RR_T1", "1.2"))
-LOG_FILE = os.getenv("LONG_LOG_FILE", "long_pullback_log.csv")
-RETENTION_DAYS = int(os.getenv("LONG_RETENTION_DAYS", "90"))
-MAX_PER_SCAN = int(os.getenv("LONG_MAX_PER_SCAN", "5"))
 
 REQUIRE_EMA50 = os.getenv("LONG_REQUIRE_EMA50", "1") == "1"
 REQUIRE_TREND_12H = os.getenv("LONG_REQUIRE_TREND_12H", "0") == "1"
 REQUIRE_RED_PREV = os.getenv("LONG_REQUIRE_RED_PREV", "1") == "1"
 SUPPORT_LOOKBACK = int(os.getenv("LONG_SUPPORT_LOOKBACK", "48"))
 
-# تنظیمات شکار کف (Sweep Reversal)
 SWEEP_LOOKBACK = int(os.getenv("LONG_SWEEP_LOOKBACK", "36"))
 SWEEP_DROP_MIN_PCT = float(os.getenv("LONG_SWEEP_DROP_PCT", "4.0"))
 SWEEP_MIN_WICK_ATR = float(os.getenv("LONG_SWEEP_WICK_ATR", "0.9"))
 SWEEP_MIN_CLOSE_POS = float(os.getenv("LONG_SWEEP_CLOSE_POS", "0.62"))
 SWEEP_RR_T1 = float(os.getenv("LONG_SWEEP_RR_T1", "1.8"))
 SWEEP_RR_T2 = float(os.getenv("LONG_SWEEP_RR_T2", "3.2"))
+
+# --- تنظیمات شورت سخت‌گیرانه کیفی ---
+ENABLE_SHORT = os.getenv("DUAL_ENABLE_SHORT", "1") == "1"
+ENABLE_LONG = os.getenv("DUAL_ENABLE_LONG", "1") == "1"
+SHORT_QUALITY_GATE = os.getenv("SHORT_QUALITY_GATE", "1") == "1"
+SHORT_BLOCK_SQUEEZE = os.getenv("SHORT_BLOCK_SQUEEZE", "1") == "1"
+SHORT_MIN_ATR_PCT = float(os.getenv("SHORT_MIN_ATR_PCT", "2.0"))
+SHORT_MIN_OI_CHG_4H = float(os.getenv("SHORT_MIN_OI_CHG_4H", "5.0"))
+SHORT_MIN_VOL_RATIO_20 = float(os.getenv("SHORT_MIN_VOL_RATIO_20", "3.0"))
+SHORT_REQUIRE_BOTH_OI_VOL = os.getenv("SHORT_REQUIRE_BOTH_OI_VOL", "0") == "1"
+SHORT_STOP_PCT = float(os.getenv("SHORT_STOP_PCT", "5.0"))
+
+# --- عمومی و لاگ ---
+LOG_FILE = os.getenv("DUAL_LOG_FILE", os.getenv("LONG_LOG_FILE", "dual_scanner_log.csv"))
+RETENTION_DAYS = int(os.getenv("LONG_RETENTION_DAYS", "90"))
+MAX_PER_SCAN = int(os.getenv("LONG_MAX_PER_SCAN", "5"))
+MAX_SHORT_PER_SCAN = int(os.getenv("SHORT_MAX_PER_SCAN", "5"))
 
 WATCHLIST = [
     s.strip().upper()
@@ -51,15 +69,16 @@ WATCHLIST = [
 ]
 
 COLUMNS = [
-    "time_utc", "candle_ts", "hour_tehran", "symbol", "setup_type", "quality_tag",
+    "time_utc", "candle_ts", "hour_tehran", "symbol", "side", "setup_type", "quality_tag",
     "signal_price", "entry_low", "entry_high", "price_at_send", "atr_pct",
     "turnover_24h", "support_ref", "stop_price", "sl_pct", "target_1", "target_2",
-    "rr_t1", "rr_t2", "close_pos", "lower_wick_atr", "trend_12h_pct",
+    "rr_t1", "rr_t2", "close_pos", "lower_wick_atr", "upper_wick_atr", "prev_body_atr",
+    "trend_12h_pct", "btc_state", "oi_chg_4h", "vol_ratio_20", "funding_rate",
     "delivery", "status",
 ]
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
-log = logging.getLogger("long_scanner")
+log = logging.getLogger("dual_scanner")
 session = requests.Session()
 diag_lock = threading.Lock()
 
@@ -88,7 +107,20 @@ def get(path: str, params: dict):
     return []
 
 
-def candles(symbol: str, bar: str = "1H", limit: int = 200):
+def stat_rows(path: str, symbol: str):
+    for attempt in range(2):
+        try:
+            r = session.get(OKX + path, params={"instId": symbol, "period": "1H"}, timeout=10)
+            body = r.json()
+            if body.get("code") == "0":
+                return sorted(body.get("data", []), key=lambda x: int(x[0]), reverse=True)
+        except Exception as exc:
+            log.warning("STATS %s %s: %s", path, symbol, exc)
+        time.sleep(1.5)
+    return []
+
+
+def candles(symbol: str, bar: str = "1H", limit: int = 300):
     rows = [
         r for r in get("/api/v5/market/candles", {"instId": symbol, "bar": bar, "limit": str(limit)})
         if len(r) >= 9 and r[8] == "1"
@@ -100,6 +132,51 @@ def candles(symbol: str, bar: str = "1H", limit: int = 200):
         columns=["ts", "open", "high", "low", "close", "vol"],
     )
     return df.sort_values("ts").drop_duplicates("ts").reset_index(drop=True)
+
+
+def btc_state_info() -> str:
+    h1 = candles("BTC-USDT-SWAP", "1H", 100)
+    h4 = candles("BTC-USDT-SWAP", "4H", 100)
+    daily = candles("BTC-USDT-SWAP", "1Dutc", 100)
+    if h1 is None or len(h1) < 25:
+        return "?"
+    chg4 = (h1["close"].iloc[-1] / h1["close"].iloc[-5] - 1) * 100
+    if chg4 >= 1.5:
+        return "Short Squeeze"
+    strong = all(
+        d is not None and len(d) >= 50 and d["close"].iloc[-1] > d["close"].ewm(span=50, adjust=False).mean().iloc[-1]
+        for d in (h4, daily)
+    )
+    return "Strong" if strong else "Weak"
+
+
+def snapshot_funding(symbol: str):
+    data = get("/api/v5/public/funding-rate", {"instId": symbol})
+    try:
+        return float(data[0]["fundingRate"])
+    except Exception:
+        return None
+
+
+def flow_metrics(symbol: str, df: pd.DataFrame):
+    close_time = int(df["ts"].iloc[-1]) + H1
+    oi_chg_4h = None
+    try:
+        oi = {
+            int(x[0]): float(x[2])
+            for x in stat_rows("/api/v5/rubik/stat/contracts/open-interest-history", symbol)
+            if int(x[0]) <= close_time
+        }
+        if oi:
+            now = max(oi)
+            if oi.get(now - 4 * H1):
+                oi_chg_4h = round((oi[now] / oi[now - 4 * H1] - 1) * 100, 3)
+    except Exception as exc:
+        log.warning("OI %s: %s", symbol, exc)
+
+    base_vol = df["vol"].iloc[-21:-1].mean()
+    vol_ratio_20 = round(float(df["vol"].iloc[-1] / base_vol), 2) if base_vol > 0 else None
+    return oi_chg_4h, vol_ratio_20
 
 
 def universe():
@@ -123,6 +200,7 @@ def universe():
     return sorted(filtered, key=lambda x: x[2], reverse=True)
 
 
+# ================= مدل ۱: منطق لانگ بدون تغییر =================
 def build_targets(entry_ref: float, stop_price: float, res_24: float, rr1: float, rr2: float):
     risk_abs = max(entry_ref - stop_price, entry_ref * 0.005)
     t1_rr = entry_ref + rr1 * risk_abs
@@ -205,11 +283,11 @@ def detect_long_pullback(df: pd.DataFrame, diag: dict | None = None):
         bump("low_rr")
         return None
 
-    # الگوی شبیه OKB: برگشت تمیز روی حمایت با شدوی پایینی قابل‌توجه و کلوز در نیمه بالایی
     okb_like = (close_pos >= 0.62) and (lower_wick_atr >= 0.70) and (dist_sup_pct <= 1.2)
     bump("hit")
 
     return {
+        "side": "LONG",
         "setup_type": "LONG_PULLBACK",
         "okb_like": okb_like,
         "signal_price": round(signal_price, 8),
@@ -256,14 +334,12 @@ def detect_sweep_reversal(df: pd.DataFrame, diag: dict | None = None):
     if atr_pct > MAX_ATR_PCT * 1.4:
         return None
 
-    # فشار فروش/ریزش قبلی (شبیه فلش آبی در WET)
     drop_8h_pct = (c[i - 1] / np.max(h[max(0, i - 8):i]) - 1) * 100
     trend_12h_pct = (c[i] / c[i - 12] - 1) * 100
     if drop_8h_pct > -SWEEP_DROP_MIN_PCT:
         bump("sweep_no_drop")
         return None
 
-    # جارو کردن کف قبلی و پس گرفتن سریع
     prev_low = float(np.min(l[max(1, i - SWEEP_LOOKBACK):i - 1]))
     swept = l[i] < prev_low * 0.998
     reclaimed = c[i] > prev_low
@@ -297,6 +373,7 @@ def detect_sweep_reversal(df: pd.DataFrame, diag: dict | None = None):
     bump("sweep_hit")
 
     return {
+        "side": "LONG",
         "setup_type": "LONG_SWEEP_REVERSAL",
         "okb_like": okb_like,
         "signal_price": round(signal_price, 8),
@@ -316,7 +393,7 @@ def detect_sweep_reversal(df: pd.DataFrame, diag: dict | None = None):
     }
 
 
-def detect_signal(df: pd.DataFrame, diag: dict | None = None):
+def detect_long_signal(df: pd.DataFrame, diag: dict | None = None):
     candidates = []
     if SCAN_MODE in ("pullback", "both"):
         s = detect_long_pullback(df, diag)
@@ -328,10 +405,100 @@ def detect_signal(df: pd.DataFrame, diag: dict | None = None):
             candidates.append(s)
     if not candidates:
         return None
-    # ترجیح با ستاپی که R:R هدف اول بالاتری دارد
     return max(candidates, key=lambda x: (x["okb_like"], x["rr_t1"]))
 
 
+# ================= مدل ۲: سیگنال شورت سخت‌گیرانه کیفی =================
+def red_arrow(df: pd.DataFrame, h_smooth: float = 8.0, mult: float = 3.0) -> bool:
+    src = df["close"].to_numpy(dtype=float)[-500:][::-1]
+    n = len(src)
+    if n < 252:
+        return False
+    idx = np.arange(n, dtype=float)
+    k = np.exp(-((idx[:, None] - idx[None, :]) ** 2) / (2.0 * h_smooth * h_smooth))
+    y = (k @ src) / k.sum(axis=1)
+    sae = float(np.abs(src - y).sum()) / (n - 1) * mult
+    return bool(src[0] > y[0] + sae and src[1] < y[0] + sae)
+
+
+def detect_strict_short_candidate(df: pd.DataFrame, diag: dict | None = None):
+    def bump(key: str):
+        if diag is not None:
+            with diag_lock:
+                diag[key] = diag.get(key, 0) + 1
+
+    if df is None or len(df) < 252:
+        return None
+    o = df["open"].to_numpy(dtype=float)
+    h = df["high"].to_numpy(dtype=float)
+    l = df["low"].to_numpy(dtype=float)
+    c = df["close"].to_numpy(dtype=float)
+
+    prev_c = np.r_[c[0], c[:-1]]
+    tr = np.maximum(h - l, np.maximum(np.abs(h - prev_c), np.abs(l - prev_c)))
+    atr = pd.Series(tr).ewm(alpha=1 / 14, adjust=False).mean().to_numpy()
+    i = len(df) - 1
+    rng = h[i] - l[i]
+    if not (atr[i] > 0 and rng > 0 and c[i] > 0):
+        return None
+
+    body_atr = abs(c[i] - o[i]) / atr[i]
+    close_pos = (c[i] - l[i]) / rng
+    prev_body_atr = abs(c[i - 1] - o[i - 1]) / atr[i]
+    if not (body_atr >= 1.0 and close_pos >= 0.8 and prev_body_atr <= 0.9):
+        return None
+    if not red_arrow(df):
+        return None
+
+    atr_pct = atr[i] / c[i] * 100
+    upper_wick_atr = (h[i] - max(o[i], c[i])) / atr[i]
+    trend_12h_pct = (c[i] / c[i - 13] - 1) * 100 if i >= 13 else 0.0
+    signal_price = float(c[i])
+    stop_price = signal_price * (1.0 + SHORT_STOP_PCT / 100.0)
+    bump("short_raw_hit")
+
+    return {
+        "side": "SHORT",
+        "setup_type": "SHORT_SCALP_DIR_STRICT",
+        "okb_like": False,
+        "signal_price": round(signal_price, 8),
+        "entry_low": round(signal_price, 8),
+        "entry_high": round(signal_price, 8),
+        "atr_pct": round(atr_pct, 3),
+        "support_ref": "",
+        "stop_price": round(stop_price, 8),
+        "sl_pct": round(SHORT_STOP_PCT, 2),
+        "target_1": "",
+        "target_2": "",
+        "rr_t1": "",
+        "rr_t2": "",
+        "close_pos": round(close_pos, 3),
+        "lower_wick_atr": "",
+        "upper_wick_atr": round(upper_wick_atr, 3),
+        "prev_body_atr": round(prev_body_atr, 3),
+        "trend_12h_pct": round(trend_12h_pct, 2),
+    }
+
+
+def passes_short_quality_gate(btc_state: str, atr_pct: float, oi_chg_4h, vol_ratio_20):
+    if not SHORT_QUALITY_GATE:
+        return True, "gate_off"
+    if SHORT_BLOCK_SQUEEZE and btc_state == "Short Squeeze":
+        return False, "btc_short_squeeze"
+    if atr_pct < SHORT_MIN_ATR_PCT:
+        return False, f"atr<{SHORT_MIN_ATR_PCT}"
+    oi_ok = oi_chg_4h is not None and oi_chg_4h >= SHORT_MIN_OI_CHG_4H
+    vol_ok = vol_ratio_20 is not None and vol_ratio_20 >= SHORT_MIN_VOL_RATIO_20
+    if SHORT_REQUIRE_BOTH_OI_VOL:
+        if not (oi_ok and vol_ok):
+            return False, "oi_and_vol"
+    else:
+        if not (oi_ok or vol_ok):
+            return False, "oi_or_vol"
+    return True, "ok"
+
+
+# ================= لاگ و تلگرام =================
 def load_log() -> pd.DataFrame:
     if not os.path.exists(LOG_FILE):
         return pd.DataFrame(columns=COLUMNS).astype(object)
@@ -382,6 +549,37 @@ def fmt(price: float) -> str:
     return np.format_float_positional(float(f"{price:.6g}"), trim="-")
 
 
+def format_message(x: dict, tehran) -> str:
+    name = escape(x["symbol"].replace("-USDT-SWAP", ""))
+    clock = time.strftime("%H:%M", tehran)
+    if x["side"] == "LONG":
+        badge = "⚡ SWEEP REVERSAL" if x["setup_type"] == "LONG_SWEEP_REVERSAL" else "🟢 LONG PULLBACK"
+        tag_txt = f" [{x['quality_tag']}]" if x["quality_tag"] != "STD" else ""
+        return (
+            f"🟢 <b>لانگ</b> · {badge}  |  <b>#{name}</b>{tag_txt}\n"
+            f"━━━━━━━━━━━━━━\n"
+            f"📥 محدوده ورود: <code>{fmt(x['entry_low'])}</code> – <code>{fmt(x['entry_high'])}</code> (بسته: <code>{fmt(x['signal_price'])}</code>)\n"
+            f"🛡️ حمایت/کف جارو: <code>{fmt(x['support_ref'])}</code>\n"
+            f"🛑 حد ضرر: <code>{fmt(x['stop_price'])}</code> ({x['sl_pct']:.1f}%)\n"
+            f"🎯 هدف ۱: <code>{fmt(x['target_1'])}</code> ({x['rr_t1']:.1f}R)  |  هدف ۲: <code>{fmt(x['target_2'])}</code> ({x['rr_t2']:.1f}R)\n"
+            f"📊 ATR: {x['atr_pct']:.2f}%  |  روند ۱۲ساعته: {x['trend_12h_pct']:+.1f}%\n"
+            f"حجم ۲۴ ساعت: {x['turnover_24h'] / 1e6:.1f}M دلار\n"
+            f"🕐 {clock} تهران"
+        )
+    oi_txt = f"{x['oi_chg_4h']:+.1f}%" if x["oi_chg_4h"] != "" else "?"
+    vol_txt = f"{x['vol_ratio_20']:.1f}x" if x["vol_ratio_20"] != "" else "?"
+    return (
+        f"🔻 <b>شورت</b> · STRICT QUALITY  |  <b>#{name}</b>\n"
+        f"━━━━━━━━━━━━━━\n"
+        f"💰 قیمت سیگنال: <code>{fmt(x['signal_price'])}</code>\n"
+        f"🛑 حد ضرر پیشنهادی: <code>{fmt(x['stop_price'])}</code> (+{x['sl_pct']:.1f}%)\n"
+        f"📈 BTC: {x['btc_state']}  |  OI 4h: {oi_txt}  |  Vol: {vol_txt}\n"
+        f"📊 ATR: {x['atr_pct']:.2f}%  |  روند ۱۲ساعته: {x['trend_12h_pct']:+.1f}%\n"
+        f"حجم ۲۴ ساعت: {x['turnover_24h'] / 1e6:.1f}M دلار\n"
+        f"🕐 {clock} تهران"
+    )
+
+
 def main():
     now_ms = int(time.time() * 1000)
     if now_ms % H1 < 40_000:
@@ -391,55 +589,98 @@ def main():
 
     df = load_log()
     if not df.empty and (pd.to_numeric(df["candle_ts"], errors="coerce") == candle_ts).any() and not WATCHLIST:
-        log.info("LONG_SCANNER | this candle was already reported")
+        log.info("DUAL_SCANNER | this candle was already reported")
         return
 
+    btc_state = btc_state_info() if ENABLE_SHORT else "?"
     coins = universe()
-    log.info("LONG_SCANNER | mode=%s | watchlist=%s | checked=%s", SCAN_MODE, WATCHLIST or "ALL", len(coins))
+    log.info("DUAL_SCANNER | long=%s | short=%s | btc=%s | checked=%s", ENABLE_LONG, ENABLE_SHORT, btc_state, len(coins))
     if not coins:
         return
 
-    hits = []
+    long_hits, short_hits = [], []
     diag = {
         "ts_mismatch": 0, "short_df": 0, "atr": 0, "trend": 0, "candle": 0,
         "support": 0, "low_rr": 0, "hit": 0, "sweep_no_drop": 0, "sweep_fail": 0, "sweep_hit": 0,
+        "short_raw_hit": 0, "short_gate_skip": 0, "short_pass": 0,
     }
     min_req_len = max(85, SUPPORT_LOOKBACK + 10, SWEEP_LOOKBACK + 10)
 
     def check(item):
         sym, price, turnover = item
-        d = candles(sym, "1H", 200)
+        limit = 300 if ENABLE_SHORT else 200
+        d = candles(sym, "1H", limit)
         if d is None or len(d) < min_req_len:
             with diag_lock:
                 diag["short_df"] += 1
-            return None
+            return []
         if int(d["ts"].iloc[-1]) != candle_ts:
             with diag_lock:
                 diag["ts_mismatch"] += 1
-            return None
-        sig = detect_signal(d, diag)
-        if not sig:
-            return None
-        liq_tag = "OKB_GRADE" if (turnover >= 5_000_000 and sig["okb_like"]) else ("LOW_LIQ" if turnover < 1_000_000 else "STD")
-        return {
-            "symbol": sym,
-            "quality_tag": liq_tag,
-            "price_at_send": price,
-            "turnover_24h": round(turnover),
-            **sig,
-        }
+            return []
+
+        out = []
+        if ENABLE_LONG:
+            lsig = detect_long_signal(d, diag)
+            if lsig:
+                liq_tag = "OKB_GRADE" if (turnover >= 5_000_000 and lsig["okb_like"]) else ("LOW_LIQ" if turnover < 1_000_000 else "STD")
+                out.append({
+                    "symbol": sym,
+                    "quality_tag": liq_tag,
+                    "price_at_send": price,
+                    "turnover_24h": round(turnover),
+                    "btc_state": btc_state,
+                    "oi_chg_4h": "",
+                    "vol_ratio_20": "",
+                    "funding_rate": "",
+                    **lsig,
+                })
+
+        if ENABLE_SHORT:
+            ssig = detect_strict_short_candidate(d, diag)
+            if ssig:
+                oi_chg_4h, vol_ratio_20 = flow_metrics(sym, d)
+                ok, reason = passes_short_quality_gate(btc_state, ssig["atr_pct"], oi_chg_4h, vol_ratio_20)
+                if not ok:
+                    with diag_lock:
+                        diag["short_gate_skip"] += 1
+                    log.info("SHORT_SKIP %s | %s", sym, reason)
+                else:
+                    with diag_lock:
+                        diag["short_pass"] += 1
+                    funding = snapshot_funding(sym)
+                    out.append({
+                        "symbol": sym,
+                        "quality_tag": "STRICT_SHORT",
+                        "price_at_send": price,
+                        "turnover_24h": round(turnover),
+                        "btc_state": btc_state,
+                        "oi_chg_4h": oi_chg_4h if oi_chg_4h is not None else "",
+                        "vol_ratio_20": vol_ratio_20 if vol_ratio_20 is not None else "",
+                        "funding_rate": funding if funding is not None else "",
+                        **ssig,
+                    })
+        return out
 
     with ThreadPoolExecutor(max_workers=5) as pool:
         for res in pool.map(check, coins):
-            if res:
-                hits.append(res)
+            for item in res:
+                if item["side"] == "LONG":
+                    long_hits.append(item)
+                else:
+                    short_hits.append(item)
 
-    hits.sort(key=lambda x: (x["quality_tag"] == "OKB_GRADE", x["rr_t1"], x["turnover_24h"]), reverse=True)
+    long_hits.sort(key=lambda x: (x["quality_tag"] == "OKB_GRADE", x["rr_t1"], x["turnover_24h"]), reverse=True)
+    short_hits.sort(key=lambda x: (float(x["oi_chg_4h"] or -1e9), float(x["vol_ratio_20"] or 0), x["turnover_24h"]), reverse=True)
+
     if MAX_PER_SCAN > 0:
-        hits = hits[:MAX_PER_SCAN]
+        long_hits = long_hits[:MAX_PER_SCAN]
+    if MAX_SHORT_PER_SCAN > 0:
+        short_hits = short_hits[:MAX_SHORT_PER_SCAN]
 
-    if not hits:
-        log.info("LONG_SCANNER | no signals | diag=%s", diag)
+    final_hits = long_hits + short_hits
+    if not final_hits:
+        log.info("DUAL_SCANNER | no signals | diag=%s", diag)
         return
 
     signal_time = (candle_ts + H1) / 1000
@@ -447,21 +688,8 @@ def main():
     tehran = time.gmtime(signal_time + 3.5 * 3600)
     rows = []
 
-    for x in hits:
-        name = escape(x["symbol"].replace("-USDT-SWAP", ""))
-        badge = "⚡ SWEEP REVERSAL" if x["setup_type"] == "LONG_SWEEP_REVERSAL" else "🟢 LONG PULLBACK"
-        tag_txt = f" [{x['quality_tag']}]" if x["quality_tag"] != "STD" else ""
-        msg = (
-            f"{badge}  |  <b>#{name}</b>{tag_txt}\n"
-            f"━━━━━━━━━━━━━━\n"
-            f"📥 محدوده ورود: <code>{fmt(x['entry_low'])}</code> – <code>{fmt(x['entry_high'])}</code> (بسته: <code>{fmt(x['signal_price'])}</code>)\n"
-            f"🛡️ حمایت/کف جارو: <code>{fmt(x['support_ref'])}</code>\n"
-            f"🛑 حد ضرر: <code>{fmt(x['stop_price'])}</code> ({x['sl_pct']:.1f}%)\n"
-            f"🎯 هدف ۱: <code>{fmt(x['target_1'])}</code> ({x['rr_t1']:.1f}R)  |  هدف ۲: <code>{fmt(x['target_2'])}</code> ({x['rr_t2']:.1f}R)\n"
-            f"📊 ATR: {x['atr_pct']:.2f}%  |  روند ۱۲ساعته: {x['trend_12h_pct']:+.1f}%\n"
-            f"حجم ۲۴ ساعت: {x['turnover_24h'] / 1e6:.1f}M دلار\n"
-            f"🕐 {time.strftime('%H:%M', tehran)} تهران"
-        )
+    for x in final_hits:
+        msg = format_message(x, tehran)
         delivery = send_alert(msg)
         rows.append({
             **x,
