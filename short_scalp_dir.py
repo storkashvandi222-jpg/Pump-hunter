@@ -26,6 +26,7 @@ LOG_FILE = os.getenv("SCALP_LOG", "scalp_log.csv")
 BIG_VOLUME = float(os.getenv("SCALP_BIG_VOLUME", "10000000"))  # 24h turnover (USDT) for the 💎 label
 UNIVERSE = int(os.getenv("SCALP_UNIVERSE", "0"))          # 0 = all coins
 MAX_PER_SCAN = int(os.getenv("SCALP_MAX_PER_SCAN", "0"))  # 0 = no limit
+BATCH_MAX = int(os.getenv("SCALP_BATCH_MAX", "5"))  # more signals than this in one scan: one summary only (0 = off)
 RETENTION_DAYS = int(os.getenv("SCALP_RETENTION_DAYS", "90"))
 
 EXCLUDED = set("""WTI BRENT OIL CRUDE USOIL UKOIL XTI XBR NATGAS NG GAS LNG AAPL TSLA NVDA MSFT AMZN META
@@ -79,6 +80,8 @@ COLUMNS += ["ceil_pos", "ceil_touches", "ceil_age_h", "ceil_width_atr", "ceil_di
 STRONG_BODY_ATR = 0.8  # average body of the 3 candles before the signal
 COLUMNS += ["star"]
 STAR_CLOSE_POS = 0.484  # ⭐ label: the 3 candles before the signal closed low in their range on average
+COLUMNS += ["confirm", "confirm_price", "confirm_delivery"]  # second message, two candles after the signal
+CONFIRM_RISE_PCT = 0.5  # confirmed: the two candles went this far above the signal price and closed back below it
 COLUMNS += ["res_retests"]  # later contacts of the level (0 = fresh)
 COLUMNS += ["m15_close_pos"]
 M15_CLOSE_POS = 0.5  # the last 15m candle of the signal hour closed in the lower half of its range; with ⭐ = ⭐⭐
@@ -1171,6 +1174,53 @@ def fmt(price):
     return np.format_float_positional(float(f"{price:.6g}"), trim="-")
 
 
+def confirm_signals(df, candle_ts):
+    """Watch every signal for two more candles. Confirmed drop: price went CONFIRM_RISE_PCT above the signal
+    price during them and the second one closed back below it. Sends a second message; signals are not changed."""
+    if df.empty:
+        return df
+    due = df[(pd.to_numeric(df["candle_ts"], errors="coerce") == candle_ts - 2 * H1) & df["confirm"].isna()]
+    hits = []
+    for idx, row in due.iterrows():
+        try:
+            d = candles(row["symbol"], "1H", 5)
+            two = None if d is None else d[(d["ts"] == candle_ts - H1) | (d["ts"] == candle_ts)]
+            if two is None or len(two) != 2:
+                continue
+            price = float(row["signal_price"])
+            close = float(two["close"].iloc[-1])
+            ok = float(two["high"].max()) > price * (1 + CONFIRM_RISE_PCT / 100) and close < price
+            df.at[idx, "confirm"] = int(ok)
+            if ok:
+                df.at[idx, "confirm_price"] = close
+                hits.append((idx, row["symbol"], price, close, float(two["high"].max())))
+        except Exception as exc:  # the scan must go on
+            log.warning("CONFIRM %s: %s", row["symbol"], exc)
+    log.info("SHORT_SCALP_DIR | watched=%s | confirmed=%s", len(due), len(hits))
+    if not hits:
+        return df
+    clock = time.strftime("%H:%M", time.gmtime((candle_ts + H1) / 1000 + 3.5 * 3600))
+    if 0 < BATCH_MAX < len(hits):
+        send(f"✅ <b>تأیید ریزش</b>: {len(hits)} سیگنال با هم\n"
+             f"ارسال جداگانه انجام نشد (در لاگ ثبت شدند)\n🕐 {clock} تهران")
+        for idx, *_ in hits:
+            df.at[idx, "confirm_delivery"] = "held"
+        return df
+    for idx, symbol, price, close, high in hits:
+        name = escape(symbol.replace("-USDT-SWAP", ""))
+        df.at[idx, "confirm_delivery"] = send(
+            f"✅ <b>تأیید ریزش</b>  |  <b>#{name}</b>\n"
+            f"━━━━━━━━━━━━━━\n"
+            f"بعد از سیگنال بالاتر رفت و برگشت (آزمایشی)\n"
+            f"💰 قیمت سیگنال: <code>{fmt(price)}</code>\n"
+            f"🔺 سقف دو کندل: <code>{fmt(high)}</code>\n"
+            f"📍 قیمت تأیید: <code>{fmt(close)}</code>\n"
+            f"🛑 حد ضرر: <code>{fmt(close * (1 + STOP_PCT / 100))}</code> ({STOP_PCT:g}% بالای قیمت تأیید)\n"
+            f"🕐 {clock} تهران")
+        time.sleep(1.1)
+    return df
+
+
 def main():
     now_ms = int(time.time() * 1000)
     if now_ms % H1 < 40_000:  # wait for OKX to close candle
@@ -1179,6 +1229,7 @@ def main():
     candle_ts = now_ms // H1 * H1 - H1
 
     df = update_results(load_log(), now_ms)
+    df = confirm_signals(df, candle_ts)
     save_log(df)
 
     if (pd.to_numeric(df["candle_ts"], errors="coerce") == candle_ts).any():
@@ -1236,6 +1287,11 @@ def main():
     utc = time.strftime("%Y-%m-%d %H:%M", time.gmtime(signal_time))
     tehran = time.gmtime(signal_time + 3.5 * 3600)
     market_up = round(100 * sum(moves) / len(moves), 1) if moves else ""
+    held = 0 < BATCH_MAX < len(found)  # the whole market moving together: log all, send one summary
+    if held:
+        send(f"⚠️ <b>رشد همزمان بازار</b>: {len(found)} سیگنال\n"
+             f"ارسال جداگانه انجام نشد (همه در لاگ ثبت می‌شوند)\n"
+             f"🕐 {time.strftime('%H:%M', tehran)} تهران")
     rows = []
     for x in found:
         name = escape(x["symbol"].replace("-USDT-SWAP", ""))
@@ -1273,7 +1329,7 @@ def main():
         moved = (price / x["signal_price"] - 1) * 100
         change = "" if chg == "" else f"تغییر ۲۴ ساعت: {abs(chg):.1f}% {'رشد' if chg >= 0 else 'افت'}\n"
         details.update(risk=risk, third_signal=int(third), big_volume=int(big), **plan)
-        delivery = send(
+        delivery = "held" if held else send(
             f"🔻 <b>SHORT</b>  |  <b>#{name}</b>{'  ·  📊 Stock' if asset == 'Stock' else ''}{'  ' + '⭐' * stars if stars else ''}\n"
             f"━━━━━━━━━━━━━━\n"
             f"{star_line}"
@@ -1300,7 +1356,8 @@ def main():
         rows.append(dict(x, **details, delivery=delivery, asset=asset, time_utc=utc, candle_ts=candle_ts,
                          btc_state=state, status="pending", hour_tehran=tehran.tm_hour,
                          weekday=time.strftime("%a", tehran), market_up_pct=market_up, n_signals=len(found)))
-        time.sleep(1.1)
+        if not held:
+            time.sleep(1.1)
 
     new = pd.DataFrame(rows).reindex(columns=list(dict.fromkeys(list(df.columns) + COLUMNS))).astype(object)
     save_log(new if df.empty else pd.concat([df, new], ignore_index=True))
