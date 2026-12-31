@@ -80,8 +80,9 @@ COLUMNS += ["ceil_pos", "ceil_touches", "ceil_age_h", "ceil_width_atr", "ceil_di
 STRONG_BODY_ATR = 0.8  # average body of the 3 candles before the signal
 COLUMNS += ["star"]
 STAR_CLOSE_POS = 0.484  # ⭐ label: the 3 candles before the signal closed low in their range on average
-COLUMNS += ["confirm", "confirm_price", "confirm_delivery", "confirm_sweep", "confirm_engulf"]  # second message, two candles after the signal
-CONFIRM_RISE_PCT = 0.5  # confirmed: the two candles went this far above the signal price and closed back below it
+COLUMNS += ["confirm", "confirm_price", "confirm_delivery", "confirm_sweep", "confirm_engulf", "confirm_break", "confirm_candle"]  # second message, at the first weakness after the signal
+CONFIRM_RISE_PCT = 0.5  # sweep: price went this far above the signal price and closed back below it
+CONFIRM_CANDLES = 4  # every signal is watched up to this many candles after it
 COLUMNS += ["res_retests"]  # later contacts of the level (0 = fresh)
 COLUMNS += ["m15_close_pos"]
 M15_CLOSE_POS = 0.5  # the last 15m candle of the signal hour closed in the lower half of its range; with ⭐ = ⭐⭐
@@ -1175,31 +1176,39 @@ def fmt(price):
 
 
 def confirm_signals(df, candle_ts):
-    """Watch every signal for two more candles. Confirmed drop, either of:
-    sweep: they went CONFIRM_RISE_PCT above the signal price and the second one closed back below it;
-    engulf: a green first candle and a red second one closing at or below the first one's open.
-    Sends a second message; signals are not changed."""
+    """Watch every signal for CONFIRM_CANDLES candles and send one second message at the first weakness,
+    checked from the 2nd candle on, any of:
+    break: a red candle closing below the previous candle's low;
+    engulf: a red candle closing at or below the open of the green candle before it;
+    sweep: price went CONFIRM_RISE_PCT above the signal price and closed back below it.
+    Information only; signals are not changed."""
     if df.empty:
         return df
-    due = df[(pd.to_numeric(df["candle_ts"], errors="coerce") == candle_ts - 2 * H1) & df["confirm"].isna()]
+    age = (candle_ts - pd.to_numeric(df["candle_ts"], errors="coerce")) / H1  # candles closed after the signal
+    due = df[(age >= 2) & (age <= CONFIRM_CANDLES) & (pd.to_numeric(df["confirm"], errors="coerce") != 1)]
     hits = []
     for idx, row in due.iterrows():
         try:
-            d = candles(row["symbol"], "1H", 5)
-            two = None if d is None else d[(d["ts"] == candle_ts - H1) | (d["ts"] == candle_ts)]
-            if two is None or len(two) != 2:
+            start = int(float(row["candle_ts"]))
+            n = int((candle_ts - start) // H1)
+            d = candles(row["symbol"], "1H", CONFIRM_CANDLES + 2)
+            after = None if d is None else d[(d["ts"] > start) & (d["ts"] <= candle_ts)].reset_index(drop=True)
+            if after is None or len(after) != n:
                 continue
             price = float(row["signal_price"])
-            close = float(two["close"].iloc[-1])
-            sweep = float(two["high"].max()) > price * (1 + CONFIRM_RISE_PCT / 100) and close < price
-            o1, o2 = (float(x) for x in two["open"])
-            engulf = float(two["close"].iloc[0]) > o1 and close < o2 and close <= o1  # bearish engulfing
-            ok = sweep or engulf
+            prev, cur = after.iloc[-2], after.iloc[-1]
+            close, high = float(cur["close"]), float(after["high"].max())
+            red = close < cur["open"]
+            signs = {"confirm_break": red and close < prev["low"],
+                     "confirm_engulf": red and prev["close"] > prev["open"] and close <= prev["open"],
+                     "confirm_sweep": high > price * (1 + CONFIRM_RISE_PCT / 100) and close < price}
+            ok = any(signs.values())
             df.at[idx, "confirm"] = int(ok)
-            df.at[idx, "confirm_sweep"], df.at[idx, "confirm_engulf"] = int(sweep), int(engulf)
             if ok:
-                df.at[idx, "confirm_price"] = close
-                hits.append((idx, row["symbol"], price, close, float(two["high"].max()), sweep, engulf))
+                for key, value in signs.items():
+                    df.at[idx, key] = int(value)
+                df.at[idx, "confirm_price"], df.at[idx, "confirm_candle"] = close, n
+                hits.append((idx, row["symbol"], price, close, high, n, signs))
         except Exception as exc:  # the scan must go on
             log.warning("CONFIRM %s: %s", row["symbol"], exc)
     log.info("SHORT_SCALP_DIR | watched=%s | confirmed=%s", len(due), len(hits))
@@ -1212,17 +1221,18 @@ def confirm_signals(df, candle_ts):
         for idx, *_ in hits:
             df.at[idx, "confirm_delivery"] = "held"
         return df
-    for idx, symbol, price, close, high, sweep, engulf in hits:
+    for idx, symbol, price, close, high, n, signs in hits:
         name = escape(symbol.replace("-USDT-SWAP", ""))
-        why = "بعد از سیگنال بالاتر رفت و برگشت (آزمایشی)\n" if sweep else ""
-        if engulf:
-            why += "🕯 الگوی پوشای نزولی (آزمایشی)\n"
+        why = "".join(f"{text}\n" for key, text in (
+            ("confirm_break", "🔻 کندل قرمز زیر کف کندل قبلی بسته شد"),
+            ("confirm_engulf", "🕯 الگوی پوشای نزولی"),
+            ("confirm_sweep", "↩️ بالاتر از سیگنال رفت و برگشت")) if signs[key])
         df.at[idx, "confirm_delivery"] = send(
             f"✅ <b>تأیید ریزش</b>  |  <b>#{name}</b>\n"
             f"━━━━━━━━━━━━━━\n"
-            f"{why}"
+            f"کندل {n} بعد از سیگنال (آزمایشی)\n{why}"
             f"💰 قیمت سیگنال: <code>{fmt(price)}</code>\n"
-            f"🔺 سقف دو کندل: <code>{fmt(high)}</code>\n"
+            f"🔺 سقف بعد از سیگنال: <code>{fmt(high)}</code>\n"
             f"📍 قیمت تأیید: <code>{fmt(close)}</code>\n"
             f"🛑 حد ضرر: <code>{fmt(close * (1 + STOP_PCT / 100))}</code> ({STOP_PCT:g}% بالای قیمت تأیید)\n"
             f"🕐 {clock} تهران")
