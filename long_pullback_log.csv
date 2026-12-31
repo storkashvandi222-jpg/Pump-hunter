@@ -1,0 +1,2 @@
+time_utc,candle_ts,hour_tehran,symbol,side,setup_type,quality_tag,signal_price,entry_low,entry_high,price_at_send,atr_pct,turnover_24h,support_ref,stop_price,sl_pct,target_1,target_2,rr_t1,rr_t2,close_pos,lower_wick_atr,upper_wick_atr,prev_body_atr,trend_12h_pct,btc_state,oi_chg_4h,vol_ratio_20,funding_rate,delivery,status
+2026-12-31 10:00,1798707600000,13,CVX-USDT-SWAP,LONG,LONG_PULLBACK,STD,0.8855,0.88275,0.8855,0.8811,1.344,1935133,0.8556,0.84846066,4.03,0.9271,0.99111803,1.2,3.0,0.937,0.286,,,1.32,Weak,,,,sent,pending
