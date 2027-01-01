@@ -978,6 +978,108 @@ def last_15m_close_pos(m15, candle_ts):
     return round((close - low) / (high - low), 3) if high > low else 0.5
 
 
+FLOW_COLUMNS = ["spot_vol_ratio_1h", "spot_vol_ratio_24h", "premium_pct", "liq_short_usd_1h", "liq_short_usd_4h",
+                "liq_truncated", "book_ask_usd_2pct", "book_bid_usd_2pct", "book_ask_bid_ratio"]
+COLUMNS += FLOW_COLUMNS
+
+
+def get_once(path, params):
+    """One attempt (two if rate limited): many coins have no spot market, which must not slow the scan."""
+    for _ in range(2):
+        try:
+            r = session.get(OKX + path, params=params, timeout=10)
+            if r.status_code == 429:
+                time.sleep(1.5)
+                continue
+            body = r.json()
+            return body.get("data", []) if body.get("code") == "0" else []
+        except Exception as exc:
+            log.warning("GET %s failed: %s", path, exc)
+            return []
+    return []
+
+
+def spot_flow(symbol, candle_ts):
+    """Spot quote volume divided by futures quote volume: low = the rise was mostly leverage."""
+    sides = []
+    for inst in (symbol.replace("-SWAP", ""), symbol):
+        rows = get_once("/api/v5/market/candles", {"instId": inst, "bar": "1H", "limit": "30"})
+        sides.append({int(r[0]): float(r[7]) for r in rows if len(r) >= 9 and candle_ts - 23 * H1 <= int(r[0]) <= candle_ts})
+    spot, swap = sides
+    out = {}
+    if spot.get(candle_ts) is not None and swap.get(candle_ts):
+        out["spot_vol_ratio_1h"] = round(spot[candle_ts] / swap[candle_ts], 4)
+    common = spot.keys() & swap.keys()
+    if len(common) >= 12 and sum(swap[t] for t in common) > 0:
+        out["spot_vol_ratio_24h"] = round(sum(spot[t] for t in common) / sum(swap[t] for t in common), 4)
+    return out
+
+
+def premium(symbol):
+    """Futures price against the spot index, percent."""
+    tick = get_once("/api/v5/market/ticker", {"instId": symbol})
+    index = get_once("/api/v5/market/index-tickers", {"instId": symbol.replace("-SWAP", "")})
+    if not tick or not index or not float(index[0]["idxPx"]):
+        return {}
+    return {"premium_pct": round((float(tick[0]["last"]) / float(index[0]["idxPx"]) - 1) * 100, 4)}
+
+
+def contract_value(symbol):
+    info = get_once("/api/v5/public/instruments", {"instType": "SWAP", "instId": symbol})
+    return float(info[0]["ctVal"]) if info and info[0].get("ctVal") else None
+
+
+def short_liquidations(symbol, candle_ts, value):
+    """USDT value of short positions liquidated in the signal hour and in the 4 hours up to its close."""
+    data = get_once("/api/v5/public/liquidation-orders",
+                    {"instType": "SWAP", "uly": symbol.replace("-SWAP", ""), "state": "filled", "limit": "100"})
+    if not data or value is None:
+        return {}
+    rows = [x for block in data if block.get("instId", symbol) == symbol for x in block.get("details", [])]
+    end, start = candle_ts + H1, candle_ts - 3 * H1
+    total = {1: 0.0, 4: 0.0}
+    for x in rows:
+        ts = int(x["ts"])
+        if x.get("posSide") != "short" or not start <= ts < end:
+            continue
+        usd = float(x["sz"]) * value * float(x["bkPx"])
+        total[4] += usd
+        if ts >= candle_ts:
+            total[1] += usd
+    cut = len(rows) >= 100 and min(int(x["ts"]) for x in rows) > start  # the answer did not reach back far enough
+    return {"liq_short_usd_1h": round(total[1]), "liq_short_usd_4h": round(total[4]), "liq_truncated": int(cut)}
+
+
+def order_book(symbol, value):
+    """Resting sell and buy orders within 2% of the middle price, USDT."""
+    data = get_once("/api/v5/market/books", {"instId": symbol, "sz": "400"})
+    if not data or value is None or not data[0].get("asks") or not data[0].get("bids"):
+        return {}
+    asks, bids = ([(float(r[0]), float(r[1])) for r in data[0][k]] for k in ("asks", "bids"))
+    mid = (asks[0][0] + bids[0][0]) / 2
+    ask = sum(px * sz for px, sz in asks if px <= mid * 1.02) * value
+    bid = sum(px * sz for px, sz in bids if px >= mid * 0.98) * value
+    return {"book_ask_usd_2pct": round(ask), "book_bid_usd_2pct": round(bid),
+            "book_ask_bid_ratio": round(ask / bid, 3) if bid else ""}
+
+
+def flow_info(symbol, candle_ts):
+    """Extra market data for the log only. Each part fails on its own."""
+    out, value = {}, None
+    try:
+        value = contract_value(symbol)
+    except Exception as exc:
+        log.warning("FLOW value %s: %s", symbol, exc)
+    for part, call in (("spot", lambda: spot_flow(symbol, candle_ts)), ("premium", lambda: premium(symbol)),
+                       ("liquidations", lambda: short_liquidations(symbol, candle_ts, value)),
+                       ("book", lambda: order_book(symbol, value))):
+        try:
+            out.update(call())
+        except Exception as exc:
+            log.warning("FLOW %s %s: %s", part, symbol, exc)
+    return out
+
+
 def signal_details(symbol, d, sig, btc):
     """Extra columns for one signal. Information only, never a filter."""
     c = float(d["close"].iloc[-1])
@@ -1015,6 +1117,7 @@ def signal_details(symbol, d, sig, btc):
     except Exception as exc:  # the rest of the details must survive
         log.warning("SQUEEZE %s: %s", symbol, exc)
     out.update(context_info(symbol, d, d4))
+    out.update(flow_info(symbol, int(d["ts"].iloc[-1])))
     try:
         out.update(zone_info(symbol, d))
     except Exception as exc:
