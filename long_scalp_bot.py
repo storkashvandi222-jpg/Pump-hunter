@@ -1,11 +1,17 @@
-"""Standalone DUAL-DIRECTION 1H scalp scanner (LONG + SHORT) — OKX crypto only.
+"""Standalone LONG-ONLY 1H scalp scanner — OKX crypto only.
 
-Fixed:
-  - No artificial distance clamping in find_zone (real ATR distance kept)
-  - Recent-touch lookback reduced to 3 candles, max real distance 1.5 ATR
-  - SL capped by MAX_RISK_PCT / MAX_SL_ATR (no more 24% stops)
-  - Confidence starts at 30 and penalises chase / huge risk
-  - BATCH_MAX prevents spam when the whole market pumps together
+Logic based on BITPROFIT charts (VVV, HOME, HYPE, STRK, ZEC, UNI):
+  - Superichi Bull (3/1 vs 5/2): fast > slow, fresh cross or positive slope
+  - Ribbon whipsaw guard: allows up to 3 flips inside a tight base, otherwise 2
+  - Confirmation candle: bullish, body >= 0.7 ATR (1.0 for breakout), close high
+  - Volume >= 1.0x average 20
+  - Origin: demand zone OR tight recent base (<= 2.0 ATR range)
+  - Anti-chase: body <= 2.4 ATR, close-to-ribbon <= 2.0 ATR, close-to-origin <= 2.5 ATR
+  - Room to next unbroken supply >= 1.2R
+  - Risk cap: SL <= 1.8 ATR and <= 7%
+  - 4H EMA50 + 4H Superichi alignment as confidence
+  - Bull hammer / lower-wick rejection bonus in demand/base
+  - Telegram bot only + CSV log for future analysis
 """
 import logging
 import os
@@ -22,44 +28,52 @@ H1 = 3_600_000
 M15 = 900_000
 TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "").strip()
-LOG_FILE = os.getenv("SCALP_LOG", "dual_scalp_log.csv")
+LOG_FILE = os.getenv("SCALP_LOG", "long_scalp_log.csv")
 UNIVERSE = int(os.getenv("SCALP_UNIVERSE", "0"))
 MAX_PER_SCAN = int(os.getenv("SCALP_MAX_PER_SCAN", "0"))
-BATCH_MAX = int(os.getenv("SCALP_BATCH_MAX", "4"))   # > this many signals same hour -> summary
+BATCH_MAX = int(os.getenv("SCALP_BATCH_MAX", "4"))
 RETENTION_DAYS = int(os.getenv("SCALP_RETENTION_DAYS", "90"))
 MIN_CONFIDENCE = int(os.getenv("SCALP_MIN_CONFIDENCE", "55"))
 
-BODY_ATR_MIN = 1.0
-CLOSE_POS_LONG = 0.70
-CLOSE_POS_SHORT = 0.30
-VOL_RATIO_MIN = 1.1
-MAX_FLIPS = 2
-ICHI_FRESH_BARS = 4
-MAX_WICK_ATR = 1.0
-ZONE_TOL_ATR = 1.5          # max real distance from zone edge
-ZONE_RECENT_LOOKBACK = 3    # only 3 candles back for recent touch
-MAX_SL_ATR = 1.8            # max SL distance in ATR from entry
-MAX_RISK_PCT = 7.0          # max SL % from entry
+BODY_ATR_MIN_BASE = 0.70
+BODY_ATR_MIN_BREAK = 1.00
+BODY_ATR_MAX = 2.40
+CLOSE_POS_LONG = 0.65
+VOL_RATIO_MIN = 1.00
+MAX_FLIPS_NORMAL = 2
+MAX_FLIPS_BASE = 3           # tight base can flip 2-3 times before real breakout
+ICHI_FLIPS_LOOKBACK = 8      # shorter lookback than 11
+ICHI_FRESH_BARS = 6
+MAX_UPPER_WICK_ATR = 1.20
+MAX_ZONE_CLOSE_ATR = 2.50
+MAX_ZONE_OPEN_ATR = 1.20
+MAX_DIST_RIBBON_ATR = 2.00
+MAX_SL_ATR = 1.80
+MAX_RISK_PCT = 7.0
+MIN_ROOM_R = 1.20
 
 EXCLUDED = set("""WTI BRENT OIL CRUDE USOIL UKOIL XTI XBR NATGAS NG GAS LNG AAPL TSLA NVDA MSFT AMZN META
 GOOGL GOOG NFLX COIN MSTR AMD INTC ORCL IBM CRM AVGO QCOM MU ADBE CSCO PYPL SHOP UBER ABNB DIS NKE BA JPM
 BAC WFC C GS MS V MA XOM CVX PFE MRNA JNJ LLY UNH COST WMT KO PEP MCD SBUX T VZ F GM CAT GE PLTR SNOW PANW
 CRWD ARM SMCI DELL SPX SP500 NDX NASDAQ DJI DJIA US30 US500 US100 DAX FTSE NIKKEI HSI""".split())
 
-COLUMNS = ["time_utc", "candle_ts", "symbol", "direction", "signal_price", "price_at_send",
-           "confidence", "confidence_label", "confidence_reasons",
-           "entry", "sl", "tp1", "tp2", "rr", "risk_pct",
-           "zone_low", "zone_high", "zone_dist_atr", "zone_type",
-           "ichi_age", "ichi_flips", "ichi_slope",
-           "body_atr", "close_pos", "upper_wick_atr", "lower_wick_atr",
-           "vol_ratio", "atr_pct", "chg_24h",
-           "btc_state", "coin_4h_ema50_up",
-           "delivery", "status", "r1h", "r4h", "mfe_4h", "mae_4h",
-           "high_1h", "low_1h", "market_up_pct", "n_signals",
-           "hour_tehran", "weekday"]
+COLUMNS = [
+    "time_utc", "candle_ts", "symbol", "direction", "signal_price", "price_at_send",
+    "confidence", "confidence_label", "confidence_reasons",
+    "entry", "sl", "tp1", "tp2", "rr", "risk_pct", "room_r",
+    "zone_low", "zone_high", "zone_dist_atr", "zone_type",
+    "base_low", "base_high", "base_range_atr",
+    "ichi_age", "ichi_flips", "ichi_slope", "dist_ribbon_atr",
+    "body_atr", "close_pos", "upper_wick_atr", "lower_wick_atr",
+    "vol_ratio", "atr_pct", "chg_24h",
+    "btc_state", "coin_4h_ema50_up", "coin_4h_ichi_up",
+    "delivery", "status", "r1h", "r4h", "mfe_4h", "mae_4h",
+    "high_1h", "low_1h", "market_up_pct", "n_signals",
+    "hour_tehran", "weekday",
+]
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
-log = logging.getLogger("dual_scalp")
+log = logging.getLogger("long_scalp")
 session = requests.Session()
 
 
@@ -255,52 +269,12 @@ def get_zones(df1h, hist_df):
     return demand_zones, supply_zones, atr
 
 
-def find_zone(zones, price, atr, direction, df1h=None, lookback=ZONE_RECENT_LOOKBACK):
-    """Find nearest zone. Real distance is kept; recent touch only allows small gap."""
-    best = None
-    recent_low = recent_high = None
-    if df1h is not None and len(df1h) >= lookback + 1:
-        recent_low = float(df1h["low"].iloc[-(lookback + 1):-1].min())
-        recent_high = float(df1h["high"].iloc[-(lookback + 1):-1].max())
-
-    for low, high in zones:
-        if direction == "LONG":
-            if price < low - 0.25 * atr:
-                continue
-            if low <= price <= high:
-                dist = 0.0
-            elif price > high:
-                dist = (price - high) / atr
-            else:
-                dist = (low - price) / atr
-            # recent touch: only help if real dist is modest (<= 2x tolerance)
-            if dist > ZONE_TOL_ATR and dist <= ZONE_TOL_ATR * 2.0 and recent_low is not None:
-                if recent_low <= high + 0.25 * atr and recent_low >= low - 0.5 * atr:
-                    dist = dist * 0.8   # slight discount, not artificial 0.5
-        else:
-            if price > high + 0.25 * atr:
-                continue
-            if low <= price <= high:
-                dist = 0.0
-            elif price < low:
-                dist = (low - price) / atr
-            else:
-                dist = (price - high) / atr
-            if dist > ZONE_TOL_ATR and dist <= ZONE_TOL_ATR * 2.0 and recent_high is not None:
-                if recent_high >= low - 0.25 * atr and recent_high <= high + 0.5 * atr:
-                    dist = dist * 0.8
-        if dist <= ZONE_TOL_ATR:
-            if best is None or dist < best[0]:
-                best = (dist, low, high)
-    return best
-
-
-def ichi_metrics(diff):
+def ichi_metrics(diff, lookback=ICHI_FLIPS_LOOKBACK):
     if len(diff) < 2:
         return 0, 999
     sign = np.where(diff >= 0, 1, -1)
-    span = MAX_FLIPS + 9
-    flips = int(np.sum(sign[-span:][1:] != sign[-span:][:-1])) if len(sign) >= span else 0
+    span = min(len(sign), lookback + 1)
+    flips = int(np.sum(sign[-span:][1:] != sign[-span:][:-1])) if span >= 2 else 0
     last_change = None
     for i in range(len(sign) - 1, 0, -1):
         if sign[i] != sign[i - 1]:
@@ -310,58 +284,140 @@ def ichi_metrics(diff):
     return flips, age
 
 
+def recent_base(df1h, atr):
+    """Tight recent base of 4–14 candles before the signal candle."""
+    prev = df1h.iloc[:-1]
+    if len(prev) < 4:
+        return None
+    best = None
+    for k in range(4, min(15, len(prev) + 1)):
+        win = prev.iloc[-k:]
+        lo = float(win["low"].min())
+        hi = float(win["high"].max())
+        rng_atr = (hi - lo) / atr if atr > 0 else 99
+        if rng_atr <= 2.0:
+            best = (lo, hi, k, rng_atr)
+            break
+    if best is None:
+        lo = float(prev.iloc[-6:]["low"].min())
+        hi = float(prev.iloc[-6:]["high"].max())
+        best = (lo, hi, 6, (hi - lo) / atr if atr > 0 else 99)
+    return {
+        "base_low": best[0],
+        "base_high": best[1],
+        "base_bars": best[2],
+        "base_range_atr": round(float(best[3]), 2),
+    }
+
+
+def find_long_origin(demand_zones, df1h, price, open_, low_, atr):
+    """Return (zone_dist_close_atr, zone_low, zone_high, zone_type, base_info) or None."""
+    base = recent_base(df1h, atr)
+    best = None
+
+    for low, high in demand_zones:
+        if (low - 0.5 * atr <= open_ <= high + 0.8 * atr) or \
+           (low - 0.5 * atr <= low_ <= high + 0.8 * atr):
+            dist_open = 0.0 if low - 0.3 * atr <= open_ <= high + 0.5 * atr else \
+                        min(abs(open_ - low), abs(open_ - high)) / atr
+            dist_close = 0.0 if low <= price <= high else (price - high) / atr if price > high else (low - price) / atr
+            if dist_open <= MAX_ZONE_OPEN_ATR and dist_close <= MAX_ZONE_CLOSE_ATR:
+                score = dist_open + dist_close * 0.5
+                if best is None or score < best[0]:
+                    best = (score, dist_close, low, high, "demand")
+
+    if base is not None:
+        lo, hi = base["base_low"], base["base_high"]
+        if open_ <= hi + 0.4 * atr and low_ <= hi + 0.5 * atr and price > hi:
+            dist_close = (price - hi) / atr
+            if dist_close <= MAX_ZONE_CLOSE_ATR:
+                score = dist_close * 0.5
+                if best is None or score < best[0]:
+                    best = (score, dist_close, lo, hi, "base")
+
+    if best is None:
+        return None
+    _, dist_close, zlow, zhigh, ztype = best
+    return dist_close, zlow, zhigh, ztype, base
+
+
 def check_basic(item, candle_ts):
     sym, price, turnover = item
     try:
         df = candles(sym, "1H", 300)
         if df is None or len(df) < 60 or int(df["ts"].iloc[-1]) != candle_ts:
             return None
+
         high = df["high"].to_numpy(dtype=float)
         low = df["low"].to_numpy(dtype=float)
         close = df["close"].to_numpy(dtype=float)
         atr = atr_of(high, low, close)
         if not atr > 0:
             return None
+
         last = df.iloc[-1]
         open_ = float(last["open"])
         high_ = float(last["high"])
         low_ = float(last["low"])
         close_ = float(last["close"])
-        body = abs(close_ - open_)
+        if close_ <= open_:
+            return None
+
+        body = close_ - open_
         body_atr = body / atr
+        if body_atr < BODY_ATR_MIN_BASE or body_atr > BODY_ATR_MAX:
+            return None
+
         rng = high_ - low_
         close_pos = (close_ - low_) / rng if rng > 0 else 0.5
-        upper_wick_atr = (high_ - max(open_, close_)) / atr
+        upper_wick_atr = (high_ - close_) / atr
         lower_wick_atr = (min(open_, close_) - low_) / atr
+        if close_pos < CLOSE_POS_LONG or upper_wick_atr > MAX_UPPER_WICK_ATR:
+            return None
+
         vol_base = float(df["vol"].iloc[-21:-1].mean())
         vol_ratio = float(df["vol"].iloc[-1]) / vol_base if vol_base > 0 else 0.0
+        if vol_ratio < VOL_RATIO_MIN:
+            return None
+
         fast = superichi_line(df, 3, 1.0)
         slow = superichi_line(df, 5, 2.0)
         if not (np.isfinite(fast[-1]) and np.isfinite(slow[-1])):
             return None
         diff = fast - slow
-        flips, age = ichi_metrics(diff)
-        slope_fast = (fast[-1] - fast[-2]) / atr if len(fast) >= 2 else 0.0
-        dist_fast_atr = abs(close_ - fast[-1]) / atr
-        long_ok = (diff[-1] > 0 and (age <= ICHI_FRESH_BARS or slope_fast > 0.05)
-                   and flips <= MAX_FLIPS
-                   and body_atr >= BODY_ATR_MIN and close_pos >= CLOSE_POS_LONG
-                   and upper_wick_atr <= MAX_WICK_ATR and vol_ratio >= VOL_RATIO_MIN)
-        short_ok = (diff[-1] < 0 and (age <= ICHI_FRESH_BARS or slope_fast < -0.05)
-                    and flips <= MAX_FLIPS
-                    and body_atr >= BODY_ATR_MIN and close_pos <= CLOSE_POS_SHORT
-                    and lower_wick_atr <= MAX_WICK_ATR and vol_ratio >= VOL_RATIO_MIN)
-        if not (long_ok or short_ok):
+        if diff[-1] <= 0:
             return None
-        direction = "LONG" if long_ok else "SHORT"
+
+        flips, age = ichi_metrics(diff)
+        base = recent_base(df, atr)
+        tight_base = base is not None and base["base_range_atr"] <= 1.5
+        flip_cap = MAX_FLIPS_BASE if tight_base else MAX_FLIPS_NORMAL
+        if flips > flip_cap:
+            return None
+
+        slope_fast = (fast[-1] - fast[-2]) / atr if len(fast) >= 2 else 0.0
+        if not (age <= ICHI_FRESH_BARS or slope_fast > 0.05):
+            return None
+
+        dist_fast_atr = (close_ - fast[-1]) / atr
+        if dist_fast_atr > MAX_DIST_RIBBON_ATR or dist_fast_atr < -0.5:
+            return None
+
         return {
-            "symbol": sym, "direction": direction, "signal_price": close_,
-            "atr": atr, "atr_pct": round(atr / close_ * 100, 3),
-            "body_atr": round(body_atr, 3), "close_pos": round(close_pos, 3),
-            "upper_wick_atr": round(upper_wick_atr, 3), "lower_wick_atr": round(lower_wick_atr, 3),
+            "symbol": sym,
+            "direction": "LONG",
+            "signal_price": close_,
+            "atr": atr,
+            "atr_pct": round(atr / close_ * 100, 3),
+            "body_atr": round(body_atr, 3),
+            "close_pos": round(close_pos, 3),
+            "upper_wick_atr": round(upper_wick_atr, 3),
+            "lower_wick_atr": round(lower_wick_atr, 3),
             "vol_ratio": round(vol_ratio, 2),
-            "ichi_age": int(age), "ichi_flips": int(flips),
-            "ichi_slope": round(slope_fast, 3), "dist_fast_atr": round(dist_fast_atr, 3),
+            "ichi_age": int(age),
+            "ichi_flips": int(flips),
+            "ichi_slope": round(slope_fast, 3),
+            "dist_ribbon_atr": round(dist_fast_atr, 3),
             "turnover_24h": round(turnover),
             "_df": df,
         }
@@ -371,81 +427,105 @@ def check_basic(item, candle_ts):
 
 
 def confidence_score(cand, btc_st):
-    """Starts at 30 so 100/100 requires truly exceptional alignment."""
-    score = 30
+    score = 35
     reasons = []
-    direction = cand["direction"]
-    coin_4h_up = cand.get("coin_4h_ema50_up")
-    if coin_4h_up is not None:
-        aligned = (direction == "LONG" and coin_4h_up == 1) or (direction == "SHORT" and coin_4h_up == 0)
-        if aligned:
-            score += 15
-            reasons.append("4h_align")
-        else:
-            score -= 20
-            reasons.append("4h_opp")
-    zd = cand["zone_dist_atr"]
-    if zd <= 0.25:
+
+    if cand.get("coin_4h_ema50_up") == 1:
+        score += 12
+        reasons.append("4h_ema_up")
+    elif cand.get("coin_4h_ema50_up") == 0:
+        score -= 18
+        reasons.append("4h_ema_down")
+
+    if cand.get("coin_4h_ichi_up") == 1:
         score += 10
-        reasons.append("zone_in")
-    elif zd <= 0.75:
-        score += 5
-        reasons.append("zone_near")
-    elif zd > 1.2:
-        score -= 15
-        reasons.append(f"zone_far={zd:.2f}")
+        reasons.append("4h_ichi_bull")
+    elif cand.get("coin_4h_ichi_up") == 0:
+        score -= 10
+        reasons.append("4h_ichi_bear")
+
+    ztype = cand.get("zone_type", "")
+    if ztype == "base":
+        score += 12
+        reasons.append("base_break")
+    elif ztype == "demand":
+        score += 10
+        reasons.append("demand_zone")
+
+    zd = cand["zone_dist_atr"]
+    if zd <= 1.0:
+        score += 6
+        reasons.append(f"zone={zd:.2f}atr")
+    elif zd > 1.8:
+        score -= 8
+        reasons.append(f"zone_far={zd:.2f}atr")
+
     vr = cand["vol_ratio"]
     if vr >= 2.0:
         score += 10
         reasons.append(f"vol={vr:.1f}")
     elif vr >= 1.5:
-        score += 6
+        score += 7
         reasons.append(f"vol={vr:.1f}")
-    elif vr >= 1.1:
+    else:
         score += 3
         reasons.append(f"vol={vr:.1f}")
+
     if cand["body_atr"] >= 1.5:
         score += 6
         reasons.append("body_big")
-    elif cand["body_atr"] >= 1.2:
-        score += 3
-        reasons.append("body_ok")
-    if direction == "LONG" and cand["close_pos"] >= 0.85:
+    if cand["close_pos"] >= 0.85:
         score += 4
         reasons.append("close_strong")
-    if direction == "SHORT" and cand["close_pos"] <= 0.15:
-        score += 4
-        reasons.append("close_strong")
+
     if cand["ichi_age"] <= 2:
-        score += 10
+        score += 8
         reasons.append("cross_fresh")
     elif cand["ichi_age"] <= 4:
-        score += 5
+        score += 4
         reasons.append("cross_recent")
     if cand["ichi_flips"] == 0:
         score += 4
         reasons.append("no_flips")
-    elif cand["ichi_flips"] >= 2:
+    elif cand["ichi_flips"] == 3:
+        score -= 2
+        reasons.append("3_flips_base")
+
+    if cand.get("lower_wick_atr", 0) >= 0.40:
+        score += 5
+        reasons.append("bull_wick")
+    if cand.get("base_range_atr", 99) <= 1.5:
+        score += 4
+        reasons.append("tight_base")
+
+    room_r = cand.get("room_r")
+    if room_r is not None:
+        if room_r >= 2.0:
+            score += 8
+            reasons.append(f"room={room_r:.1f}R")
+        elif room_r >= MIN_ROOM_R:
+            score += 4
+            reasons.append(f"room={room_r:.1f}R")
+        else:
+            score -= 12
+            reasons.append(f"room_low={room_r:.1f}R")
+
+    rp = cand.get("risk_pct", 0)
+    if rp > 6.0:
+        score -= 12
+        reasons.append(f"risk={rp:.1f}%")
+
+    if cand.get("dist_ribbon_atr", 0) > 1.6:
         score -= 10
-        reasons.append(f"flips={cand['ichi_flips']}")
-    if direction == "SHORT" and btc_st == "Weak":
+        reasons.append("extended")
+
+    if btc_st == "Strong":
         score += 3
-    if direction == "LONG" and btc_st == "Strong":
-        score += 3
-    if direction == "SHORT" and btc_st == "Short Squeeze":
+        reasons.append("btc_strong")
+    elif btc_st == "Short Squeeze":
         score -= 8
         reasons.append("btc_squeeze")
-    if cand.get("dist_fast_atr", 0) > 2.0:
-        score -= 12
-        reasons.append("extended")
-    # risk penalty
-    rp = cand.get("risk_pct", 0)
-    if rp > 8.0:
-        score -= 25
-        reasons.append(f"risk={rp:.1f}%")
-    elif rp > 6.0:
-        score -= 12
-        reasons.append(f"risk={rp:.1f}%")
+
     score = max(0, min(100, int(round(score))))
     label = "HIGH" if score >= 70 else "MEDIUM" if score >= 55 else "LOW"
     return score, label, "|".join(reasons) if reasons else "neutral"
@@ -456,58 +536,86 @@ def enrich_candidate(cand, candle_ts, btc_st):
     df1h = cand.pop("_df")
     price = cand["signal_price"]
     atr = cand["atr"]
-    direction = cand["direction"]
+    last = df1h.iloc[-1]
+    open_ = float(last["open"])
+    low_ = float(last["low"])
 
     hist = long_history(sym, pages=3)
     if hist is None:
-        log.info("DROP %s %s | hist=None", sym, direction)
+        log.info("DROP %s LONG | hist=None", sym)
         return None
     hist = hist[hist["ts"] <= candle_ts].reset_index(drop=True)
 
     demand_zones, supply_zones, _ = get_zones(df1h, hist)
-    zones = demand_zones if direction == "LONG" else supply_zones
-    z = find_zone(zones, price, atr, direction, df1h=df1h)
-    if z is None:
-        log.info("DROP %s %s | no_zone price=%.6g atr=%.6g demand=%d supply=%d",
-                 sym, direction, price, atr, len(demand_zones), len(supply_zones))
+    origin = find_long_origin(demand_zones, df1h, price, open_, low_, atr)
+    if origin is None:
+        log.info("DROP %s LONG | no_origin open=%.6g low=%.6g close=%.6g atr=%.6g demand=%d",
+                 sym, open_, low_, price, atr, len(demand_zones))
         return None
 
-    zone_dist, zone_low, zone_high = z
-    entry = price
-    if direction == "LONG":
-        structural_sl = min(zone_low, entry - 1.0 * atr) - 0.5 * atr
-        sl = max(structural_sl, entry - MAX_SL_ATR * atr)
-        sl = max(sl, entry * (1 - MAX_RISK_PCT / 100))
-        risk = entry - sl
-        tp1 = entry + 1.5 * risk
-        tp2 = entry + 2.5 * risk
-    else:
-        structural_sl = max(zone_high, entry + 1.0 * atr) + 0.5 * atr
-        sl = min(structural_sl, entry + MAX_SL_ATR * atr)
-        sl = min(sl, entry * (1 + MAX_RISK_PCT / 100))
-        risk = sl - entry
-        tp1 = entry - 1.5 * risk
-        tp2 = entry - 2.5 * risk
-    rr = abs(tp1 - entry) / risk if risk > 0 else 0.0
-    risk_pct = risk / entry * 100 if entry else 0
+    zone_dist, zone_low, zone_high, zone_type, base = origin
+    base = base or {}
+
+    # breakout candle needs stronger body
+    if zone_type == "base" and cand["body_atr"] < BODY_ATR_MIN_BREAK:
+        log.info("DROP %s LONG | weak_breakout_body=%.2f", sym, cand["body_atr"])
+        return None
+
+    structural_sl = min(zone_low, low_) - 0.30 * atr
+    sl = max(structural_sl, price - MAX_SL_ATR * atr)
+    sl = max(sl, price * (1 - MAX_RISK_PCT / 100))
+    risk = price - sl
+    if risk <= 0:
+        log.info("DROP %s LONG | zero_risk", sym)
+        return None
+
+    tp1 = price + 1.5 * risk
+    tp2 = price + 2.5 * risk
+    rr = (tp1 - price) / risk if risk > 0 else 0.0
+    risk_pct = risk / price * 100
+
+    above_supply = sorted([z for z in supply_zones if z[0] > price + 0.15 * atr], key=lambda z: z[0])
+    room_r = None
+    if above_supply:
+        nearest_sup_low = above_supply[0][0]
+        room = nearest_sup_low - price
+        room_r = round(room / risk, 2) if risk > 0 else None
+        if room_r is not None and room_r < 0.8:
+            log.info("DROP %s LONG | room_too_small room_r=%.2f supply_low=%.6g", sym, room_r, nearest_sup_low)
+            return None
 
     d4 = candles(sym, "4H", 100)
-    coin_4h_up = None
+    coin_4h_ema_up = coin_4h_ichi_up = None
     if d4 is not None and len(d4) >= 50:
         ema = d4["close"].ewm(span=50, adjust=False).mean().iloc[-1]
-        coin_4h_up = int(d4["close"].iloc[-1] > ema)
+        coin_4h_ema_up = int(d4["close"].iloc[-1] > ema)
+        f4, s4 = superichi_line(d4, 3, 1.0), superichi_line(d4, 5, 2.0)
+        if np.isfinite(f4[-1]) and np.isfinite(s4[-1]):
+            coin_4h_ichi_up = int(f4[-1] > s4[-1])
+
     chg_24h = round((df1h["close"].iloc[-1] / df1h["close"].iloc[-25] - 1) * 100, 3) if len(df1h) >= 25 else None
 
     cand.update({
-        "zone_low": round(zone_low, 8), "zone_high": round(zone_high, 8),
+        "zone_low": round(zone_low, 8),
+        "zone_high": round(zone_high, 8),
         "zone_dist_atr": round(zone_dist, 3),
-        "zone_type": "demand" if direction == "LONG" else "supply",
-        "entry": round(entry, 8), "sl": round(sl, 8),
-        "tp1": round(tp1, 8), "tp2": round(tp2, 8),
-        "rr": round(rr, 2), "risk_pct": round(risk_pct, 2),
-        "coin_4h_ema50_up": coin_4h_up,
-        "chg_24h": chg_24h, "btc_state": btc_st,
+        "zone_type": zone_type,
+        "base_low": round(base.get("base_low", zone_low), 8),
+        "base_high": round(base.get("base_high", zone_high), 8),
+        "base_range_atr": base.get("base_range_atr", np.nan),
+        "entry": round(price, 8),
+        "sl": round(sl, 8),
+        "tp1": round(tp1, 8),
+        "tp2": round(tp2, 8),
+        "rr": round(rr, 2),
+        "risk_pct": round(risk_pct, 2),
+        "room_r": room_r,
+        "coin_4h_ema50_up": coin_4h_ema_up,
+        "coin_4h_ichi_up": coin_4h_ichi_up,
+        "chg_24h": chg_24h,
+        "btc_state": btc_st,
     })
+
     conf, label, reasons = confidence_score(cand, btc_st)
     cand.update({"confidence": conf, "confidence_label": label, "confidence_reasons": reasons})
     return cand
@@ -563,7 +671,6 @@ def update_results(df, now_ms):
         after = data[data["ts"] >= entry] if data is not None else None
         if after is not None and len(after) and int(after["ts"].iloc[0]) == entry:
             base = float(row["signal_price"])
-            direction = row["direction"]
             pct = lambda v: round((float(v) / base - 1) * 100, 3)
             if now_ms >= entry + 4 * M15:
                 win1 = after[after["ts"] < entry + 4 * M15]
@@ -575,12 +682,8 @@ def update_results(df, now_ms):
                 win4 = after[after["ts"] < entry + 16 * M15]
                 if len(win4) >= 16:
                     df.at[idx, "r4h"] = pct(win4["close"].iloc[-1])
-                    if direction == "LONG":
-                        df.at[idx, "mfe_4h"] = max(0.0, pct(win4["high"].max()))
-                        df.at[idx, "mae_4h"] = max(0.0, -pct(win4["low"].min()))
-                    else:
-                        df.at[idx, "mfe_4h"] = max(0.0, -pct(win4["low"].min()))
-                        df.at[idx, "mae_4h"] = max(0.0, pct(win4["high"].max()))
+                    df.at[idx, "mfe_4h"] = max(0.0, pct(win4["high"].max()))
+                    df.at[idx, "mae_4h"] = max(0.0, -pct(win4["low"].min()))
                     df.at[idx, "status"] = "done"
             if df.at[idx, "status"] == "pending" and now_ms > entry + 8 * H1:
                 df.at[idx, "status"] = "expired"
@@ -616,29 +719,26 @@ def fmt(price):
 
 
 def build_message(cand, tehran_time, name):
-    direction = cand["direction"]
-    emoji = "🔺 LONG" if direction == "LONG" else "🔻 SHORT"
-    risk_pct = cand["risk_pct"]
-    aligned = None
-    if cand.get("coin_4h_ema50_up") is not None:
-        aligned = (direction == "LONG" and cand["coin_4h_ema50_up"] == 1) or \
-                  (direction == "SHORT" and cand["coin_4h_ema50_up"] == 0)
-    aligned_txt = "🟢 aligned" if aligned else "🔴 opposite" if aligned is False else "⚪"
-    ichi_txt = "Bull" if direction == "LONG" else "Bear"
+    ema4 = cand.get("coin_4h_ema50_up")
+    ichi4 = cand.get("coin_4h_ichi_up")
+    trend_txt = "🟢" if (ema4 == 1 and ichi4 == 1) else "🟡" if (ema4 == 1 or ichi4 == 1) else "🔴"
+    room = cand.get("room_r")
+    room_txt = f"{room:.1f}R" if room is not None else "open"
     return (
-        f"{emoji}  |  <b>#{name}</b>\n"
+        f"🔺 LONG  |  <b>#{name}</b>\n"
         f"━━━━━━━━━━━━━━\n"
         f"🎯 Confidence: <b>{cand['confidence']}/100 ({cand['confidence_label']})</b>\n"
         f"<i>{escape(cand['confidence_reasons'])}</i>\n"
         f"💰 Entry: <code>{fmt(cand['entry'])}</code>\n"
-        f"🛑 SL: <code>{fmt(cand['sl'])}</code>  (risk {risk_pct:.1f}%)\n"
+        f"🛑 SL: <code>{fmt(cand['sl'])}</code>  (risk {cand['risk_pct']:.1f}%)\n"
         f"🎯 TP1: <code>{fmt(cand['tp1'])}</code>  |  TP2: <code>{fmt(cand['tp2'])}</code>\n"
-        f"📦 Zone: {cand['zone_type']} <code>{fmt(cand['zone_low'])}</code> – <code>{fmt(cand['zone_high'])}</code> "
+        f"📦 Origin: {cand['zone_type']} <code>{fmt(cand['zone_low'])}</code> – <code>{fmt(cand['zone_high'])}</code> "
         f"(dist {cand['zone_dist_atr']:.2f} ATR)\n"
-        f"📈 Ichi: {ichi_txt}  |  age {cand['ichi_age']}  |  flips {cand['ichi_flips']}  |  slope {cand['ichi_slope']:+.2f}\n"
+        f"🧱 Base: <code>{fmt(cand['base_low'])}</code> – <code>{fmt(cand['base_high'])}</code>\n"
+        f"📈 Ichi: Bull  |  age {cand['ichi_age']}  |  flips {cand['ichi_flips']}  |  dist {cand['dist_ribbon_atr']:+.2f} ATR\n"
         f"📊 Vol {cand['vol_ratio']:.2f}x  |  ATR {cand['atr_pct']:.2f}%  |  24h {cand['chg_24h']:+.1f}%\n"
-        f"🔭 4H: {aligned_txt}\n"
-        f"₿ BTC: {cand['btc_state']}\n"
+        f"🛣 Room to supply: {room_txt}\n"
+        f"🔭 4H: {trend_txt}  |  ₿ BTC: {cand['btc_state']}\n"
         f"🕐 {time.strftime('%H:%M', tehran_time)} (Tehran)"
     )
 
@@ -654,11 +754,12 @@ def main():
     save_log(df)
 
     if (pd.to_numeric(df["candle_ts"], errors="coerce") == candle_ts).any():
-        log.info("DUAL_SCALP | this candle was already reported")
+        log.info("LONG_SCALP | this candle was already reported")
         return
 
     btc_st = btc_state()
     log.info("BTC state: %s | MIN_CONFIDENCE=%s", btc_st, MIN_CONFIDENCE)
+
     coins = universe()
     moves = []
 
@@ -673,7 +774,7 @@ def main():
         raw = [x for x in pool.map(worker, coins) if x is not None]
 
     raw = sorted(raw, key=lambda x: x["turnover_24h"], reverse=True)[:MAX_PER_SCAN or None]
-    log.info("DUAL_SCALP | checked=%s | raw_candidates=%s", len(coins), len(raw))
+    log.info("LONG_SCALP | checked=%s | raw_candidates=%s", len(coins), len(raw))
     if not raw:
         return
 
@@ -688,7 +789,6 @@ def main():
     rows = []
     sent_n = skip_n = drop_n = 0
 
-    # first pass: enrich everything
     enriched_list = []
     for cand in raw:
         try:
@@ -701,11 +801,10 @@ def main():
             continue
         enriched_list.append(enriched)
 
-    # batch guard: if too many to send, keep top N by confidence
     to_send = [e for e in enriched_list if e["confidence"] >= MIN_CONFIDENCE and e["confidence_label"] != "LOW"]
     if BATCH_MAX and len(to_send) > BATCH_MAX:
         to_send = sorted(to_send, key=lambda x: (x["confidence"], x["turnover_24h"]), reverse=True)[:BATCH_MAX]
-        send(f"⚠️ <b>اسپم سیگنال همزمان</b>: بیش از {BATCH_MAX} سیگنال در یک ساعت — فقط {BATCH_MAX} مورد برتر ارسال شد.")
+        send(f"⚠️ <b>اسپم سیگنال LONG</b>: بیش از {BATCH_MAX} سیگنال در یک ساعت — فقط {BATCH_MAX} مورد برتر ارسال شد.")
 
     send_ids = {id(e) for e in to_send}
 
@@ -715,13 +814,13 @@ def main():
             msg = build_message(enriched, tehran, name)
             enriched["delivery"] = send(msg)
             sent_n += 1
-            log.info("SENT %s %s conf=%s %s | %s", enriched["symbol"], enriched["direction"],
+            log.info("SENT %s LONG conf=%s %s | %s", enriched["symbol"],
                      enriched["confidence"], enriched["confidence_label"], enriched["confidence_reasons"])
             time.sleep(1.1)
         else:
             enriched["delivery"] = "skipped"
             skip_n += 1
-            log.info("SKIP %s %s conf=%s %s | %s", enriched["symbol"], enriched["direction"],
+            log.info("SKIP %s LONG conf=%s %s | %s", enriched["symbol"],
                      enriched["confidence"], enriched["confidence_label"], enriched["confidence_reasons"])
 
         enriched.update({
@@ -732,7 +831,7 @@ def main():
         })
         rows.append({k: enriched.get(k, np.nan) for k in COLUMNS})
 
-    log.info("DUAL_SCALP | sent=%d skipped=%d dropped=%d", sent_n, skip_n, drop_n)
+    log.info("LONG_SCALP | sent=%d skipped=%d dropped=%d", sent_n, skip_n, drop_n)
 
     if rows:
         new = pd.DataFrame(rows).reindex(columns=list(dict.fromkeys(list(df.columns) + COLUMNS))).astype(object)
