@@ -2,7 +2,7 @@ name: weekly-analyzer
 
 on:
   schedule:
-    - cron: "30 6 * * 5"   # Friday 10:00 Tehran (UTC+3:30)
+    - cron: "30 6 * * 5"   # جمعه‌ها ساعت ۱۰:۰۰ تهران (UTC+3:30)
   workflow_dispatch:
 
 concurrency:
@@ -27,13 +27,12 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-          cache: "pip"
+          # مهم: cache: "pip" حذف شد تا خطای Post Setup Python رفع شود
 
       - name: Install dependencies
         run: pip install --no-cache-dir pandas numpy requests
 
       - name: Run analyzer
-        id: analyze
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -41,28 +40,28 @@ jobs:
         run: |
           set -uo pipefail
           if [ ! -f "$SCALP_LOG" ]; then
-            echo "❌ Log file not found: $SCALP_LOG" | tee analyzer_report.txt
-            echo "Files in repo root:" >> analyzer_report.txt
+            echo "❌ فایل لاگ پیدا نشد: $SCALP_LOG" | tee analyzer_report.txt
+            echo "فایل‌های موجود در مخزن:" >> analyzer_report.txt
             ls -la >> analyzer_report.txt
             exit 0
           fi
-          # run analyzer, capture both stdout+stderr, keep going even on exit≠0
+          # خروجی کامل در analyzer_report.txt ذخیره می‌شود؛ خلاصه هم به تلگرام می‌رود
           python analyzer.py "$SCALP_LOG" --telegram 2>&1 | tee analyzer_report.txt
 
-      - name: Commit report
+      - name: Commit full report
         if: always()
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
           if [ ! -f analyzer_report.txt ]; then
-            echo "no report file — skipping commit"
+            echo "فایل گزارش وجود ندارد — کامیت انجام نشد"
             exit 0
           fi
 
           git add analyzer_report.txt
           if git diff --staged --quiet; then
-            echo "no changes in analyzer_report.txt — skipping commit"
+            echo "تغییری در گزارش نیست — کامیت انجام نشد"
             exit 0
           fi
 
