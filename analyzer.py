@@ -14,10 +14,15 @@ FEE, H = 0.1, 3_600_000
 FEATURES = ["turnover_24h", "atr_pct", "chg_24h", "chg_7d", "body_atr", "close_pos", "prev_body_atr",
             "ema200_1h_pct", "listing_age_days", "arrow_w4", "market_up_pct", "btc_chg_24h", "rsi", "hour", "n_batch",
             "close_pos3", "green_before", "body3_atr", "run4_atr", "base_range_atr", "ch_slope_atr", "ch_width_pct",
-            "reg48_slope_atr", "reg48_pos", "reg168_slope_atr", "reg168_pos", "ceil_dist_pct", "ceil_touches"]
+            "reg48_slope_atr", "reg48_pos", "reg168_slope_atr", "reg168_pos", "ceil_dist_pct", "ceil_touches",
+            "spot_vol_ratio_1h", "spot_vol_ratio_24h", "premium_pct", "liq_short_usd_1h", "liq_short_usd_4h",
+            "book_ask_bid_ratio"]
 ENTRIES = [("همان لحظه", "now"), ("۱٪ بهتر", 1), ("۲٪ بهتر", 2), ("۳٪ بهتر", 3), ("بعد از تأیید کندل ۱ ساعته", "confirm")]
 TARGETS, STOPS = [None, 2, 3, 5], [3, 5, 7]
 MIN_TRADES = 40
+NEW_DATA = [("spot_vol_ratio_1h", "حجم اسپات به فیوچرز"), ("liq_short_usd_4h", "لیکویید شورت‌ها"),
+            ("premium_pct", "اختلاف فیوچرز و اسپات"), ("book_ask_bid_ratio", "دیوار فروش به خرید")]
+MIN_NEW = 200
 
 
 def load():
@@ -122,6 +127,25 @@ def check_rule(title, d, side, cut):
     return text + ("✅ روی داده جدید هم جواب داد" if ok else "❌ روی داده جدید تأیید نشد؛ استفاده نکن")
 
 
+def new_data(d, net):
+    """Data logged only recently: compare its high and low half, in the older and newer signals separately."""
+    lines = []
+    for column, name in NEW_DATA:
+        x = pd.to_numeric(d[column], errors="coerce") if column in d else pd.Series(np.nan, index=d.index)
+        x = x[x.notna() & (d["live"] == 1)]
+        if len(x) < MIN_NEW:
+            lines.append(f"{name}: هنوز کافی نیست ({len(x)} از {MIN_NEW})")
+            continue
+        gaps, half = [], len(x) // 2
+        for part in (x.iloc[:half], x.iloc[half:]):
+            high = part > x.iloc[:half].median()
+            gaps.append(net[part.index][high].mean() - net[part.index][~high].mean())
+        same = np.sign(gaps[0]) == np.sign(gaps[1]) and min(abs(g) for g in gaps) >= 0.3
+        side = "بیشتر بودنش بهتر" if gaps[1] > 0 else "کمتر بودنش بهتر"
+        lines.append(f"{name}: " + (f"✅ {side} ({gaps[0]:+.2f} و {gaps[1]:+.2f})" if same else "❌ اثر ثابتی ندارد"))
+    return "<b>داده‌های تازه</b>\n" + "\n".join(lines)
+
+
 def report(d):
     d = d.assign(bars=[parse(p) for p in d["path_4h"]])
     d["group"] = score(d)
@@ -142,6 +166,8 @@ def report(d):
     parts.append(check_rule("شورت روی همه سیگنال‌ها", scored, -1, cut))
     parts.append(check_rule("شورت روی دسته موافق", scored[scored["group"] == "agree"], -1, cut))
     parts.append(check_rule("لانگ روی دسته مخالف", scored[scored["group"] == "against"], 1, cut))
+    every = pd.Series([trade(b, -1, "now", None, 5) for b in d["bars"]], index=d.index)
+    parts.append(new_data(d, every))
     return "\n━━━━━━━━━━\n".join(parts)
 
 
