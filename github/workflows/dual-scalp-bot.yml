@@ -2,7 +2,7 @@ name: dual-scalp-bot
 
 on:
   schedule:
-    - cron: '1 * * * *'   # هر ساعت دقیقهٔ ۱ UTC
+    - cron: '7 * * * *'   # هر ساعت دقیقهٔ ۱ UTC
   workflow_dispatch:
 
 concurrency:
