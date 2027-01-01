@@ -27,7 +27,7 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-          # مهم: cache: "pip" حذف شد تا خطای Post Setup Python رفع شود
+          # cache: "pip" حذف شد تا خطای Post Setup Python رفع شود
 
       - name: Install dependencies
         run: pip install --no-cache-dir pandas numpy requests
@@ -45,7 +45,6 @@ jobs:
             ls -la >> analyzer_report.txt
             exit 0
           fi
-          # خروجی کامل در analyzer_report.txt ذخیره می‌شود؛ خلاصه هم به تلگرام می‌رود
           python analyzer.py "$SCALP_LOG" --telegram 2>&1 | tee analyzer_report.txt
 
       - name: Commit full report
