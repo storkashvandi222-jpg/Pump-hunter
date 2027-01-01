@@ -5,7 +5,8 @@ Signal logic based on BITPROFIT-style charts:
   - Fresh cross or strong slope
   - Displacement candle: body >= 1.0 ATR, close_pos high/low
   - Volume confirmation >= 1.1x average 20
-  - Price near/inside a demand zone (LONG) or supply zone (SHORT)
+  - Price near/inside a demand zone (LONG) or supply zone (SHORT), with
+    recent-touch detection so a clean displacement candle is not rejected
   - Anti-whipsaw: ribbon flips in last 10 candles <= 2
   - 4H trend alignment as confidence (not hard veto)
   - Entry / SL / TP1 / TP2 computed from zone + ATR
@@ -40,7 +41,10 @@ VOL_RATIO_MIN = 1.1
 MAX_FLIPS = 2
 ICHI_FRESH_BARS = 4
 MAX_WICK_ATR = 1.0
-ZONE_TOL_ATR = 1.0
+# FIX (patch 2): raised from 1.0 to 2.5 — a displacement candle (body >= 1 ATR)
+# naturally closes 1.5–2.5 ATR away from the origin zone.
+ZONE_TOL_ATR = 2.5
+ZONE_RECENT_LOOKBACK = 8   # patch 3: how many candles back to check "recent touch"
 
 EXCLUDED = set("""WTI BRENT OIL CRUDE USOIL UKOIL XTI XBR NATGAS NG GAS LNG AAPL TSLA NVDA MSFT AMZN META
 GOOGL GOOG NFLX COIN MSTR AMD INTC ORCL IBM CRM AVGO QCOM MU ADBE CSCO PYPL SHOP UBER ABNB DIS NKE BA JPM
@@ -256,8 +260,16 @@ def get_zones(df1h, hist_df):
     return demand_zones, supply_zones, atr
 
 
-def find_zone(zones, price, atr, direction):
+def find_zone(zones, price, atr, direction, df1h=None, lookback=ZONE_RECENT_LOOKBACK):
+    """Find nearest zone in the given direction.
+    Patch 3: also accept zones that price touched recently (lookback candles before the signal),
+    because a clean displacement candle closes 1.5–2.5 ATR away from its origin zone."""
     best = None
+    recent_low = recent_high = None
+    if df1h is not None and len(df1h) >= lookback + 1:
+        recent_low = float(df1h["low"].iloc[-(lookback + 1):-1].min())
+        recent_high = float(df1h["high"].iloc[-(lookback + 1):-1].max())
+
     for low, high in zones:
         if direction == "LONG":
             if price < low - 0.25 * atr:
@@ -268,6 +280,9 @@ def find_zone(zones, price, atr, direction):
                 dist = (price - high) / atr
             else:
                 dist = (low - price) / atr
+            if dist > ZONE_TOL_ATR and recent_low is not None:
+                if recent_low <= high + 0.25 * atr and recent_low >= low - 0.5 * atr:
+                    dist = min(dist, 0.5)
         else:
             if price > high + 0.25 * atr:
                 continue
@@ -277,6 +292,9 @@ def find_zone(zones, price, atr, direction):
                 dist = (low - price) / atr
             else:
                 dist = (price - high) / atr
+            if dist > ZONE_TOL_ATR and recent_high is not None:
+                if recent_high >= low - 0.25 * atr and recent_high <= high + 0.5 * atr:
+                    dist = min(dist, 0.5)
         if dist <= ZONE_TOL_ATR:
             if best is None or dist < best[0]:
                 best = (dist, low, high)
@@ -287,7 +305,8 @@ def ichi_metrics(diff):
     if len(diff) < 2:
         return 0, 999
     sign = np.where(diff >= 0, 1, -1)
-    flips = int(np.sum(sign[-(MAX_FLIPS + 9):][1:] != sign[-(MAX_FLIPS + 9):][:-1])) if len(sign) >= MAX_FLIPS + 9 else 0
+    span = MAX_FLIPS + 9
+    flips = int(np.sum(sign[-span:][1:] != sign[-span:][:-1])) if len(sign) >= span else 0
     last_change = None
     for i in range(len(sign) - 1, 0, -1):
         if sign[i] != sign[i - 1]:
@@ -430,20 +449,27 @@ def confidence_score(cand, btc_st):
 
 
 def enrich_candidate(cand, candle_ts, btc_st):
+    """Patch 1: every drop reason is now logged."""
     sym = cand["symbol"]
     df1h = cand.pop("_df")
     price = cand["signal_price"]
     atr = cand["atr"]
     direction = cand["direction"]
+
     hist = long_history(sym, pages=3)
     if hist is None:
+        log.info("DROP %s %s | hist=None", sym, direction)
         return None
     hist = hist[hist["ts"] <= candle_ts].reset_index(drop=True)
+
     demand_zones, supply_zones, _ = get_zones(df1h, hist)
     zones = demand_zones if direction == "LONG" else supply_zones
-    z = find_zone(zones, price, atr, direction)
+    z = find_zone(zones, price, atr, direction, df1h=df1h)
     if z is None:
+        log.info("DROP %s %s | no_zone price=%.6g atr=%.6g demand=%d supply=%d",
+                 sym, direction, price, atr, len(demand_zones), len(supply_zones))
         return None
+
     zone_dist, zone_low, zone_high = z
     entry = price
     if direction == "LONG":
@@ -457,17 +483,22 @@ def enrich_candidate(cand, candle_ts, btc_st):
         tp1 = entry - 1.5 * risk
         tp2 = entry - 2.5 * risk
     rr = abs(tp1 - entry) / risk if risk > 0 else 0.0
+
     d4 = candles(sym, "4H", 100)
     coin_4h_up = None
     if d4 is not None and len(d4) >= 50:
         ema = d4["close"].ewm(span=50, adjust=False).mean().iloc[-1]
         coin_4h_up = int(d4["close"].iloc[-1] > ema)
     chg_24h = round((df1h["close"].iloc[-1] / df1h["close"].iloc[-25] - 1) * 100, 3) if len(df1h) >= 25 else None
+
     cand.update({
         "zone_low": round(zone_low, 8), "zone_high": round(zone_high, 8),
-        "zone_dist_atr": round(zone_dist, 3), "zone_type": "demand" if direction == "LONG" else "supply",
-        "entry": round(entry, 8), "sl": round(sl, 8), "tp1": round(tp1, 8), "tp2": round(tp2, 8),
-        "rr": round(rr, 2), "coin_4h_ema50_up": coin_4h_up, "chg_24h": chg_24h, "btc_state": btc_st,
+        "zone_dist_atr": round(zone_dist, 3),
+        "zone_type": "demand" if direction == "LONG" else "supply",
+        "entry": round(entry, 8), "sl": round(sl, 8),
+        "tp1": round(tp1, 8), "tp2": round(tp2, 8),
+        "rr": round(rr, 2), "coin_4h_ema50_up": coin_4h_up,
+        "chg_24h": chg_24h, "btc_state": btc_st,
     })
     conf, label, reasons = confidence_score(cand, btc_st)
     cand.update({"confidence": conf, "confidence_label": label, "confidence_reasons": reasons})
@@ -555,7 +586,7 @@ def send_to(chat_id, text):
                              json={"chat_id": chat_id, "text": text, "parse_mode": "HTML"}, timeout=15)
             if r.ok and r.json().get("ok"):
                 return True
-            log.warning("TELEGRAM HTTP %s", r.status_code)
+            log.warning("TELEGRAM HTTP %s: %s", r.status_code, r.text[:200])
             if r.status_code == 429:
                 time.sleep(float(r.json().get("parameters", {}).get("retry_after", 5)))
         except Exception as exc:
@@ -582,7 +613,8 @@ def build_message(cand, tehran_time, name):
     risk_pct = abs(cand["entry"] - cand["sl"]) / cand["entry"] * 100 if cand["entry"] else 0
     aligned = None
     if cand.get("coin_4h_ema50_up") is not None:
-        aligned = (direction == "LONG" and cand["coin_4h_ema50_up"] == 1) or (direction == "SHORT" and cand["coin_4h_ema50_up"] == 0)
+        aligned = (direction == "LONG" and cand["coin_4h_ema50_up"] == 1) or \
+                  (direction == "SHORT" and cand["coin_4h_ema50_up"] == 0)
     aligned_txt = "🟢 aligned" if aligned else "🔴 opposite" if aligned is False else "⚪"
     ichi_txt = "Bull" if direction == "LONG" else "Bear"
     return (
@@ -646,6 +678,7 @@ def main():
     tehran = time.gmtime(signal_time + 3.5 * 3600)
     market_up = round(100 * sum(moves) / len(moves), 1) if moves else ""
     rows = []
+    sent_n = skip_n = drop_n = 0
 
     for cand in raw:
         try:
@@ -654,21 +687,33 @@ def main():
             log.warning("ENRICH %s: %s", cand["symbol"], exc)
             enriched = None
         if enriched is None:
+            drop_n += 1
             continue
+
         should_send = enriched["confidence"] >= MIN_CONFIDENCE and enriched["confidence_label"] != "LOW"
         if not should_send:
             enriched["delivery"] = "skipped"
+            skip_n += 1
             log.info("SKIP %s %s conf=%s %s | %s", enriched["symbol"], enriched["direction"],
                      enriched["confidence"], enriched["confidence_label"], enriched["confidence_reasons"])
         else:
             name = escape(enriched["symbol"].replace("-USDT-SWAP", ""))
             msg = build_message(enriched, tehran, name)
             enriched["delivery"] = send(msg)
+            sent_n += 1
+            log.info("SENT %s %s conf=%s %s | %s", enriched["symbol"], enriched["direction"],
+                     enriched["confidence"], enriched["confidence_label"], enriched["confidence_reasons"])
             time.sleep(1.1)
-        enriched.update({"time_utc": utc, "candle_ts": candle_ts, "price_at_send": enriched.get("price_at_send", enriched["signal_price"]),
-                         "status": "pending", "market_up_pct": market_up, "n_signals": len(raw),
-                         "hour_tehran": tehran.tm_hour, "weekday": time.strftime("%a", tehran)})
+
+        enriched.update({
+            "time_utc": utc, "candle_ts": candle_ts,
+            "price_at_send": enriched.get("price_at_send", enriched["signal_price"]),
+            "status": "pending", "market_up_pct": market_up, "n_signals": len(raw),
+            "hour_tehran": tehran.tm_hour, "weekday": time.strftime("%a", tehran),
+        })
         rows.append({k: enriched.get(k, np.nan) for k in COLUMNS})
+
+    log.info("DUAL_SCALP | sent=%d skipped=%d dropped=%d", sent_n, skip_n, drop_n)
 
     if rows:
         new = pd.DataFrame(rows).reindex(columns=list(dict.fromkeys(list(df.columns) + COLUMNS))).astype(object)
