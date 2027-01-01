@@ -368,7 +368,7 @@ res_freshness_bars  0.021         0.022 178
     flags: res_valid=1.0 | sq=0.0 | vol=1.16 | ob_in=0.0 | risk=LOW | btc=Weak
 
 ====================================================================================================
-📋 HIGH-QUALITY SHORT SETUPS (res_valid + sq≤1 + in_OB)
+📋 HIGH-QUALITY SHORT SETUPS (res_valid + sq<=1 + in_OB)
 ====================================================================================================
 
   #W  @ 2026-12-31 07:00  |  ✅ WIN  |  r1h=-1.63%  r4h=-2.84%  |  ✅ CONFIRMED at 0.006272 (+2.76% better)
@@ -575,3 +575,5 @@ res_freshness_bars  0.021         0.022 178
 
   baseline wr1h = 54.9%
   Add weights for satisfied conditions. HIGH ≥ 70, MEDIUM ≥ 50, else LOW.
+
+✅ خلاصه به تلگرام ارسال شد
