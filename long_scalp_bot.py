@@ -1,14 +1,20 @@
 """Standalone LONG-ONLY 1H scalp scanner — OKX crypto only.
 
-Logic based on BITPROFIT charts (VVV, HOME, HYPE, STRK, ZEC, UNI):
+Logic based on BITPROFIT charts (VVV, HOME, HYPE, STRK, ZEC, UNI, GMT):
   - Superichi Bull (3/1 vs 5/2): fast > slow, fresh cross or positive slope
   - Ribbon whipsaw guard: allows up to 3 flips inside a tight base, otherwise 2
   - Confirmation candle: bullish, body >= 0.7 ATR (1.0 for breakout), close high
   - Volume >= 1.0x average 20
   - Origin: demand zone OR tight recent base (<= 2.0 ATR range)
-  - Anti-chase: body <= 2.4 ATR, close-to-ribbon <= 2.0 ATR, close-to-origin <= 2.5 ATR
+  - Anti-chase:
+      * demand entry: close within 2.5 ATR of zone edge
+      * base  entry: close within 1.2 ATR of base high (rejects vertical candles like TURBO)
+      * close within 2.0 ATR of Ichi fast line
+  - Structural SL, never clamped:
+      * SL = min(zone_low, signal_low) - 0.3 ATR
+      * DROP if SL is > MAX_RISK_PCT (7%) OR > MAX_SL_ATR (3.0 ATR) away
+      * DROP if SL lands inside/above base high
   - Room to next unbroken supply >= 1.2R
-  - Risk cap: SL <= 1.8 ATR and <= 7%
   - 4H EMA50 + 4H Superichi alignment as confidence
   - Bull hammer / lower-wick rejection bonus in demand/base
   - Telegram bot only + CSV log for future analysis
@@ -41,15 +47,16 @@ BODY_ATR_MAX = 2.40
 CLOSE_POS_LONG = 0.65
 VOL_RATIO_MIN = 1.00
 MAX_FLIPS_NORMAL = 2
-MAX_FLIPS_BASE = 3           # tight base can flip 2-3 times before real breakout
-ICHI_FLIPS_LOOKBACK = 8      # shorter lookback than 11
+MAX_FLIPS_BASE = 3
+ICHI_FLIPS_LOOKBACK = 8
 ICHI_FRESH_BARS = 6
 MAX_UPPER_WICK_ATR = 1.20
-MAX_ZONE_CLOSE_ATR = 2.50
+MAX_DEMAND_CLOSE_ATR = 2.50
+MAX_BASE_CLOSE_ATR = 1.20       # anti-chase: base breakout must be near base edge
 MAX_ZONE_OPEN_ATR = 1.20
 MAX_DIST_RIBBON_ATR = 2.00
-MAX_SL_ATR = 1.80
-MAX_RISK_PCT = 7.0
+MAX_SL_ATR = 3.00               # noise safety (was 1.80 — too tight for valid demand entries)
+MAX_RISK_PCT = 7.00             # real risk cap
 MIN_ROOM_R = 1.20
 
 EXCLUDED = set("""WTI BRENT OIL CRUDE USOIL UKOIL XTI XBR NATGAS NG GAS LNG AAPL TSLA NVDA MSFT AMZN META
@@ -285,7 +292,6 @@ def ichi_metrics(diff, lookback=ICHI_FLIPS_LOOKBACK):
 
 
 def recent_base(df1h, atr):
-    """Tight recent base of 4–14 candles before the signal candle."""
     prev = df1h.iloc[:-1]
     if len(prev) < 4:
         return None
@@ -311,7 +317,12 @@ def recent_base(df1h, atr):
 
 
 def find_long_origin(demand_zones, df1h, price, open_, low_, atr):
-    """Return (zone_dist_close_atr, zone_low, zone_high, zone_type, base_info) or None."""
+    """Return (zone_dist_close_atr, zone_low, zone_high, zone_type, base_info) or None.
+
+    Separate max close distances:
+      - demand zone: MAX_DEMAND_CLOSE_ATR (2.5)
+      - base breakout: MAX_BASE_CLOSE_ATR (1.2) — anti-chase
+    """
     base = recent_base(df1h, atr)
     best = None
 
@@ -321,7 +332,7 @@ def find_long_origin(demand_zones, df1h, price, open_, low_, atr):
             dist_open = 0.0 if low - 0.3 * atr <= open_ <= high + 0.5 * atr else \
                         min(abs(open_ - low), abs(open_ - high)) / atr
             dist_close = 0.0 if low <= price <= high else (price - high) / atr if price > high else (low - price) / atr
-            if dist_open <= MAX_ZONE_OPEN_ATR and dist_close <= MAX_ZONE_CLOSE_ATR:
+            if dist_open <= MAX_ZONE_OPEN_ATR and dist_close <= MAX_DEMAND_CLOSE_ATR:
                 score = dist_open + dist_close * 0.5
                 if best is None or score < best[0]:
                     best = (score, dist_close, low, high, "demand")
@@ -330,7 +341,7 @@ def find_long_origin(demand_zones, df1h, price, open_, low_, atr):
         lo, hi = base["base_low"], base["base_high"]
         if open_ <= hi + 0.4 * atr and low_ <= hi + 0.5 * atr and price > hi:
             dist_close = (price - hi) / atr
-            if dist_close <= MAX_ZONE_CLOSE_ATR:
+            if dist_close <= MAX_BASE_CLOSE_ATR:
                 score = dist_close * 0.5
                 if best is None or score < best[0]:
                     best = (score, dist_close, lo, hi, "base")
@@ -555,20 +566,36 @@ def enrich_candidate(cand, candle_ts, btc_st):
 
     zone_dist, zone_low, zone_high, zone_type, base = origin
     base = base or {}
+    base_low = base.get("base_low", zone_low)
+    base_high = base.get("base_high", zone_high)
 
-    # breakout candle needs stronger body
     if zone_type == "base" and cand["body_atr"] < BODY_ATR_MIN_BREAK:
         log.info("DROP %s LONG | weak_breakout_body=%.2f", sym, cand["body_atr"])
         return None
 
+    # --- Structural SL (real, never clamped) ---
     structural_sl = min(zone_low, low_) - 0.30 * atr
-    sl = max(structural_sl, price - MAX_SL_ATR * atr)
-    sl = max(sl, price * (1 - MAX_RISK_PCT / 100))
-    risk = price - sl
-    if risk <= 0:
+    risk_struct = price - structural_sl
+    if risk_struct <= 0:
         log.info("DROP %s LONG | zero_risk", sym)
         return None
 
+    max_sl_dist = min(MAX_SL_ATR * atr, price * MAX_RISK_PCT / 100)
+    if risk_struct > max_sl_dist:
+        log.info(
+            "DROP %s LONG | sl_too_wide_struct=%.2f%% (max=%.2f%%) dist_base=%.2fATR",
+            sym, risk_struct / price * 100, MAX_RISK_PCT,
+            (price - base_high) / atr if atr > 0 else 0,
+        )
+        return None
+
+    sl = structural_sl
+    # Safety: SL must sit strictly below base_high / zone_low (structure intact)
+    if zone_type == "base" and sl >= base_high - 0.10 * atr:
+        log.info("DROP %s LONG | sl_inside_base sl=%.6g base_high=%.6g", sym, sl, base_high)
+        return None
+
+    risk = price - sl
     tp1 = price + 1.5 * risk
     tp2 = price + 2.5 * risk
     rr = (tp1 - price) / risk if risk > 0 else 0.0
@@ -600,8 +627,8 @@ def enrich_candidate(cand, candle_ts, btc_st):
         "zone_high": round(zone_high, 8),
         "zone_dist_atr": round(zone_dist, 3),
         "zone_type": zone_type,
-        "base_low": round(base.get("base_low", zone_low), 8),
-        "base_high": round(base.get("base_high", zone_high), 8),
+        "base_low": round(base_low, 8),
+        "base_high": round(base_high, 8),
         "base_range_atr": base.get("base_range_atr", np.nan),
         "entry": round(price, 8),
         "sl": round(sl, 8),
