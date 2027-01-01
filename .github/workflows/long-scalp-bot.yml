@@ -1,4 +1,4 @@
-name: dual-scalp-bot
+name: long-scalp-bot
 
 on:
   schedule:
@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: dual-scalp-bot
+  group: long-scalp-bot
   cancel-in-progress: false
 
 permissions:
@@ -18,41 +18,44 @@ jobs:
     timeout-minutes: 20
 
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout
+        uses: actions/checkout@v4
         with:
           persist-credentials: true
 
-      - uses: actions/setup-python@v5
+      - name: Setup Python
+        uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-          # cache حذف شده تا خطای Post Setup Python رخ ندهد
+          # cache: 'pip' حذف شد تا خطای Post Setup Python رخ ندهد
 
       - name: Install dependencies
         run: pip install --no-cache-dir numpy pandas requests
 
-      - name: Run dual scanner
+      - name: Run long scanner
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          SCALP_MIN_CONFIDENCE: ${{ vars.SCALP_MIN_CONFIDENCE || '50' }}
+          SCALP_MIN_CONFIDENCE: ${{ vars.SCALP_MIN_CONFIDENCE || '55' }}
           SCALP_MAX_PER_SCAN: ${{ vars.SCALP_MAX_PER_SCAN || '0' }}
           SCALP_UNIVERSE: ${{ vars.SCALP_UNIVERSE || '0' }}
-          SCALP_LOG: dual_scalp_log.csv
-        run: python dual_scalp_bot.py
+          SCALP_BATCH_MAX: ${{ vars.SCALP_BATCH_MAX || '4' }}
+          SCALP_LOG: long_scalp_log.csv
+        run: python long_scalp_bot.py
 
       - name: Commit log
         if: always()
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          if [ ! -f dual_scalp_log.csv ]; then
+          if [ ! -f long_scalp_log.csv ]; then
             echo "no log file — skipping commit"
             exit 0
           fi
-          git add dual_scalp_log.csv
+          git add long_scalp_log.csv
           if git diff --staged --quiet; then
             echo "no changes — skipping commit"
             exit 0
           fi
-          git commit -m "dual scalp log $(date -u +%Y%m%d-%H%M) UTC"
+          git commit -m "long scalp log $(date -u +%Y%m%d-%H%M) UTC"
           git push || (git pull --rebase && git push) || true
