@@ -2,7 +2,7 @@ name: long-scalp-bot
 
 on:
   schedule:
-    - cron: '1 * * * *'   # هر ساعت دقیقهٔ ۱ UTC
+    - cron: '8 * * * *'   # هر ساعت دقیقهٔ ۱ UTC
   workflow_dispatch:
 
 concurrency:
@@ -27,7 +27,6 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-          # cache: 'pip' حذف شد تا خطای Post Setup Python رخ ندهد
 
       - name: Install dependencies
         run: pip install --no-cache-dir numpy pandas requests
