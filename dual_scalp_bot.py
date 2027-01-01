@@ -1,17 +1,11 @@
 """Standalone DUAL-DIRECTION 1H scalp scanner (LONG + SHORT) — OKX crypto only.
 
-Signal logic based on BITPROFIT-style charts:
-  - Superichi (3/1 vs 5/2): fast > slow = Bull, fast < slow = Bear
-  - Fresh cross or strong slope
-  - Displacement candle: body >= 1.0 ATR, close_pos high/low
-  - Volume confirmation >= 1.1x average 20
-  - Price near/inside a demand zone (LONG) or supply zone (SHORT), with
-    recent-touch detection so a clean displacement candle is not rejected
-  - Anti-whipsaw: ribbon flips in last 10 candles <= 2
-  - 4H trend alignment as confidence (not hard veto)
-  - Entry / SL / TP1 / TP2 computed from zone + ATR
-  - Telegram bot only, Persian summary message
-  - Full log CSV for future analysis
+Fixed:
+  - No artificial distance clamping in find_zone (real ATR distance kept)
+  - Recent-touch lookback reduced to 3 candles, max real distance 1.5 ATR
+  - SL capped by MAX_RISK_PCT / MAX_SL_ATR (no more 24% stops)
+  - Confidence starts at 30 and penalises chase / huge risk
+  - BATCH_MAX prevents spam when the whole market pumps together
 """
 import logging
 import os
@@ -31,8 +25,9 @@ CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "").strip()
 LOG_FILE = os.getenv("SCALP_LOG", "dual_scalp_log.csv")
 UNIVERSE = int(os.getenv("SCALP_UNIVERSE", "0"))
 MAX_PER_SCAN = int(os.getenv("SCALP_MAX_PER_SCAN", "0"))
+BATCH_MAX = int(os.getenv("SCALP_BATCH_MAX", "4"))   # > this many signals same hour -> summary
 RETENTION_DAYS = int(os.getenv("SCALP_RETENTION_DAYS", "90"))
-MIN_CONFIDENCE = int(os.getenv("SCALP_MIN_CONFIDENCE", "50"))
+MIN_CONFIDENCE = int(os.getenv("SCALP_MIN_CONFIDENCE", "55"))
 
 BODY_ATR_MIN = 1.0
 CLOSE_POS_LONG = 0.70
@@ -41,10 +36,10 @@ VOL_RATIO_MIN = 1.1
 MAX_FLIPS = 2
 ICHI_FRESH_BARS = 4
 MAX_WICK_ATR = 1.0
-# FIX (patch 2): raised from 1.0 to 2.5 — a displacement candle (body >= 1 ATR)
-# naturally closes 1.5–2.5 ATR away from the origin zone.
-ZONE_TOL_ATR = 2.5
-ZONE_RECENT_LOOKBACK = 8   # patch 3: how many candles back to check "recent touch"
+ZONE_TOL_ATR = 1.5          # max real distance from zone edge
+ZONE_RECENT_LOOKBACK = 3    # only 3 candles back for recent touch
+MAX_SL_ATR = 1.8            # max SL distance in ATR from entry
+MAX_RISK_PCT = 7.0          # max SL % from entry
 
 EXCLUDED = set("""WTI BRENT OIL CRUDE USOIL UKOIL XTI XBR NATGAS NG GAS LNG AAPL TSLA NVDA MSFT AMZN META
 GOOGL GOOG NFLX COIN MSTR AMD INTC ORCL IBM CRM AVGO QCOM MU ADBE CSCO PYPL SHOP UBER ABNB DIS NKE BA JPM
@@ -53,7 +48,7 @@ CRWD ARM SMCI DELL SPX SP500 NDX NASDAQ DJI DJIA US30 US500 US100 DAX FTSE NIKKE
 
 COLUMNS = ["time_utc", "candle_ts", "symbol", "direction", "signal_price", "price_at_send",
            "confidence", "confidence_label", "confidence_reasons",
-           "entry", "sl", "tp1", "tp2", "rr",
+           "entry", "sl", "tp1", "tp2", "rr", "risk_pct",
            "zone_low", "zone_high", "zone_dist_atr", "zone_type",
            "ichi_age", "ichi_flips", "ichi_slope",
            "body_atr", "close_pos", "upper_wick_atr", "lower_wick_atr",
@@ -261,9 +256,7 @@ def get_zones(df1h, hist_df):
 
 
 def find_zone(zones, price, atr, direction, df1h=None, lookback=ZONE_RECENT_LOOKBACK):
-    """Find nearest zone in the given direction.
-    Patch 3: also accept zones that price touched recently (lookback candles before the signal),
-    because a clean displacement candle closes 1.5–2.5 ATR away from its origin zone."""
+    """Find nearest zone. Real distance is kept; recent touch only allows small gap."""
     best = None
     recent_low = recent_high = None
     if df1h is not None and len(df1h) >= lookback + 1:
@@ -280,9 +273,10 @@ def find_zone(zones, price, atr, direction, df1h=None, lookback=ZONE_RECENT_LOOK
                 dist = (price - high) / atr
             else:
                 dist = (low - price) / atr
-            if dist > ZONE_TOL_ATR and recent_low is not None:
+            # recent touch: only help if real dist is modest (<= 2x tolerance)
+            if dist > ZONE_TOL_ATR and dist <= ZONE_TOL_ATR * 2.0 and recent_low is not None:
                 if recent_low <= high + 0.25 * atr and recent_low >= low - 0.5 * atr:
-                    dist = min(dist, 0.5)
+                    dist = dist * 0.8   # slight discount, not artificial 0.5
         else:
             if price > high + 0.25 * atr:
                 continue
@@ -292,9 +286,9 @@ def find_zone(zones, price, atr, direction, df1h=None, lookback=ZONE_RECENT_LOOK
                 dist = (low - price) / atr
             else:
                 dist = (price - high) / atr
-            if dist > ZONE_TOL_ATR and recent_high is not None:
+            if dist > ZONE_TOL_ATR and dist <= ZONE_TOL_ATR * 2.0 and recent_high is not None:
                 if recent_high >= low - 0.25 * atr and recent_high <= high + 0.5 * atr:
-                    dist = min(dist, 0.5)
+                    dist = dist * 0.8
         if dist <= ZONE_TOL_ATR:
             if best is None or dist < best[0]:
                 best = (dist, low, high)
@@ -377,7 +371,8 @@ def check_basic(item, candle_ts):
 
 
 def confidence_score(cand, btc_st):
-    score = 50
+    """Starts at 30 so 100/100 requires truly exceptional alignment."""
+    score = 30
     reasons = []
     direction = cand["direction"]
     coin_4h_up = cand.get("coin_4h_ema50_up")
@@ -396,30 +391,30 @@ def confidence_score(cand, btc_st):
     elif zd <= 0.75:
         score += 5
         reasons.append("zone_near")
+    elif zd > 1.2:
+        score -= 15
+        reasons.append(f"zone_far={zd:.2f}")
     vr = cand["vol_ratio"]
     if vr >= 2.0:
-        score += 12
+        score += 10
         reasons.append(f"vol={vr:.1f}")
     elif vr >= 1.5:
-        score += 8
+        score += 6
         reasons.append(f"vol={vr:.1f}")
     elif vr >= 1.1:
-        score += 4
+        score += 3
         reasons.append(f"vol={vr:.1f}")
-    else:
-        score -= 10
-        reasons.append(f"vol_low={vr:.1f}")
     if cand["body_atr"] >= 1.5:
-        score += 8
+        score += 6
         reasons.append("body_big")
     elif cand["body_atr"] >= 1.2:
-        score += 4
+        score += 3
         reasons.append("body_ok")
     if direction == "LONG" and cand["close_pos"] >= 0.85:
-        score += 5
+        score += 4
         reasons.append("close_strong")
     if direction == "SHORT" and cand["close_pos"] <= 0.15:
-        score += 5
+        score += 4
         reasons.append("close_strong")
     if cand["ichi_age"] <= 2:
         score += 10
@@ -428,7 +423,7 @@ def confidence_score(cand, btc_st):
         score += 5
         reasons.append("cross_recent")
     if cand["ichi_flips"] == 0:
-        score += 5
+        score += 4
         reasons.append("no_flips")
     elif cand["ichi_flips"] >= 2:
         score -= 10
@@ -441,15 +436,22 @@ def confidence_score(cand, btc_st):
         score -= 8
         reasons.append("btc_squeeze")
     if cand.get("dist_fast_atr", 0) > 2.0:
-        score -= 10
+        score -= 12
         reasons.append("extended")
+    # risk penalty
+    rp = cand.get("risk_pct", 0)
+    if rp > 8.0:
+        score -= 25
+        reasons.append(f"risk={rp:.1f}%")
+    elif rp > 6.0:
+        score -= 12
+        reasons.append(f"risk={rp:.1f}%")
     score = max(0, min(100, int(round(score))))
     label = "HIGH" if score >= 70 else "MEDIUM" if score >= 55 else "LOW"
     return score, label, "|".join(reasons) if reasons else "neutral"
 
 
 def enrich_candidate(cand, candle_ts, btc_st):
-    """Patch 1: every drop reason is now logged."""
     sym = cand["symbol"]
     df1h = cand.pop("_df")
     price = cand["signal_price"]
@@ -473,16 +475,21 @@ def enrich_candidate(cand, candle_ts, btc_st):
     zone_dist, zone_low, zone_high = z
     entry = price
     if direction == "LONG":
-        sl = min(zone_low, entry - 1.0 * atr) - 0.5 * atr
+        structural_sl = min(zone_low, entry - 1.0 * atr) - 0.5 * atr
+        sl = max(structural_sl, entry - MAX_SL_ATR * atr)
+        sl = max(sl, entry * (1 - MAX_RISK_PCT / 100))
         risk = entry - sl
         tp1 = entry + 1.5 * risk
         tp2 = entry + 2.5 * risk
     else:
-        sl = max(zone_high, entry + 1.0 * atr) + 0.5 * atr
+        structural_sl = max(zone_high, entry + 1.0 * atr) + 0.5 * atr
+        sl = min(structural_sl, entry + MAX_SL_ATR * atr)
+        sl = min(sl, entry * (1 + MAX_RISK_PCT / 100))
         risk = sl - entry
         tp1 = entry - 1.5 * risk
         tp2 = entry - 2.5 * risk
     rr = abs(tp1 - entry) / risk if risk > 0 else 0.0
+    risk_pct = risk / entry * 100 if entry else 0
 
     d4 = candles(sym, "4H", 100)
     coin_4h_up = None
@@ -497,7 +504,8 @@ def enrich_candidate(cand, candle_ts, btc_st):
         "zone_type": "demand" if direction == "LONG" else "supply",
         "entry": round(entry, 8), "sl": round(sl, 8),
         "tp1": round(tp1, 8), "tp2": round(tp2, 8),
-        "rr": round(rr, 2), "coin_4h_ema50_up": coin_4h_up,
+        "rr": round(rr, 2), "risk_pct": round(risk_pct, 2),
+        "coin_4h_ema50_up": coin_4h_up,
         "chg_24h": chg_24h, "btc_state": btc_st,
     })
     conf, label, reasons = confidence_score(cand, btc_st)
@@ -597,7 +605,7 @@ def send_to(chat_id, text):
 
 def send(text):
     if not TOKEN or not CHAT_ID:
-        log.warning("TELEGRAM NOT CONFIGURED (need TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID)")
+        log.warning("TELEGRAM NOT CONFIGURED")
         return "failed"
     ok = send_to(CHAT_ID, text)
     return "sent" if ok else "failed"
@@ -610,7 +618,7 @@ def fmt(price):
 def build_message(cand, tehran_time, name):
     direction = cand["direction"]
     emoji = "🔺 LONG" if direction == "LONG" else "🔻 SHORT"
-    risk_pct = abs(cand["entry"] - cand["sl"]) / cand["entry"] * 100 if cand["entry"] else 0
+    risk_pct = cand["risk_pct"]
     aligned = None
     if cand.get("coin_4h_ema50_up") is not None:
         aligned = (direction == "LONG" and cand["coin_4h_ema50_up"] == 1) or \
@@ -680,6 +688,8 @@ def main():
     rows = []
     sent_n = skip_n = drop_n = 0
 
+    # first pass: enrich everything
+    enriched_list = []
     for cand in raw:
         try:
             enriched = enrich_candidate(cand, candle_ts, btc_st)
@@ -689,14 +699,18 @@ def main():
         if enriched is None:
             drop_n += 1
             continue
+        enriched_list.append(enriched)
 
-        should_send = enriched["confidence"] >= MIN_CONFIDENCE and enriched["confidence_label"] != "LOW"
-        if not should_send:
-            enriched["delivery"] = "skipped"
-            skip_n += 1
-            log.info("SKIP %s %s conf=%s %s | %s", enriched["symbol"], enriched["direction"],
-                     enriched["confidence"], enriched["confidence_label"], enriched["confidence_reasons"])
-        else:
+    # batch guard: if too many to send, keep top N by confidence
+    to_send = [e for e in enriched_list if e["confidence"] >= MIN_CONFIDENCE and e["confidence_label"] != "LOW"]
+    if BATCH_MAX and len(to_send) > BATCH_MAX:
+        to_send = sorted(to_send, key=lambda x: (x["confidence"], x["turnover_24h"]), reverse=True)[:BATCH_MAX]
+        send(f"⚠️ <b>اسپم سیگنال همزمان</b>: بیش از {BATCH_MAX} سیگنال در یک ساعت — فقط {BATCH_MAX} مورد برتر ارسال شد.")
+
+    send_ids = {id(e) for e in to_send}
+
+    for enriched in enriched_list:
+        if id(enriched) in send_ids:
             name = escape(enriched["symbol"].replace("-USDT-SWAP", ""))
             msg = build_message(enriched, tehran, name)
             enriched["delivery"] = send(msg)
@@ -704,6 +718,11 @@ def main():
             log.info("SENT %s %s conf=%s %s | %s", enriched["symbol"], enriched["direction"],
                      enriched["confidence"], enriched["confidence_label"], enriched["confidence_reasons"])
             time.sleep(1.1)
+        else:
+            enriched["delivery"] = "skipped"
+            skip_n += 1
+            log.info("SKIP %s %s conf=%s %s | %s", enriched["symbol"], enriched["direction"],
+                     enriched["confidence"], enriched["confidence_label"], enriched["confidence_reasons"])
 
         enriched.update({
             "time_utc": utc, "candle_ts": candle_ts,
