@@ -1,0 +1,577 @@
+====================================================================================================
+📊 SUMMARY — 328 completed signals  (file: short_scalp_dir_log.csv)
+====================================================================================================
+  SHORT win 1h (r1h < 0):        54.9%
+  SHORT win 4h (r4h < 0):        45.4%  (n=328)
+  SHORT strong win (r1h<=-2):     7.9%
+  SHORT big loss  (r1h>=+3):      7.3%
+  avg r1h: +0.08%   median: -0.17%
+  avg r4h: +0.15%   median: +0.13%
+
+  by asset:
+    Crypto           n= 312  wr1h= 54.8%  avg= +0.08%
+
+  by risk:
+    LOW              n= 206  wr1h= 55.3%  avg= +0.01%
+    MED              n=  42  wr1h= 54.8%  avg= +0.14%
+    HIGH             n=  19  wr1h= 52.6%  avg= +0.16%
+
+  by btc_state:
+    Weak             n= 192  wr1h= 52.6%  avg= +0.15%
+    Short Squeeze    n= 136  wr1h= 58.1%  avg= -0.02%
+
+  by delivery:
+    partial          n= 209  wr1h= 52.2%  avg= +0.17%
+    sent             n= 114  wr1h= 60.5%  avg= -0.16%
+    private:sent,channel:sent n=   4  wr1h= 25.0%  avg= +2.25%
+    failed           n=   1  wr1h=100.0%  avg= -0.83%
+
+====================================================================================================
+✅ CONFIRM MESSAGE — the scanner's second-stage weakness signal
+====================================================================================================
+  When confirm == 1, the scanner saw weakness within 4 candles after the signal.
+  confirm_price is the price at that candle (a delayed, better entry for SHORT).
+
+  CONFIRMED  (confirm==1):  n=19
+    wr1h= 63.2%   avg r1h= -0.60%   big_loss= 5.3%
+    wr4h= 73.7%   avg r4h= -1.88%  (n=19)
+  NOT CONFIRMED  (confirm==0):  n=5
+    wr1h= 20.0%   avg r1h= +1.04%   big_loss=20.0%
+    wr4h= 20.0%   avg r4h= +6.33%  (n=5)
+
+  📉 Entry improvement when confirmed (signal_price → confirm_price):
+    avg:    +2.20%
+    median: +1.86%
+    p25:    +1.19%   p75: +2.39%
+    (positive = confirm_price LOWER = better entry for SHORT)
+
+  🕐 Confirm candle distribution (bars after signal):
+    candle 2: n=  8  wr1h= 75.0%  avg r1h= -1.49%
+    candle 3: n=  8  wr1h= 50.0%  avg r1h= +0.23%
+    candle 4: n=  3  wr1h= 66.7%  avg r1h= -0.47%
+
+  🎯 Weakness types:
+    confirm_break      n= 10  wr1h= 70.0%  avg r1h= -0.02%
+    confirm_engulf     n=  9  wr1h= 44.4%  avg r1h= -0.56%
+    confirm_sweep      n=  9  wr1h= 44.4%  avg r1h= +0.06%
+
+====================================================================================================
+📈 FEATURE CORRELATION with short_win_1h  (n=328)
+====================================================================================================
+           feature   corr  spread_q4-q1   n
+           confirm  0.352           NaN  24
+     m15_close_pos  0.149         0.152 131
+    taker_buy_sell -0.144        -0.171 302
+     market_up_pct  0.118         0.107 328
+   btc_1h_ema50_up  0.118           NaN 328
+         close_pos  0.109         0.132 328
+     squeeze_score -0.090        -0.117 321
+       res_retests -0.088        -0.234 124
+     prev_body_atr  0.087         0.061 328
+  coin_1h_ema50_up  0.086           NaN 328
+       res_touches  0.084         0.135 310
+    upper_wick_atr -0.082        -0.110 328
+     ceil_dist_pct -0.082        -0.037 214
+          ls_ratio  0.081         0.119 321
+              star -0.068           NaN 218
+      ceil_touches -0.061        -0.087 214
+       coin_1h_rsi -0.056        -0.073 328
+         body3_atr -0.053        -0.010 218
+    res_rejections -0.043        -0.006 222
+          body_atr  0.042         0.146 328
+       out_of_base -0.040           NaN 218
+      green_before  0.039        -0.121 218
+   res_htf_confirm  0.039           NaN 213
+          run4_atr -0.037        -0.073 218
+  coin_4h_ema50_up  0.037           NaN 328
+         res_valid  0.033           NaN 222
+      vol_ratio_20  0.028         0.044 321
+ res_quality_score -0.027        -0.056 213
+    ema50_dist_atr -0.025         0.007 328
+        close_pos3  0.025         0.065 218
+      breakout_24h  0.024           NaN 321
+res_freshness_bars  0.021         0.022 178
+         ob_inside  0.021           NaN 202
+           atr_pct  0.021         0.061 328
+     band_dist_atr -0.020        -0.037 328
+           chg_24h  0.020        -0.012 328
+       coin_4h_rsi  0.013         0.012 328
+   btc_4h_ema50_up  0.009           NaN 328
+         oi_chg_4h  0.004        -0.117 321
+
+====================================================================================================
+🎯 FILTER SEARCH — baseline wr1h = 54.9%  (n=328)
+====================================================================================================
+     res_valid == 1 (valid zone above)                  n= 199  wr1h= 53.3%  wr4h= 36.7%  avg= +0.06%  big_loss= 4.0%
+  ❌ res_valid == 0 (no valid zone)                     n=  23  wr1h= 47.8%  wr4h= 43.5%  avg= +0.70%  big_loss=17.4%
+     res_status == ACTIVE                               n= 173  wr1h= 52.6%  wr4h= 35.3%  avg= +0.06%  big_loss= 4.6%
+  ❌ res_status == WEAKENING                            n=   5  wr1h= 20.0%  wr4h=  0.0%  avg= +0.24%  big_loss= 0.0%
+     res_status == UNCONFIRMED                          n=  35  wr1h= 57.1%  wr4h= 57.1%  avg= +0.53%  big_loss=11.4%
+  ❌ res_status == BROKEN                               n=   7  wr1h= 42.9%  wr4h= 28.6%  avg= -0.26%  big_loss= 0.0%
+     res_rejections >= 2                                n= 152  wr1h= 51.3%  wr4h= 30.9%  avg= +0.12%  big_loss= 4.6%
+     res_freshness >= 20                                n= 140  wr1h= 50.7%  wr4h= 34.3%  avg= +0.10%  big_loss= 3.6%
+     res_freshness < 10                                 n=  29  wr1h= 55.2%  wr4h= 34.5%  avg= +0.09%  big_loss=10.3%
+     res_quality >= 40                                  n= 178  wr1h= 51.7%  wr4h= 34.3%  avg= +0.07%  big_loss= 4.5%
+     res_htf_confirm == 1                               n= 208  wr1h= 52.9%  wr4h= 38.0%  avg= +0.14%  big_loss= 5.8%
+  ✅ res_retests == 0 (fresh level)                     n=  19  wr1h= 68.4%  wr4h= 47.4%  avg= +0.56%  big_loss=15.8%
+  ✅ res_retests >= 1 (tested before)                   n= 105  wr1h= 66.7%  wr4h= 28.6%  avg= -0.35%  big_loss= 2.9%
+     squeeze_score == 0                                 n= 173  wr1h= 59.0%  wr4h= 39.9%  avg= -0.07%  big_loss= 2.9%
+     squeeze_score == 1                                 n= 112  wr1h= 51.8%  wr4h= 45.5%  avg= +0.32%  big_loss=10.7%
+  ❌ squeeze_score == 2                                 n=  25  wr1h= 40.0%  wr4h= 60.0%  avg= -0.47%  big_loss= 4.0%
+  ✅ squeeze_score == 3                                 n=   8  wr1h= 62.5%  wr4h= 75.0%  avg= +0.53%  big_loss=37.5%
+  ❌ squeeze_score == 4                                 n=   3  wr1h= 33.3%  wr4h=100.0%  avg= +2.81%  big_loss=66.7%
+  ❌ squeeze_score >= 2                                 n=  36  wr1h= 44.4%  wr4h= 66.7%  avg= +0.02%  big_loss=16.7%
+     squeeze_score >= 3 (HIGH RISK)                     n=  11  wr1h= 54.5%  wr4h= 81.8%  avg= +1.15%  big_loss=45.5%
+     breakout_24h == 0                                  n=  87  wr1h= 52.9%  wr4h= 44.8%  avg= -0.22%  big_loss= 5.7%
+     breakout_24h == 1                                  n= 234  wr1h= 55.6%  wr4h= 44.9%  avg= +0.19%  big_loss= 7.7%
+     vol_ratio < 1                                      n= 105  wr1h= 50.5%  wr4h= 37.1%  avg= -0.04%  big_loss= 2.9%
+  ✅ vol_ratio 1-2                                      n=  99  wr1h= 62.6%  wr4h= 46.5%  avg= -0.21%  big_loss= 3.0%
+     vol_ratio 2-5                                      n=  81  wr1h= 50.6%  wr4h= 39.5%  avg= +0.60%  big_loss=12.3%
+     vol_ratio 5-10                                     n=  19  wr1h= 57.9%  wr4h= 68.4%  avg= -0.17%  big_loss=10.5%
+     vol_ratio >= 10 (climax)                           n=  17  wr1h= 52.9%  wr4h= 82.4%  avg= +0.24%  big_loss=29.4%
+     ob_inside == 1 (in Bear OB)                        n=  80  wr1h= 53.8%  wr4h= 40.0%  avg= +0.12%  big_loss= 7.5%
+     ob_inside == 0                                     n= 122  wr1h= 51.6%  wr4h= 41.8%  avg= +0.14%  big_loss= 4.9%
+     body_atr 1-2                                       n= 240  wr1h= 54.2%  wr4h= 42.1%  avg= -0.01%  big_loss= 4.6%
+     body_atr 2-3                                       n=  63  wr1h= 52.4%  wr4h= 42.9%  avg= +0.47%  big_loss=11.1%
+  ✅ body_atr >= 3                                      n=  25  wr1h= 68.0%  wr4h= 84.0%  avg= -0.04%  big_loss=24.0%
+     close_pos >= 0.9                                   n= 202  wr1h= 58.4%  wr4h= 40.1%  avg= -0.08%  big_loss= 5.0%
+  ❌ upper_wick >= 0.3                                  n=  62  wr1h= 46.8%  wr4h= 54.8%  avg= +0.50%  big_loss=14.5%
+  ❌ upper_wick >= 0.5                                  n=  18  wr1h= 44.4%  wr4h= 72.2%  avg= +0.29%  big_loss=22.2%
+     band_dist >= 2                                     n=  20  wr1h= 55.0%  wr4h= 75.0%  avg= +0.73%  big_loss=30.0%
+  ✅ band_dist >= 3                                     n=  10  wr1h= 60.0%  wr4h= 90.0%  avg= +0.03%  big_loss=30.0%
+  ❌ band_dist >= 4                                     n=   5  wr1h= 40.0%  wr4h= 80.0%  avg= +1.17%  big_loss=60.0%
+     btc_state == Weak                                  n= 192  wr1h= 52.6%  wr4h= 57.8%  avg= +0.15%  big_loss=10.4%
+     btc_state == Short Squeeze                         n= 136  wr1h= 58.1%  wr4h= 27.9%  avg= -0.02%  big_loss= 2.9%
+  ❌ market_up < 40                                     n=  51  wr1h= 49.0%  wr4h= 56.9%  avg= +0.35%  big_loss=11.8%
+  ❌ market_up 40-60                                    n=  35  wr1h= 48.6%  wr4h= 48.6%  avg= +0.04%  big_loss= 8.6%
+  ❌ market_up 60-80                                    n=  66  wr1h= 40.9%  wr4h= 68.2%  avg= +0.24%  big_loss=13.6%
+  ✅ market_up >= 80                                    n= 176  wr1h= 63.1%  wr4h= 33.0%  avg= -0.05%  big_loss= 3.4%
+     risk == LOW                                        n= 206  wr1h= 55.3%  wr4h= 38.3%  avg= +0.01%  big_loss= 3.4%
+     risk == MED                                        n=  42  wr1h= 54.8%  wr4h= 54.8%  avg= +0.14%  big_loss= 2.4%
+     risk == HIGH                                       n=  19  wr1h= 52.6%  wr4h= 52.6%  avg= +0.16%  big_loss=26.3%
+     coin_15m_ema50_up == 1                             n= 328  wr1h= 54.9%  wr4h= 45.4%  avg= +0.08%  big_loss= 7.3%
+     coin_1h_ema50_up == 1                              n= 326  wr1h= 55.2%  wr4h= 45.1%  avg= +0.06%  big_loss= 7.1%
+     coin_4h_ema50_up == 0                              n= 109  wr1h= 52.3%  wr4h= 41.3%  avg= +0.21%  big_loss= 6.4%
+     coin_4h_ema50_up == 1                              n= 219  wr1h= 56.2%  wr4h= 47.5%  avg= +0.01%  big_loss= 7.8%
+  ❌ btc_15m_ema50_up == 0                              n=  51  wr1h= 47.1%  wr4h= 56.9%  avg= +0.81%  big_loss=19.6%
+     btc_15m_ema50_up == 1                              n= 277  wr1h= 56.3%  wr4h= 43.3%  avg= -0.06%  big_loss= 5.1%
+  ❌ btc_1h_ema50_up == 0                               n=  65  wr1h= 43.1%  wr4h= 58.5%  avg= +0.65%  big_loss=13.8%
+     btc_1h_ema50_up == 1                               n= 263  wr1h= 57.8%  wr4h= 42.2%  avg= -0.06%  big_loss= 5.7%
+     btc_4h_ema50_up == 0                               n=  52  wr1h= 53.8%  wr4h= 53.8%  avg= +0.62%  big_loss=15.4%
+     btc_4h_ema50_up == 1                               n= 276  wr1h= 55.1%  wr4h= 43.8%  avg= -0.02%  big_loss= 5.8%
+     coin_1h_rsi > 70                                   n= 155  wr1h= 54.2%  wr4h= 52.3%  avg= +0.15%  big_loss=10.3%
+     coin_1h_rsi > 75                                   n=  63  wr1h= 50.8%  wr4h= 66.7%  avg= +0.49%  big_loss=15.9%
+  ✅ coin_4h_rsi > 70                                   n=  27  wr1h= 66.7%  wr4h= 51.9%  avg= -1.04%  big_loss= 7.4%
+  ✅ chg_24h >= 15                                      n=  28  wr1h= 60.7%  wr4h= 57.1%  avg= -0.75%  big_loss=17.9%
+  ✅ chg_24h >= 25                                      n=   9  wr1h= 66.7%  wr4h= 55.6%  avg= -0.66%  big_loss=33.3%
+     chg_24h < 10                                       n= 266  wr1h= 54.1%  wr4h= 42.1%  avg= +0.17%  big_loss= 6.0%
+  ✅ confirm == 1 (weakness seen)                       n=  19  wr1h= 63.2%  wr4h= 73.7%  avg= -0.60%  big_loss= 5.3%
+  ❌ confirm == 0 (no weakness)                         n=   5  wr1h= 20.0%  wr4h= 20.0%  avg= +1.04%  big_loss=20.0%
+  ❌ star == 1 (weak pre-candles)                       n=  49  wr1h= 46.9%  wr4h= 38.8%  avg= +0.23%  big_loss=12.2%
+     ceil_pos == reached                                n= 125  wr1h= 57.6%  wr4h= 36.8%  avg= +0.00%  big_loss= 3.2%
+  ❌ ceil_pos == broke                                  n=  48  wr1h= 45.8%  wr4h= 41.7%  avg= +0.32%  big_loss= 6.2%
+  ✅ ceil_pos == above                                  n=   6  wr1h= 66.7%  wr4h= 66.7%  avg= -0.45%  big_loss= 0.0%
+  ❌ ceil_pos == below                                  n=  35  wr1h= 45.7%  wr4h= 25.7%  avg= +0.11%  big_loss= 5.7%
+     ceil_pos == none                                   n=   4  wr1h= 50.0%  wr4h= 75.0%  avg= +0.44%  big_loss=50.0%
+     ceil_touches == 0 (fresh ceiling)                  n=  33  wr1h= 54.5%  wr4h= 42.4%  avg= +0.52%  big_loss= 9.1%
+     ceil_touches >= 2                                  n= 130  wr1h= 51.5%  wr4h= 32.3%  avg= +0.10%  big_loss= 3.8%
+     green_before >= 2                                  n= 117  wr1h= 54.7%  wr4h= 31.6%  avg= +0.20%  big_loss= 5.1%
+  ❌ green_before == 0                                  n=  51  wr1h= 35.3%  wr4h= 43.1%  avg= +0.19%  big_loss= 3.9%
+  ❌ body3 >= 0.8 (strong run-up)                       n=  41  wr1h= 46.3%  wr4h= 31.7%  avg= +0.29%  big_loss= 2.4%
+     body3 < 0.5 (weak run-up)                          n=  87  wr1h= 55.2%  wr4h= 49.4%  avg= -0.15%  big_loss= 4.6%
+     out_of_base == 1 (above 24h range)                 n= 167  wr1h= 52.1%  wr4h= 38.3%  avg= +0.20%  big_loss= 5.4%
+     m15_close_pos < 0.5 (backed off)                   n=   6  wr1h= 50.0%  wr4h= 33.3%  avg= +0.03%  big_loss= 0.0%
+  ✅ m15_close_pos >= 0.5 (still strong)                n= 125  wr1h= 67.2%  wr4h= 30.4%  avg= -0.24%  big_loss= 4.8%
+     ichi_up == 1                                       n= 283  wr1h= 54.8%  wr4h= 42.8%  avg= +0.18%  big_loss= 5.7%
+     ichi_up == 0                                       n=  20  wr1h= 55.0%  wr4h= 50.0%  avg= -0.36%  big_loss=20.0%
+  ✅ ichi_bear_bars <= 5                                n=  17  wr1h= 64.7%  wr4h= 47.1%  avg= -0.59%  big_loss= 5.9%
+     asset == Crypto                                    n= 312  wr1h= 54.8%  wr4h= 44.2%  avg= +0.08%  big_loss= 6.7%
+  ✅ third_signal == 1 (3rd+ in 24h)                    n=  14  wr1h= 71.4%  wr4h= 42.9%  avg= -0.06%  big_loss= 7.1%
+  ✅ big_volume == 1                                    n=  48  wr1h= 64.6%  wr4h= 31.2%  avg= -0.39%  big_loss= 4.2%
+
+====================================================================================================
+🎯 COMPOSITE FILTERS — the best combinations
+====================================================================================================
+  ✅ HIGH: res_valid + sq<=1 + in_ob                                n= 49  wr1h= 55.1%  avg= +0.15%  big_loss= 4.1%
+  ✅ res_valid + sq<=1 + in_ob + btc_weak                           n= 16  wr1h= 43.8%  avg= +0.38%  big_loss= 6.2%
+  ✅ res_valid + sq<=1                                              n=185  wr1h= 53.5%  avg= +0.06%  big_loss= 3.8%
+  ✅ res_valid + in_ob                                              n= 52  wr1h= 53.8%  avg= +0.18%  big_loss= 3.8%
+  ✅ vol_climax (>=8x) + in_ob                                      n=  4  wr1h= 75.0%  avg= -3.33%  big_loss= 0.0%
+  ✅ res_valid + 4h_downtrend                                       n= 74  wr1h= 48.6%  avg= +0.18%  big_loss= 4.1%
+  ✅ confirm==1 + res_valid                                         n= 15  wr1h= 60.0%  avg= -0.79%  big_loss= 0.0%
+  ❌ res_unconf + breakout + broad_pump                             n= 13  wr1h= 46.2%  avg= +1.20%  big_loss=23.1%
+  ❌ btc_squeeze + sq>=2                                            n=  9  wr1h= 44.4%  avg= +0.07%  big_loss=11.1%
+  ❌ res_unconf + sq>=2 + mkt>60                                    n=  6  wr1h= 33.3%  avg= +2.18%  big_loss=33.3%
+
+====================================================================================================
+📐 OPTIMAL ENTRY / EXIT / STOP — from winners' MAE & MFE
+====================================================================================================
+  Based on 180 winners with 4h MAE/MFE data
+
+  MAE_4h (worst adverse rise, defines SL):
+    p50:   1.13%
+    p75:   2.31%
+    p90:   4.14%
+    p95:   6.19%
+
+  MFE_4h (best favourable fall, defines TP):
+    p50:   1.74%
+    p75:   3.40%
+    p90:   6.13%
+
+  Fixed SL → % of winners stopped out:
+    SL = + 2%   →   29.4% of winners stopped out
+    SL = + 3%   →   20.0% of winners stopped out
+    SL = + 4%   →   11.7% of winners stopped out
+    SL = + 5%   →    7.8% of winners stopped out
+    SL = + 7%   →    3.9% of winners stopped out
+    SL = +10%   →    2.8% of winners stopped out
+
+  📌 Suggested (data-driven):
+    SL ≈ +3.58% (keeps ~85% of winners alive)
+    TP1 ≈ -1.74% (captures median winner)
+    TP2 ≈ -3.40% (captures 75% of winners' max)
+
+  ATR(1h) median: 1.42%   p75: 1.92%
+  ATR-based SL suggestions:
+    SL = +1.0×ATR  ≈  +1.42%
+    SL = +1.5×ATR  ≈  +2.13%
+    SL = +2.0×ATR  ≈  +2.84%
+    SL = +2.5×ATR  ≈  +3.55%
+
+  📉 Entry improvement on confirmed WINNERS (n=12):
+    median: +2.03%   avg: +3.04%
+    → Entering at confirm_price gives ~2.03% better fill on average
+
+====================================================================================================
+📋 LATEST SHORT SETUPS (unfiltered)
+====================================================================================================
+
+  #YB  @ 2026-12-31 15:00  |  ✅ WIN  |  r1h=-4.75%  r4h=-7.05%  |  ✅ CONFIRMED at 0.06412 (+9.28% better)
+    Entry (signal):  0.07068
+    SL  1.0×ATR:     0.0737447  (+ 4.34%)
+    SL  1.5×ATR:     0.075277  (+ 6.50%)
+    SL  2.0×ATR:     0.0768094  (+ 8.67%)
+    TP1 1.0×ATR:     0.0676153  (-4.34%)
+    TP2 2.0×ATR:     0.0645506  (-8.67%)
+    TP3 3.0×ATR:     0.0614859  (-13.01%)
+    flags: res_valid=1.0 | sq=0.0 | vol=1.38 | risk=HIGH | btc=Weak
+
+  #GLM  @ 2026-12-31 14:00  |  ❌ LOSS  |  r1h=+0.52%  r4h=+0.06%  |  ✅ CONFIRMED at 0.07748 (+1.17% better)
+    Entry (signal):  0.0784
+    SL  1.0×ATR:     0.0792977  (+ 1.14%)
+    SL  1.5×ATR:     0.0797465  (+ 1.72%)
+    SL  2.0×ATR:     0.0801954  (+ 2.29%)
+    TP1 1.0×ATR:     0.0775023  (-1.14%)
+    TP2 2.0×ATR:     0.0766046  (-2.29%)
+    TP3 3.0×ATR:     0.075707  (-3.43%)
+    flags: res_valid=1.0 | sq=1.0 | vol=0.44 | risk=LOW | btc=Weak
+
+  #LINEA  @ 2026-12-31 13:00  |  ✅ WIN  |  r1h=-1.44%  r4h=-4.06%  |  ✅ CONFIRMED at 0.001824 (+2.46% better)
+    Entry (signal):  0.00187
+    SL  1.0×ATR:     0.00189949  (+ 1.58%)
+    SL  1.5×ATR:     0.00191423  (+ 2.37%)
+    SL  2.0×ATR:     0.00192898  (+ 3.15%)
+    TP1 1.0×ATR:     0.00184051  (-1.58%)
+    TP2 2.0×ATR:     0.00181102  (-3.15%)
+    TP3 3.0×ATR:     0.00178153  (-4.73%)
+    flags: res_valid=1.0 | sq=0.0 | vol=1.66 | risk=LOW | btc=Weak
+
+  #PROVE  @ 2026-12-31 12:00  |  ✅ WIN  |  r1h=-8.25%  r4h=-12.86%  |  ✅ CONFIRMED at 0.11418 (+7.27% better)
+    Entry (signal):  0.12313
+    SL  1.0×ATR:     0.129252  (+ 4.97%)
+    SL  1.5×ATR:     0.132313  (+ 7.46%)
+    SL  2.0×ATR:     0.135374  (+ 9.94%)
+    TP1 1.0×ATR:     0.117008  (-4.97%)
+    TP2 2.0×ATR:     0.110886  (-9.94%)
+    TP3 3.0×ATR:     0.104764  (-14.92%)
+    flags: res_valid=0.0 | sq=1.0 | vol=0.65 | risk=HIGH | btc=Weak
+
+  #TRUTH  @ 2026-12-31 11:00  |  ✅ WIN  |  r1h=-1.49%  r4h=-2.68%  |  ✅ CONFIRMED at 0.00479 (+1.96% better)
+    Entry (signal):  0.004886
+    SL  1.0×ATR:     0.00505344  (+ 3.43%)
+    SL  1.5×ATR:     0.00513716  (+ 5.14%)
+    SL  2.0×ATR:     0.00522089  (+ 6.85%)
+    TP1 1.0×ATR:     0.00471856  (-3.43%)
+    TP2 2.0×ATR:     0.00455111  (-6.85%)
+    TP3 3.0×ATR:     0.00438367  (-10.28%)
+    flags: res_valid=1.0 | sq=0.0 | vol=0.39 | ob_in=0.0 | risk=HIGH | btc=Weak
+
+  #HYPE  @ 2026-12-31 11:00  |  ❌ LOSS  |  r1h=+0.55%  r4h=-0.61%  |  ✅ CONFIRMED at 71.135 (-0.29% better)
+    Entry (signal):  70.929
+    SL  1.0×ATR:     71.7383  (+ 1.14%)
+    SL  1.5×ATR:     72.1429  (+ 1.71%)
+    SL  2.0×ATR:     72.5476  (+ 2.28%)
+    TP1 1.0×ATR:     70.1197  (-1.14%)
+    TP2 2.0×ATR:     69.3104  (-2.28%)
+    TP3 3.0×ATR:     68.5011  (-3.42%)
+    flags: res_valid=1.0 | sq=0.0 | vol=1.25 | risk=LOW | btc=Weak
+
+  #YB  @ 2026-12-31 11:00  |  ✅ WIN  |  r1h=-2.04%  r4h=+4.76%  |  ✅ CONFIRMED at 0.06605 (+2.10% better)
+    Entry (signal):  0.06747
+    SL  1.0×ATR:     0.07066  (+ 4.73%)
+    SL  1.5×ATR:     0.072255  (+ 7.09%)
+    SL  2.0×ATR:     0.07385  (+ 9.46%)
+    TP1 1.0×ATR:     0.06428  (-4.73%)
+    TP2 2.0×ATR:     0.06109  (-9.46%)
+    TP3 3.0×ATR:     0.0579001  (-14.18%)
+    flags: res_valid=1.0 | sq=0.0 | vol=0.25 | risk=HIGH | btc=Weak
+
+  #AERO  @ 2026-12-31 11:00  |  ✅ WIN  |  r1h=-0.20%  r4h=-3.52%  |  ✅ CONFIRMED at 0.4417 (+1.69% better)
+    Entry (signal):  0.4493
+    SL  1.0×ATR:     0.457351  (+ 1.79%)
+    SL  1.5×ATR:     0.461377  (+ 2.69%)
+    SL  2.0×ATR:     0.465403  (+ 3.58%)
+    TP1 1.0×ATR:     0.441249  (-1.79%)
+    TP2 2.0×ATR:     0.433197  (-3.58%)
+    TP3 3.0×ATR:     0.425146  (-5.38%)
+    flags: res_valid=0.0 | sq=0.0 | vol=1.65 | risk=MED | btc=Weak
+
+  #GMX  @ 2026-12-31 09:00  |  ✅ WIN  |  r1h=-0.50%  r4h=-1.10%  |  ✅ CONFIRMED at 6.919 (+1.20% better)
+    Entry (signal):  7.003
+    SL  1.0×ATR:     7.08851  (+ 1.22%)
+    SL  1.5×ATR:     7.13126  (+ 1.83%)
+    SL  2.0×ATR:     7.17401  (+ 2.44%)
+    TP1 1.0×ATR:     6.91749  (-1.22%)
+    TP2 2.0×ATR:     6.83199  (-2.44%)
+    TP3 3.0×ATR:     6.74648  (-3.66%)
+    flags: res_valid=1.0 | sq=2.0 | vol=14.49 | ob_in=0.0 | risk=LOW | btc=Weak
+
+  #XTZ  @ 2026-12-31 09:00  |  ❌ LOSS  |  r1h=+0.81%  r4h=-1.56%  |  ✅ CONFIRMED at 0.1942 (+2.31% better)
+    Entry (signal):  0.1988
+    SL  1.0×ATR:     0.201293  (+ 1.25%)
+    SL  1.5×ATR:     0.202539  (+ 1.88%)
+    SL  2.0×ATR:     0.203786  (+ 2.51%)
+    TP1 1.0×ATR:     0.196307  (-1.25%)
+    TP2 2.0×ATR:     0.193814  (-2.51%)
+    TP3 3.0×ATR:     0.191321  (-3.76%)
+    flags: res_valid=1.0 | sq=2.0 | vol=2.45 | risk=MED | btc=Weak
+
+  #QUANT  @ 2026-12-31 08:00  |  ✅ WIN  |  r1h=-0.76%  r4h=-0.42%  |  ✅ CONFIRMED at 116.6 (+1.60% better)
+    Entry (signal):  118.5
+    SL  1.0×ATR:     119.929  (+ 1.21%)
+    SL  1.5×ATR:     120.644  (+ 1.81%)
+    SL  2.0×ATR:     121.358  (+ 2.41%)
+    TP1 1.0×ATR:     117.071  (-1.21%)
+    TP2 2.0×ATR:     115.642  (-2.41%)
+    TP3 3.0×ATR:     114.213  (-3.62%)
+    flags: res_valid=1.0 | sq=0.0 | vol=0.71 | ob_in=0.0 | risk=LOW | btc=Weak
+
+  #KSM  @ 2026-12-31 08:00  |  ❌ LOSS  |  r1h=+0.19%  r4h=+0.51%  |  ✅ CONFIRMED at 2.142 (+0.05% better)
+    Entry (signal):  2.143
+    SL  1.0×ATR:     2.16764  (+ 1.15%)
+    SL  1.5×ATR:     2.17997  (+ 1.72%)
+    SL  2.0×ATR:     2.19229  (+ 2.30%)
+    TP1 1.0×ATR:     2.11836  (-1.15%)
+    TP2 2.0×ATR:     2.09371  (-2.30%)
+    TP3 3.0×ATR:     2.06907  (-3.45%)
+    flags: res_valid=1.0 | sq=0.0 | vol=1.16 | ob_in=0.0 | risk=LOW | btc=Weak
+
+====================================================================================================
+📋 HIGH-QUALITY SHORT SETUPS (res_valid + sq≤1 + in_OB)
+====================================================================================================
+
+  #W  @ 2026-12-31 07:00  |  ✅ WIN  |  r1h=-1.63%  r4h=-2.84%  |  ✅ CONFIRMED at 0.006272 (+2.76% better)
+    Entry (signal):  0.00645
+    SL  1.0×ATR:     0.00655494  (+ 1.63%)
+    SL  1.5×ATR:     0.00660741  (+ 2.44%)
+    SL  2.0×ATR:     0.00665988  (+ 3.25%)
+    TP1 1.0×ATR:     0.00634506  (-1.63%)
+    TP2 2.0×ATR:     0.00624012  (-3.25%)
+    TP3 3.0×ATR:     0.00613518  (-4.88%)
+    flags: res_valid=1.0 | sq=0.0 | vol=1.25 | ob_in=1.0 | risk=LOW | btc=Weak
+
+  #ATOM  @ 2026-12-31 03:00  |  ❌ LOSS  |  r1h=+1.67%  r4h=+3.62%
+    Entry (signal):  0.9432
+    SL  1.0×ATR:     0.953792  (+ 1.12%)
+    SL  1.5×ATR:     0.959088  (+ 1.68%)
+    SL  2.0×ATR:     0.964384  (+ 2.25%)
+    TP1 1.0×ATR:     0.932608  (-1.12%)
+    TP2 2.0×ATR:     0.922016  (-2.25%)
+    TP3 3.0×ATR:     0.911424  (-3.37%)
+    flags: res_valid=1.0 | sq=1.0 | vol=2.21 | ob_in=1.0 | risk=LOW | btc=Short Squeeze
+
+  #GPS  @ 2026-12-31 03:00  |  ✅ WIN  |  r1h=-0.51%  r4h=+0.77%
+    Entry (signal):  0.006621
+    SL  1.0×ATR:     0.00669966  (+ 1.19%)
+    SL  1.5×ATR:     0.00673899  (+ 1.78%)
+    SL  2.0×ATR:     0.00677831  (+ 2.38%)
+    TP1 1.0×ATR:     0.00654234  (-1.19%)
+    TP2 2.0×ATR:     0.00646369  (-2.38%)
+    TP3 3.0×ATR:     0.00638503  (-3.56%)
+    flags: res_valid=1.0 | sq=0.0 | vol=0.78 | ob_in=1.0 | risk=LOW | btc=Short Squeeze
+
+  #INJ  @ 2026-12-31 01:00  |  ✅ WIN  |  r1h=-0.34%  r4h=+0.29%
+    Entry (signal):  5.233
+    SL  1.0×ATR:     5.30469  (+ 1.37%)
+    SL  1.5×ATR:     5.34054  (+ 2.06%)
+    SL  2.0×ATR:     5.37638  (+ 2.74%)
+    TP1 1.0×ATR:     5.16131  (-1.37%)
+    TP2 2.0×ATR:     5.08962  (-2.74%)
+    TP3 3.0×ATR:     5.01792  (-4.11%)
+    flags: res_valid=1.0 | sq=1.0 | vol=2.78 | ob_in=1.0 | risk=LOW | btc=Short Squeeze
+
+  #MOODENG  @ 2026-12-31 01:00  |  ✅ WIN  |  r1h=-0.49%  r4h=+1.19%
+    Entry (signal):  0.02447
+    SL  1.0×ATR:     0.024758  (+ 1.18%)
+    SL  1.5×ATR:     0.024902  (+ 1.77%)
+    SL  2.0×ATR:     0.025046  (+ 2.35%)
+    TP1 1.0×ATR:     0.024182  (-1.18%)
+    TP2 2.0×ATR:     0.023894  (-2.35%)
+    TP3 3.0×ATR:     0.023606  (-3.53%)
+    flags: res_valid=1.0 | sq=0.0 | vol=1.18 | ob_in=1.0 | risk=LOW | btc=Short Squeeze
+
+  #ESP  @ 2026-12-31 01:00  |  ❌ LOSS  |  r1h=+0.69%  r4h=-1.23%
+    Entry (signal):  0.07821
+    SL  1.0×ATR:     0.0793456  (+ 1.45%)
+    SL  1.5×ATR:     0.0799134  (+ 2.18%)
+    SL  2.0×ATR:     0.0804812  (+ 2.90%)
+    TP1 1.0×ATR:     0.0770744  (-1.45%)
+    TP2 2.0×ATR:     0.0759388  (-2.90%)
+    TP3 3.0×ATR:     0.0748032  (-4.36%)
+    flags: res_valid=1.0 | sq=0.0 | vol=3.67 | ob_in=1.0 | risk=LOW | btc=Short Squeeze
+
+  #XLM  @ 2026-12-31 01:00  |  ✅ WIN  |  r1h=-0.56%  r4h=-0.23%
+    Entry (signal):  0.1109
+    SL  1.0×ATR:     0.112151  (+ 1.13%)
+    SL  1.5×ATR:     0.112776  (+ 1.69%)
+    SL  2.0×ATR:     0.113402  (+ 2.26%)
+    TP1 1.0×ATR:     0.109649  (-1.13%)
+    TP2 2.0×ATR:     0.108398  (-2.26%)
+    TP3 3.0×ATR:     0.107147  (-3.38%)
+    flags: res_valid=1.0 | sq=0.0 | vol=2.38 | ob_in=1.0 | risk=LOW | btc=Short Squeeze
+
+  #MON  @ 2026-12-31 01:00  |  ✅ WIN  |  r1h=-1.03%  r4h=-0.52%
+    Entry (signal):  0.009574
+    SL  1.0×ATR:     0.00979076  (+ 2.26%)
+    SL  1.5×ATR:     0.00989913  (+ 3.40%)
+    SL  2.0×ATR:     0.0100075  (+ 4.53%)
+    TP1 1.0×ATR:     0.00935724  (-2.26%)
+    TP2 2.0×ATR:     0.00914049  (-4.53%)
+    TP3 3.0×ATR:     0.00892373  (-6.79%)
+    flags: res_valid=1.0 | sq=0.0 | vol=1.38 | ob_in=1.0 | risk=MED | btc=Short Squeeze
+
+  #GMT  @ 2026-12-31 01:00  |  ❌ LOSS  |  r1h=+0.28%  r4h=+0.90%
+    Entry (signal):  0.004354
+    SL  1.0×ATR:     0.00439249  (+ 0.88%)
+    SL  1.5×ATR:     0.00441173  (+ 1.33%)
+    SL  2.0×ATR:     0.00443098  (+ 1.77%)
+    TP1 1.0×ATR:     0.00431551  (-0.88%)
+    TP2 2.0×ATR:     0.00427702  (-1.77%)
+    TP3 3.0×ATR:     0.00423853  (-2.65%)
+    flags: res_valid=1.0 | sq=0.0 | vol=0.49 | ob_in=1.0 | risk=LOW | btc=Short Squeeze
+
+  #FET  @ 2026-12-31 01:00  |  ✅ WIN  |  r1h=-1.29%  r4h=+0.00%
+    Entry (signal):  0.0752
+    SL  1.0×ATR:     0.0764859  (+ 1.71%)
+    SL  1.5×ATR:     0.0771289  (+ 2.56%)
+    SL  2.0×ATR:     0.0777718  (+ 3.42%)
+    TP1 1.0×ATR:     0.0739141  (-1.71%)
+    TP2 2.0×ATR:     0.0726282  (-3.42%)
+    TP3 3.0×ATR:     0.0713422  (-5.13%)
+    flags: res_valid=1.0 | sq=0.0 | vol=1.76 | ob_in=1.0 | risk=LOW | btc=Short Squeeze
+
+  #W  @ 2026-12-31 01:00  |  ✅ WIN  |  r1h=-0.70%  r4h=+0.29%
+    Entry (signal):  0.006268
+    SL  1.0×ATR:     0.00636616  (+ 1.57%)
+    SL  1.5×ATR:     0.00641524  (+ 2.35%)
+    SL  2.0×ATR:     0.00646431  (+ 3.13%)
+    TP1 1.0×ATR:     0.00616984  (-1.57%)
+    TP2 2.0×ATR:     0.00607169  (-3.13%)
+    TP3 3.0×ATR:     0.00597353  (-4.70%)
+    flags: res_valid=1.0 | sq=0.0 | vol=0.92 | ob_in=1.0 | risk=LOW | btc=Short Squeeze
+
+  #AI  @ 2026-12-31 01:00  |  ✅ WIN  |  r1h=-0.32%  r4h=+0.00%
+    Entry (signal):  0.01244
+    SL  1.0×ATR:     0.0126035  (+ 1.31%)
+    SL  1.5×ATR:     0.0126852  (+ 1.97%)
+    SL  2.0×ATR:     0.0127669  (+ 2.63%)
+    TP1 1.0×ATR:     0.0122765  (-1.31%)
+    TP2 2.0×ATR:     0.0121131  (-2.63%)
+    TP3 3.0×ATR:     0.0119496  (-3.94%)
+    flags: res_valid=1.0 | sq=0.0 | vol=0.31 | ob_in=1.0 | risk=LOW | btc=Short Squeeze
+
+====================================================================================================
+🔺 LONG CANDIDATES — analysis from signals where SHORT failed and price rose
+====================================================================================================
+  n=24 signals failed as SHORT (r1h >= +3%)
+  avg r1h: +6.19%
+  avg r4h: +3.56%  (n=24)
+
+  Feature comparison: failed shorts vs all signals
+  feature                       failed_median   all_median       diff
+  breakout_24h                           1.00         1.00      +0.00
+  vol_ratio_20                           2.82         1.47      +1.35
+  squeeze_score                          1.00         0.00      +1.00
+  ob_inside                              0.50         0.00      +0.50
+  res_valid                              1.00         1.00      +0.00
+  coin_1h_ema50_up                       1.00         1.00      +0.00
+  coin_4h_ema50_up                       1.00         1.00      +0.00
+  coin_1h_rsi                           73.00        69.50      +3.50
+  coin_4h_rsi                           57.95        54.65      +3.30
+  market_up_pct                         65.85        81.00     -15.15
+  chg_24h                                7.82         5.24      +2.58
+  body_atr                               2.10         1.60      +0.50
+  band_dist_atr                          0.72         0.59      +0.12
+  out_of_base                            1.00         1.00      +0.00
+
+  btc_state distribution among failed shorts: {'Weak': 20, 'Short Squeeze': 4}
+
+  Candidate LONG filters (test LONG win rate = r1h > 0):
+    breakout + vol>=2x                                       n= 88  LONG wr1h= 43.2%  avg r1h= +0.57%
+    breakout + squeeze>=2                                    n= 32  LONG wr1h= 53.1%  avg r1h= +0.39%
+    breakout + 4h_uptrend                                    n=161  LONG wr1h= 41.6%  avg r1h= +0.12%
+    breakout + squeeze>=2 + 4h_uptrend                       n= 25  LONG wr1h= 48.0%  avg r1h= +0.32%
+    breakout + vol>=2x + squeeze>=2 + 4h_uptrend             n= 24  LONG wr1h= 50.0%  avg r1h= +0.35%
+    breakout + res_valid==0 + vol>=2x                        n=  7  LONG wr1h= 85.7%  avg r1h= +3.76%
+
+  🔺 Recommended LONG filter: breakout=1 + vol>=2x + squeeze>=2 + 4h_uptrend
+     LONG win rate (r1h > 0): 50.0%
+     avg r1h: +0.35%   n=24
+
+     For a LONG using SHORT-log's inverted metrics:
+       LONG favourable = SHORT's MAE_24h (price rise)
+       LONG adverse    = SHORT's MFE_24h (price fall)
+       Median LONG gain  (log MAE_24h): 10.36%
+       Median LONG draw  (log MFE_24h): 3.85%
+
+     Suggested LONG levels (mirror of SHORT):
+       SL = -1.5 × ATR(1h)  ≈ -2.13%
+       TP1 = +2.0 × ATR     ≈ +2.84%
+       TP2 = +3.0 × ATR     ≈ +4.26%
+       TP3 = +4.0 × ATR     ≈ +5.68%
+
+====================================================================================================
+💾 SUGGESTED CONFIDENCE WEIGHTS  (for the newer scanner's confidence_score)
+====================================================================================================
+{
+  "in_ob": -0.6,
+  "res_valid": -0.8,
+  "res_touches>=2": 0.5,
+  "res_rej>=2": -1.8,
+  "res_fresh>=20": -2.1,
+  "res_htf_confirm": -1.0,
+  "sq==0": 2.0,
+  "sq>=2_penalty": -5.2,
+  "sq>=3_penalty": -0.2,
+  "vol_climax>=8": -2.4,
+  "vol_low<2_penalty": 0.7,
+  "body>4_penalty": 4.4,
+  "band>=3": 2.6,
+  "uw>=0.3": -4.1,
+  "btc_weak": -1.1,
+  "btc_squeeze_penalty": 1.6,
+  "4h_downtrend": -1.3,
+  "4h_uptrend_penalty": 0.6,
+  "1h_rsi>75": -2.0,
+  "mkt<50": -4.4,
+  "mkt>70_penalty": 1.4,
+  "breakout_penalty": 0.3,
+  "confirm==1": 4.1,
+  "star==1": -4.0,
+  "risk_LOW": 0.2,
+  "risk_HIGH_penalty": -1.1
+}
+
+  baseline wr1h = 54.9%
+  Add weights for satisfied conditions. HIGH ≥ 70, MEDIUM ≥ 50, else LOW.
