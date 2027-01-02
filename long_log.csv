@@ -1,0 +1,2 @@
+symbol,signal_price,turnover_24h,stop_price,stop_pct,box_low,box_high,red_dist_pct,atr_pct,drop_atr,back_part,bars_from_low,body_atr,h4_up,h4_res_dist_pct,h4_sup_dist_pct,h4_on_support,delivery,candle_ts,time_utc,status
+DATA-USDT-SWAP,0.05463,2306832,0.052206,-4.437,0.05243,0.05519,5.308,2.05,6.88,0.2,5,1.79,0,7.615,0.0,1,sent,1798866000000,2027-01-02 06:00,pending
